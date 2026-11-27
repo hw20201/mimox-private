@@ -11,7 +11,8 @@ import (
 )
 
 // Request is one command on the pipe (one JSON line). The command set is a
-// whitelist: status, start, rules, stop.
+// whitelist: status, start, rules, stop (TUN, M5); proxify, proxify_stop
+// (process proxy without TUN, M6a).
 type Request struct {
 	Cmd   string      `json:"cmd"`
 	Tun   *TunRequest `json:"tun,omitempty"`
@@ -27,6 +28,19 @@ type Response struct {
 	// Why the TUN stopped by itself, if it did (core gone).
 	Stopped string `json:"stopped,omitempty"`
 	Version string `json:"version,omitempty"`
+	// Process proxy (M6a): running, and its counters (§6.5.9).
+	Proxify bool             `json:"proxify,omitempty"`
+	Stats   map[string]int64 `json:"stats,omitempty"`
+}
+
+// Proxifier runs the process proxy without TUN (M6a, core/proxifier on
+// Windows). Same parameters as the TUN: the user core's socks listeners and
+// the per-program rules.
+type Proxifier interface {
+	Start(r TunRequest) error
+	SetRules(rules []Rule)
+	Stop()
+	Stats() map[string]int64
 }
 
 // Engine runs a config. The real one is core/engine with TUN allowed.
@@ -42,12 +56,15 @@ const Version = "1"
 // Handler holds the service state.
 type Handler struct {
 	Engine Engine
+	// Proxy is nil where the process proxy is not available.
+	Proxy Proxifier
 	// Dial checks that the user core still listens (watchdog). Tests
 	// replace it.
 	Dial func(port int) error
 
 	mu      sync.Mutex
 	req     *TunRequest
+	preq    *TunRequest // running process proxy
 	stopped string
 	stopDog chan struct{}
 }
@@ -65,9 +82,13 @@ func (h *Handler) Handle(r Request) Response {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	resp := func(err error) Response {
-		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version}
+		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version, Proxify: h.preq != nil}
 		if h.req != nil {
 			out.Rules = len(h.req.Rules)
+		}
+		if h.preq != nil {
+			out.Rules = len(h.preq.Rules)
+			out.Stats = h.Proxy.Stats()
 		}
 		if err != nil {
 			out.Error = err.Error()
@@ -80,6 +101,9 @@ func (h *Handler) Handle(r Request) Response {
 	case "start":
 		if r.Tun == nil {
 			return resp(errors.New("start: no tun"))
+		}
+		if h.preq != nil {
+			return resp(errors.New("start: the process proxy is running (stop it first)"))
 		}
 		cfg, err := BuildTunConfig(*r.Tun)
 		if err != nil {
@@ -116,6 +140,40 @@ func (h *Handler) Handle(r Request) Response {
 	case "stop":
 		h.stopLocked("")
 		return resp(nil)
+	case "proxify":
+		if h.Proxy == nil {
+			return resp(errors.New("proxify: not available here"))
+		}
+		if h.req != nil {
+			return resp(errors.New("proxify: the TUN is running (the process proxy is for when it is off)"))
+		}
+		if r.Tun == nil {
+			return resp(errors.New("proxify: no parameters"))
+		}
+		if err := r.Tun.Validate(); err != nil {
+			return resp(err)
+		}
+		t := *r.Tun
+		same := h.preq != nil && h.preq.CorePort == t.CorePort && h.preq.User == t.User && h.preq.Pass == t.Pass
+		switch {
+		case same:
+			h.Proxy.SetRules(t.Rules)
+		default:
+			if h.preq != nil {
+				h.Proxy.Stop()
+				h.preq = nil
+			}
+			if err := h.Proxy.Start(t); err != nil {
+				return resp(err)
+			}
+		}
+		h.preq = &t
+		h.stopped = ""
+		h.watch(t.CorePort)
+		return resp(nil)
+	case "proxify_stop":
+		h.stopLocked("")
+		return resp(nil)
 	}
 	return resp(fmt.Errorf("unknown command %q", r.Cmd))
 }
@@ -128,7 +186,11 @@ func (h *Handler) stopLocked(why string) {
 	if h.req != nil {
 		h.Engine.Stop()
 	}
+	if h.preq != nil {
+		h.Proxy.Stop()
+	}
 	h.req = nil
+	h.preq = nil
 	h.stopped = why
 }
 

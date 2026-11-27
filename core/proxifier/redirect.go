@@ -1,0 +1,351 @@
+package proxifier
+
+import (
+	"errors"
+	"net/netip"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// FlowKey is one flow as the application sees it (SPEC §6.5.2: the full
+// 5-tuple plus the address family, never just the local port).
+type FlowKey struct {
+	Proto  uint8
+	Local  netip.AddrPort
+	Remote netip.AddrPort
+}
+
+// Owner is a process instance: (PID, creation time) guards against PID reuse.
+type Owner struct {
+	PID     uint32
+	Created int64
+	Path    string
+}
+
+// Target says what happens to a program's flows.
+type Target struct {
+	// Action: "core" / "listener" → handed to the user core (Port: its socks
+	// listener); "direct" → left alone; "reject" → dropped.
+	Action string
+	Port   int
+}
+
+// Rule matches a program (same kinds as the TUN rules, M5).
+type Rule struct {
+	Kind    string // name, path, name-wildcard, path-wildcard
+	Pattern string
+	Target  Target
+}
+
+// Match returns the first rule matching the program at [path], or nil.
+func Match(rules []Rule, path string) *Rule {
+	if path == "" {
+		return nil
+	}
+	name := filepath.Base(path)
+	for i := range rules {
+		r := &rules[i]
+		switch r.Kind {
+		case "name":
+			if strings.EqualFold(r.Pattern, name) {
+				return r
+			}
+		case "path":
+			if strings.EqualFold(filepath.Clean(r.Pattern), filepath.Clean(path)) {
+				return r
+			}
+		case "name-wildcard":
+			if wildcard(strings.ToLower(r.Pattern), strings.ToLower(name)) {
+				return r
+			}
+		case "path-wildcard":
+			if wildcard(strings.ToLower(filepath.Clean(r.Pattern)), strings.ToLower(filepath.Clean(path))) {
+				return r
+			}
+		}
+	}
+	return nil
+}
+
+// wildcard: '*' any run (also across '\'), '?' one character.
+func wildcard(pat, s string) bool {
+	if pat == "" {
+		return s == ""
+	}
+	switch pat[0] {
+	case '*':
+		for i := 0; i <= len(s); i++ {
+			if wildcard(pat[1:], s[i:]) {
+				return true
+			}
+		}
+		return false
+	case '?':
+		return s != "" && wildcard(pat[1:], s[1:])
+	}
+	return s != "" && pat[0] == s[0] && wildcard(pat[1:], s[1:])
+}
+
+// ---------------------------------------------------------------- NAT
+
+// natEntry is one reflected flow: the app's flow, the NAT port standing in
+// for it towards the listener, and what to do with it.
+type natEntry struct {
+	Key    FlowKey
+	Port   uint16
+	Target Target
+	Owner  Owner
+	seen   atomic.Int64
+}
+
+// NAT maps reflected flows to ports. Each flow gets its own port, so one
+// UDP socket talking to many remotes (even on the same remote IP) keeps its
+// replies apart (§6.5.2).
+type NAT struct {
+	mu     sync.Mutex
+	lo, hi uint16
+	next   uint16
+	byKey  map[FlowKey]*natEntry
+	byPort map[uint8]map[uint16]*natEntry
+}
+
+func NewNAT(lo, hi uint16) *NAT {
+	return &NAT{lo: lo, hi: hi, next: lo, byKey: map[FlowKey]*natEntry{}, byPort: map[uint8]map[uint16]*natEntry{ProtoTCP: {}, ProtoUDP: {}}}
+}
+
+var ErrNATFull = errors.New("nat: no free port")
+
+func (n *NAT) Alloc(k FlowKey, t Target, o Owner) (*natEntry, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if e := n.byKey[k]; e != nil {
+		return e, nil
+	}
+	ports := n.byPort[k.Proto]
+	span := int(n.hi-n.lo) + 1
+	for i := 0; i < span; i++ {
+		p := n.next
+		n.next++
+		if n.next > n.hi || n.next < n.lo {
+			n.next = n.lo
+		}
+		if ports[p] == nil {
+			e := &natEntry{Key: k, Port: p, Target: t, Owner: o}
+			e.seen.Store(time.Now().UnixNano())
+			ports[p] = e
+			n.byKey[k] = e
+			return e, nil
+		}
+	}
+	return nil, ErrNATFull
+}
+
+func (n *NAT) ByKey(k FlowKey) *natEntry {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.byKey[k]
+}
+
+func (n *NAT) ByPort(proto uint8, p uint16) *natEntry {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.byPort[proto][p]
+}
+
+// Expire drops flows idle longer than [idle].
+func (n *NAT) Expire(idle time.Duration) int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	cut := time.Now().Add(-idle).UnixNano()
+	dropped := 0
+	for k, e := range n.byKey {
+		if e.seen.Load() < cut {
+			delete(n.byKey, k)
+			delete(n.byPort[k.Proto], e.Port)
+			dropped++
+		}
+	}
+	return dropped
+}
+
+func (n *NAT) Len() int {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return len(n.byKey)
+}
+
+// ---------------------------------------------------------------- owners
+
+// Owners is the flow-ownership table (§6.5.2 ③), filled from SOCKET-layer
+// events; by local port as well, for sockets whose remote was not known yet
+// (UDP bind, a connect seen before its first packet).
+type Owners struct {
+	mu      sync.Mutex
+	byFlow  map[FlowKey]Owner
+	byLocal map[localKey]Owner
+}
+
+type localKey struct {
+	Proto uint8
+	Port  uint16
+}
+
+func NewOwners() *Owners {
+	return &Owners{byFlow: map[FlowKey]Owner{}, byLocal: map[localKey]Owner{}}
+}
+
+func (o *Owners) Add(k FlowKey, w Owner) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if k.Remote.IsValid() && k.Remote.Port() != 0 {
+		o.byFlow[k] = w
+	}
+	o.byLocal[localKey{k.Proto, k.Local.Port()}] = w
+}
+
+func (o *Owners) Remove(k FlowKey) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.byFlow, k)
+}
+
+func (o *Owners) Lookup(k FlowKey) (Owner, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if w, ok := o.byFlow[k]; ok {
+		return w, true
+	}
+	w, ok := o.byLocal[localKey{k.Proto, k.Local.Port()}]
+	return w, ok
+}
+
+// ---------------------------------------------------------------- decision
+
+// Action for one packet.
+type Action int
+
+const (
+	Pass    Action = iota // reinject unchanged
+	Reflect               // rewritten; reinject as inbound
+	Hold                  // owner not known yet: retry shortly (§6.5.2 ②)
+	Drop
+)
+
+// Stats are the M6a counters (§6.5.9).
+type Stats struct {
+	ReflectedTCP, ReflectedUDP atomic.Int64
+	Passed, Dropped            atomic.Int64
+	BySocket, ByTable          atomic.Int64 // how the owner of a new flow was found
+	Misses                     atomic.Int64 // owner never found: passed
+	Preexisting                atomic.Int64 // TCP of a chosen program, opened before we started
+	NATFull                    atomic.Int64
+}
+
+// Redirector decides what happens to each outbound packet.
+type Redirector struct {
+	NAT    *NAT
+	Owners *Owners
+	// Fallback looks a local endpoint up in the system tables
+	// (GetExtendedTcpTable / GetExtendedUdpTable).
+	Fallback func(k FlowKey) (Owner, bool)
+	Rules    func() []Rule
+	// Listener ports in the service (the reflection targets).
+	TCPPort, UDPPort uint16
+	Stats            Stats
+}
+
+// Decide handles one outbound packet. [final] is set on the last try after
+// holding (then the system table is asked, and unknown flows pass).
+func (r *Redirector) Decide(p *Packet, final bool) Action {
+	// Replies from our listeners: back to the application.
+	if (p.Proto == ProtoTCP && p.SrcPort == r.TCPPort) || (p.Proto == ProtoUDP && p.SrcPort == r.UDPPort) {
+		e := r.NAT.ByPort(p.Proto, p.DstPort)
+		if e == nil {
+			r.Stats.Dropped.Add(1)
+			return Drop
+		}
+		e.seen.Store(time.Now().UnixNano())
+		p.Rewrite(e.Key.Remote.Addr(), e.Key.Remote.Port(), e.Key.Local.Addr(), e.Key.Local.Port())
+		return Reflect
+	}
+	k := FlowKey{Proto: p.Proto, Local: netip.AddrPortFrom(p.Src, p.SrcPort), Remote: netip.AddrPortFrom(p.Dst, p.DstPort)}
+	if e := r.NAT.ByKey(k); e != nil {
+		e.seen.Store(time.Now().UnixNano())
+		r.toListener(p, e)
+		return Reflect
+	}
+	// Only new flows are taken over: a TCP flow that did not start with a
+	// SYN we saw is an older connection (§6.5.9: not taken over, counted).
+	newFlow := p.Proto == ProtoUDP || p.IsSYN()
+	owner, known := r.Owners.Lookup(k)
+	if known && !final {
+		r.Stats.BySocket.Add(1)
+	}
+	if !known {
+		if !final {
+			return Hold
+		}
+		if r.Fallback != nil {
+			owner, known = r.Fallback(k)
+		}
+		if !known {
+			if newFlow {
+				r.Stats.Misses.Add(1)
+			}
+			r.Stats.Passed.Add(1)
+			return Pass
+		}
+		r.Stats.ByTable.Add(1)
+		r.Owners.Add(k, owner)
+	}
+	rule := Match(r.Rules(), owner.Path)
+	if rule == nil || rule.Target.Action == "direct" {
+		r.Stats.Passed.Add(1)
+		return Pass
+	}
+	if rule.Target.Action == "reject" {
+		r.Stats.Dropped.Add(1)
+		return Drop
+	}
+	if !newFlow {
+		r.Stats.Preexisting.Add(1)
+		r.Stats.Passed.Add(1)
+		return Pass
+	}
+	e, err := r.NAT.Alloc(k, rule.Target, owner)
+	if err != nil {
+		r.Stats.NATFull.Add(1)
+		r.Stats.Passed.Add(1)
+		return Pass
+	}
+	r.toListener(p, e)
+	return Reflect
+}
+
+// toListener reflects the application's packet to the service's listener:
+// the remote address becomes the source (with the flow's NAT port), the
+// application's own address the destination.
+func (r *Redirector) toListener(p *Packet, e *natEntry) {
+	port := r.TCPPort
+	if p.Proto == ProtoUDP {
+		port = r.UDPPort
+		r.Stats.ReflectedUDP.Add(1)
+	} else {
+		r.Stats.ReflectedTCP.Add(1)
+	}
+	p.Rewrite(e.Key.Remote.Addr(), e.Port, e.Key.Local.Addr(), port)
+}
+
+// Original returns the flow behind a connection the listener accepted from
+// (remote IP, NAT port).
+func (r *Redirector) Original(proto uint8, peer netip.AddrPort) (FlowKey, Target, Owner, bool) {
+	e := r.NAT.ByPort(proto, peer.Port())
+	if e == nil || e.Key.Remote.Addr() != peer.Addr() {
+		return FlowKey{}, Target{}, Owner{}, false
+	}
+	e.seen.Store(time.Now().UnixNano())
+	return e.Key, e.Target, e.Owner, true
+}

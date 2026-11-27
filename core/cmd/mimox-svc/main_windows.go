@@ -25,6 +25,7 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/seweratian/mimox/core/engine"
+	"github.com/seweratian/mimox/core/proxifier"
 	msvc "github.com/seweratian/mimox/core/svc"
 )
 
@@ -137,6 +138,15 @@ func install(args []string) error {
 	if err := copyFile(self, exe); err != nil {
 		return fmt.Errorf("copy to %s: %w", exe, err)
 	}
+	// The process proxy (M6) loads WinDivert from the service's folder.
+	for _, f := range []string{"WinDivert.dll", "WinDivert64.sys"} {
+		src := filepath.Join(filepath.Dir(self), f)
+		if _, err := os.Stat(src); err == nil {
+			if err := copyFile(src, filepath.Join(installDir(), f)); err != nil {
+				return fmt.Errorf("copy %s: %w", f, err)
+			}
+		}
+	}
 	s, err := m.CreateService(serviceName, exe, mgr.Config{
 		DisplayName:  "MimoX TUN service",
 		Description:  "Runs MimoX's TUN for the user who installed it. Accepts only a fixed set of commands from that user.",
@@ -190,7 +200,9 @@ func uninstall() error {
 		return err
 	}
 	time.Sleep(500 * time.Millisecond)
-	os.Remove(filepath.Join(installDir(), "mimox-svc.exe"))
+	for _, f := range []string{"mimox-svc.exe", "WinDivert.dll", "WinDivert64.sys"} {
+		os.Remove(filepath.Join(installDir(), f))
+	}
 	os.Remove(installDir())
 	fmt.Println("OK uninstalled")
 	return nil
@@ -205,6 +217,43 @@ func (realEngine) Start(cfg []byte) error {
 func (realEngine) Reload(cfg []byte) error { return engine.Reload(cfg) }
 func (realEngine) Stop()                   { engine.Stop() }
 
+// realProxy is the process proxy without TUN (M6a, core/proxifier).
+type realProxy struct{ e *proxifier.Engine }
+
+func pxRules(rs []msvc.Rule) []proxifier.Rule {
+	out := make([]proxifier.Rule, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, proxifier.Rule{Kind: r.Kind, Pattern: r.Pattern, Target: proxifier.Target{Action: r.Action, Port: r.Port}})
+	}
+	return out
+}
+
+func (p *realProxy) Start(r msvc.TunRequest) error {
+	e, err := proxifier.Start(proxifier.Config{CorePort: r.CorePort, User: r.User, Pass: r.Pass, Rules: pxRules(r.Rules)})
+	if err != nil {
+		return err
+	}
+	p.e = e
+	return nil
+}
+func (p *realProxy) SetRules(rs []msvc.Rule) {
+	if p.e != nil {
+		p.e.SetRules(pxRules(rs))
+	}
+}
+func (p *realProxy) Stop() {
+	if p.e != nil {
+		p.e.Stop()
+		p.e = nil
+	}
+}
+func (p *realProxy) Stats() map[string]int64 {
+	if p.e == nil {
+		return nil
+	}
+	return p.e.Stats()
+}
+
 func listen(sid string) (*msvc.Handler, func() error, error) {
 	if err := os.MkdirAll(dataDir(), 0o700); err != nil {
 		return nil, nil, err
@@ -215,7 +264,7 @@ func listen(sid string) (*msvc.Handler, func() error, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("pipe: %w", err)
 	}
-	h := &msvc.Handler{Engine: realEngine{}}
+	h := &msvc.Handler{Engine: realEngine{}, Proxy: &realProxy{}}
 	go h.Serve(l)
 	return h, func() error {
 		h.Handle(msvc.Request{Cmd: "stop"})

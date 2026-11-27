@@ -75,7 +75,9 @@ func TestValidateRejects(t *testing.T) {
 		func(r *TunRequest) { r.Pass = "has space here" },
 		func(r *TunRequest) { r.Stack = "kernel" },
 		func(r *TunRequest) { r.MTU = 100 },
-		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe,DIRECT\nMATCH", Action: "direct"}} },
+		func(r *TunRequest) {
+			r.Rules = []Rule{{Kind: "name", Pattern: "a.exe,DIRECT\nMATCH", Action: "direct"}}
+		},
 		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe,REJECT", Action: "direct"}} },
 		func(r *TunRequest) { r.Rules = []Rule{{Kind: "geoip", Pattern: "cn", Action: "direct"}} },
 		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe", Action: "listener"}} },
@@ -97,9 +99,14 @@ type fakeEngine struct {
 	fail                  error
 }
 
-func (e *fakeEngine) Start([]byte) error  { e.mu.Lock(); defer e.mu.Unlock(); e.starts++; return e.fail }
-func (e *fakeEngine) Reload([]byte) error { e.mu.Lock(); defer e.mu.Unlock(); e.reloads++; return e.fail }
-func (e *fakeEngine) Stop()               { e.mu.Lock(); defer e.mu.Unlock(); e.stop++ }
+func (e *fakeEngine) Start([]byte) error { e.mu.Lock(); defer e.mu.Unlock(); e.starts++; return e.fail }
+func (e *fakeEngine) Reload([]byte) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.reloads++
+	return e.fail
+}
+func (e *fakeEngine) Stop() { e.mu.Lock(); defer e.mu.Unlock(); e.stop++ }
 
 func TestHandlerCommands(t *testing.T) {
 	e := &fakeEngine{}
@@ -188,5 +195,56 @@ func TestServeAndCall(t *testing.T) {
 	n, _ := c.Read(buf)
 	if !strings.Contains(string(buf[:n]), "bad request") {
 		t.Fatalf("got %q", buf[:n])
+	}
+}
+
+type fakeProxy struct {
+	starts, stops, sets int
+	rules               []Rule
+}
+
+func (p *fakeProxy) Start(r TunRequest) error { p.starts++; p.rules = r.Rules; return nil }
+func (p *fakeProxy) SetRules(r []Rule)        { p.sets++; p.rules = r }
+func (p *fakeProxy) Stop()                    { p.stops++ }
+func (p *fakeProxy) Stats() map[string]int64  { return map[string]int64{"misses": 0} }
+
+// The process proxy (M6a) and the TUN never run together; rules update in
+// place; a new account or port restarts it.
+func TestHandlerProxify(t *testing.T) {
+	px := &fakeProxy{}
+	h := &Handler{Engine: &fakeEngine{}, Proxy: px, Dial: func(int) error { return nil }}
+	req := okReq()
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req}); !r.OK || !r.Proxify || r.Stats == nil || px.starts != 1 {
+		t.Fatalf("proxify %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "start", Tun: &req}); r.OK {
+		t.Fatal("TUN started while the process proxy runs")
+	}
+	req2 := req
+	req2.Rules = req.Rules[:1]
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req2}); !r.OK || px.sets != 1 || px.starts != 1 || r.Rules != 1 {
+		t.Fatalf("rules update %+v %+v", r, px)
+	}
+	req3 := req2
+	req3.Pass = "another-0123456789"
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req3}); !r.OK || px.stops != 1 || px.starts != 2 {
+		t.Fatalf("restart %+v %+v", r, px)
+	}
+	bad := req
+	bad.Rules = []Rule{{Kind: "name", Pattern: "a,b", Action: "direct"}}
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &bad}); r.OK {
+		t.Fatal("bad rules accepted")
+	}
+	if r := h.Handle(Request{Cmd: "proxify_stop"}); !r.OK || r.Proxify || px.stops != 2 {
+		t.Fatalf("stop %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "start", Tun: &req}); !r.OK {
+		t.Fatal("TUN after the process proxy stopped")
+	}
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req}); r.OK {
+		t.Fatal("process proxy started while the TUN runs")
+	}
+	if r := (&Handler{Engine: &fakeEngine{}}).Handle(Request{Cmd: "proxify", Tun: &req}); r.OK {
+		t.Fatal("proxify without a Proxifier")
 	}
 }

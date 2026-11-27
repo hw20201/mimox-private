@@ -13,6 +13,8 @@ A proxy client for Android and Windows: a Flutter UI on an embedded
 - Android: VpnService with per-app modes. Windows: system proxy, TUN through a
   restricted service (`mimox-svc`) with per-program policy groups, tray.
 - In-app updates from this repository's GitHub Releases.
+- Process proxy without TUN (WinDivert) — M6a prototype under test, see
+  [`docs/M6a.md`](docs/M6a.md).
 
 Design and status: [`docs/SPEC.md`](docs/SPEC.md) and one file per milestone
 in [`docs/`](docs/).

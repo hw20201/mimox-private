@@ -159,6 +159,12 @@ class AppSettings extends ChangeNotifier {
   bool get desktopTun => _get('desktop.tun', false);
   set desktopTun(bool v) => _set('desktop.tun', v);
 
+  /// The process proxy without TUN (M6a preview, WinDivert): the program
+  /// rules apply with the system's own routing left alone. Exclusive with
+  /// [desktopTun].
+  bool get desktopProxify => _get('desktop.proxify', false);
+  set desktopProxify(bool v) => _set('desktop.proxify', v);
+
   /// mixed / gvisor / system.
   String get desktopTunStack => _get('desktop.tunStack', 'mixed');
   set desktopTunStack(String v) => _set('desktop.tunStack', v);

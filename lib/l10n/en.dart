@@ -1007,4 +1007,10 @@ const en = <String, String>{
   '还没有发布的版本': 'No release published yet',
   '连接时检查更新': 'Check for updates when connecting',
   '连接后通过代理检查 GitHub，有新版本时提醒': 'After connecting, checks GitHub through the proxy and tells you about a new version',
+  // M6a
+  '进程代理运行中（不开 TUN）· {0} 条程序规则': 'Process proxy running (no TUN) · {0} program rule(s)',
+  '进程代理（不开 TUN，M6a 预览）': 'Process proxy without TUN (M6a preview)',
+  '只接管下面规则里的程序，系统路由不变；需要服务目录里有 WinDivert（见 docs/M6a.md）': 'Takes over only the programs in the rules below; system routing is left alone. Needs WinDivert in the service folder (see docs/M6a.md)',
+  '进程代理计数': 'Process proxy counters',
+  '不开 TUN 的进程代理：只有下面规则匹配到的程序被接管（从上到下），其余程序和系统路由都不变。': 'Process proxy without TUN: only the programs the rules below match are taken over (top to bottom); other programs and system routing are left alone.',
 };

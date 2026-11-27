@@ -75,7 +75,9 @@ class _TunPageState extends ConsumerState<TunPage> {
         ? tr('服务没有安装')
         : st.running
             ? tr('TUN 运行中 · {0} 条程序规则', [st.rules])
-            : tr('服务已安装，TUN 没有运行');
+            : st.proxify
+                ? tr('进程代理运行中（不开 TUN）· {0} 条程序规则', [st.rules])
+                : tr('服务已安装，TUN 没有运行');
     return Scaffold(
       appBar: AppBar(title: Text(tr('TUN 与按程序分流'))),
       floatingActionButton: FloatingActionButton.extended(
@@ -127,6 +129,25 @@ class _TunPageState extends ConsumerState<TunPage> {
                     if (mounted) setState(() => _busy = false);
                   },
           ),
+          SwitchListTile(
+            value: s.settings.desktopProxify,
+            title: Text(tr('进程代理（不开 TUN，M6a 预览）')),
+            subtitle: Text(tr('只接管下面规则里的程序，系统路由不变；需要服务目录里有 WinDivert（见 docs/M6a.md）')),
+            onChanged: !st.installed || _busy
+                ? null
+                : (v) async {
+                    setState(() => _busy = true);
+                    await s.setDesktopProxify(v);
+                    if (mounted) setState(() => _busy = false);
+                  },
+          ),
+          if (st.proxify)
+            ListTile(
+              leading: const SizedBox(width: 36, child: Icon(Icons.query_stats_rounded)),
+              title: Text(tr('进程代理计数')),
+              subtitle: Text([for (final e in st.stats.entries) '${e.key} ${e.value}'].join(' · ')),
+              trailing: IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: s.refreshTunStatus),
+            ),
           ListTile(
             leading: const SizedBox(width: 36, child: Icon(Icons.layers_outlined)),
             title: Text(tr('协议栈')),
@@ -148,7 +169,9 @@ class _TunPageState extends ConsumerState<TunPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
           child: Text(
-            tr('TUN 模式下的进程规则：程序的流量先按这里匹配（从上到下），没有匹配到的按当前配置的规则走。MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。'),
+            s.settings.desktopProxify && !s.settings.desktopTun
+                ? tr('不开 TUN 的进程代理：只有下面规则匹配到的程序被接管（从上到下），其余程序和系统路由都不变。')
+                : tr('TUN 模式下的进程规则：程序的流量先按这里匹配（从上到下），没有匹配到的按当前配置的规则走。MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。'),
             style: TextStyle(color: m.muted, fontSize: 12.5),
           ),
         ),

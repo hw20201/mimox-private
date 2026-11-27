@@ -6,9 +6,13 @@ import 'desktop_core.dart';
 
 /// What `mimox-svc` reports (core/svc Response).
 class TunStatus {
-  const TunStatus({required this.installed, this.running = false, this.rules = 0, this.error, this.stopped});
+  const TunStatus({required this.installed, this.running = false, this.proxify = false, this.stats = const {}, this.rules = 0, this.error, this.stopped});
   final bool installed;
   final bool running;
+
+  /// The process proxy without TUN (M6a) is running, with its counters.
+  final bool proxify;
+  final Map<String, int> stats;
   final int rules;
   final String? error;
 
@@ -54,6 +58,8 @@ class TunService {
       : TunStatus(
           installed: true,
           running: j['running'] == true,
+          proxify: j['proxify'] == true,
+          stats: {for (final e in ((j['stats'] as Map?) ?? const {}).entries) '${e.key}': (e.value as num).toInt()},
           rules: (j['rules'] as num?)?.toInt() ?? 0,
           error: j['ok'] == true ? null : j['error'] as String?,
           stopped: j['stopped'] as String?,
@@ -68,9 +74,11 @@ class TunService {
     required List<TunRule> rules,
     String stack = 'mixed',
     bool ipv6 = false,
+    bool proxify = false,
   }) async =>
       _status(await _call({
-        'cmd': 'start',
+        // M6a: the same parameters run the process proxy without TUN.
+        'cmd': proxify ? 'proxify' : 'start',
         'tun': {
           'core_port': corePort,
           'user': user,
@@ -82,6 +90,8 @@ class TunService {
       }));
 
   Future<TunStatus> stop() async => _status(await _call({'cmd': 'stop'}));
+
+  Future<TunStatus> stopProxify() async => _status(await _call({'cmd': 'proxify_stop'}));
 
   /// Runs `mimox-svc install` elevated: Windows shows its UAC prompt and the
   /// user approves it. Returns an error text, or null when installed.

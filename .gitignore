@@ -50,3 +50,7 @@ app.*.map.json
 # MimoX: Go core build outputs (rebuilt by core/build_*.ps1)
 /android/app/src/main/jniLibs/
 /dist/
+
+# WinDivert binaries are supplied locally (see plugins/windivert/README.md).
+/plugins/windivert/*.dll
+/plugins/windivert/*.sys

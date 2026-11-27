@@ -248,7 +248,7 @@ class AppState extends ChangeNotifier {
   /// their programs are rejected until the user picks again).
   Map<int, String> tunProblems = const {};
 
-  bool get _tunWanted => TunService.supported && settings.desktopTun;
+  bool get _tunWanted => TunService.supported && (settings.desktopTun || settings.desktopProxify);
 
   Future<void> refreshTunStatus() async {
     if (!TunService.supported) return;
@@ -281,6 +281,7 @@ class AppState extends ChangeNotifier {
         rules: [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port)],
         stack: settings.desktopTunStack,
         ipv6: settings.ipv6,
+        proxify: !settings.desktopTun && settings.desktopProxify,
       );
       if (!tunStatus.installed) {
         lastError = tr('TUN 服务没有安装：在「设置 → TUN 与按程序分流」里安装');
@@ -294,16 +295,26 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _stopTun() async {
-    if (!TunService.supported || !tunStatus.running) return;
+    if (!TunService.supported || !(tunStatus.running || tunStatus.proxify)) return;
     try {
-      tunStatus = await tunService.stop();
+      tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
     } catch (_) {}
+  }
+
+  /// Turns the process proxy without TUN on or off (M6a preview).
+  Future<void> setDesktopProxify(bool on) async {
+    await _stopTun();
+    settings.desktopProxify = on;
+    if (on) settings.desktopTun = false;
+    await reapply();
+    await refreshTunStatus();
   }
 
   /// Turns the desktop TUN on or off (applies right away when connected).
   Future<void> setDesktopTun(bool on) async {
+    await _stopTun();
     settings.desktopTun = on;
-    if (!on) await _stopTun();
+    if (on) settings.desktopProxify = false;
     await reapply();
     await refreshTunStatus();
   }

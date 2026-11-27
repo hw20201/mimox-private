@@ -121,6 +121,14 @@ install(FILES "${PROJECT_BUILD_DIR}/core/mimox-svc.exe"
   COMPONENT Runtime
   OPTIONAL)
 
+# WinDivert for the process proxy (M6), when supplied locally
+# (plugins/windivert/README.md).
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/windivert/WinDivert.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../plugins/windivert/WinDivert64.sys"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}"
+  COMPONENT Runtime
+  OPTIONAL)
+
 # Xray plugin (SPEC §6.4): built by plugins/xray/build.ps1; mimox-core
 # starts it from its own folder.
 install(FILES "${PROJECT_BUILD_DIR}/core/xray.exe"
