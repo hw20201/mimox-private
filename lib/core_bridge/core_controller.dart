@@ -1,0 +1,102 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'android_core.dart';
+import 'desktop_core.dart';
+import 'mihomo_api.dart';
+
+enum CoreState { idle, starting, running, stopping, error }
+
+class CoreStatus {
+  const CoreStatus(this.state, {this.error});
+  final CoreState state;
+  final String? error;
+
+  static const idle = CoreStatus(CoreState.idle);
+}
+
+/// Per-app routing (SPEC §6.1). Android only.
+enum AppMode { all, deny, allow }
+
+class StartRequest {
+  const StartRequest({required this.configYaml, this.appMode = AppMode.all, this.apps = const [], this.mtu = 9000});
+  final int mtu;
+  final String configYaml;
+  final AppMode appMode;
+  final List<String> apps;
+}
+
+class InstalledApp {
+  const InstalledApp(this.package, this.label, this.system);
+  final String package;
+  final String label;
+  final bool system;
+}
+
+/// Lifecycle bridge to the core (SPEC §2 "内核桥接层"). Runtime data goes
+/// through [MihomoApi] on every platform; only start/stop differ.
+abstract class CoreController {
+  static CoreController create() {
+    if (Platform.isAndroid) return AndroidCore();
+    if (Platform.isWindows) return DesktopCore();
+    throw UnsupportedError('Platform not supported yet (SPEC M5)');
+  }
+
+  Stream<CoreStatus> get status;
+
+  /// Returns false when the user declined the VPN permission.
+  Future<bool> start(StartRequest req);
+
+  Future<void> stop();
+
+  /// Checks a config with the real mihomo parser (SPEC §3.9 ⑧). Error text or null.
+  Future<String?> validate(String configYaml);
+
+  /// Hot-reloads a running core through the managed layer (SPEC §3.9 ⑨).
+  /// Error text or null. On failure the previous config keeps running.
+  Future<String?> reload(String configYaml);
+
+  bool get isRunning;
+
+  /// Tools request (core/tools/call.go): script override, backup seal/open.
+  /// Returns the decoded response; `error` is set on failure.
+  Future<Map<String, Object?>> call(Map<String, Object?> request);
+
+  /// Null while the core is not running.
+  Future<ControllerEndpoint?> endpoint();
+
+  Future<List<InstalledApp>> listApps() async => const [];
+
+  bool get supportsPerApp => false;
+
+  bool get supportsSystemProxy => false;
+
+  Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {}
+
+  /// Puts back a system proxy a crashed run left behind (SPEC §6.2).
+  Future<void> restoreStaleSystemProxy() async {}
+
+  void dispose() {}
+}
+
+/// Script override through the core sandbox (SPEC §3.11).
+extension CoreScripts on CoreController {
+  Future<({Map<String, Object?>? config, List<String> logs, String? error})> runScript(
+      String js, Map<String, Object?> config, String profileName) async {
+    final r = await call({'method': 'script', 'script': js, 'config': config, 'profileName': profileName});
+    final cfg = r['config'];
+    return (
+      config: cfg is Map ? Map<String, Object?>.from(cfg) : null,
+      logs: [for (final l in (r['logs'] as List? ?? const [])) '$l'],
+      error: r['error'] as String?,
+    );
+  }
+
+  /// Encrypts / decrypts a file with a passphrase (SPEC F-SET-8). Error text or null.
+  Future<String?> seal(String inPath, String outPath, String passphrase, {bool open = false}) async {
+    final r = await call({'method': open ? 'open' : 'seal', 'in': inPath, 'out': outPath, 'passphrase': passphrase});
+    return r['error'] as String?;
+  }
+}
+
+Map<String, Object?> decodeCallResponse(String text) => Map<String, Object?>.from(jsonDecode(text) as Map);

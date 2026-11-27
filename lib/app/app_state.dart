@@ -1,0 +1,1067 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/drift.dart' show BooleanExpressionOperators, OrderingTerm, Value;
+import 'package:drift_flutter/drift_flutter.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../core_bridge/core_controller.dart';
+import '../core_bridge/mihomo_api.dart';
+import '../core_bridge/tun_service.dart';
+import '../data/custom_repo.dart';
+import '../data/db.dart';
+import '../data/process_rules_repo.dart';
+import '../data/profile_repo.dart';
+import '../domain/borrow.dart';
+import '../domain/clash_profile.dart' show tryLoadYamlMap;
+import '../domain/generator.dart';
+import '../domain/import_analyzer.dart';
+import '../domain/member_ref.dart';
+import '../domain/share_link.dart';
+import '../domain/tun_plan.dart';
+import '../domain/xray.dart';
+import '../domain/overrides.dart';
+import 'auto_engine.dart';
+import 'backup.dart';
+import 'tun_ports.dart';
+import 'update_controller.dart';
+import 'config_applier.dart';
+import 'geodata.dart';
+import 'rule_prefetch.dart';
+import 'settings.dart';
+import '../l10n/l10n.dart';
+
+/// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
+class AppState extends ChangeNotifier {
+  AppState._(this.db, this.repo, this.core, this.applier, this.settings, this.dataDir);
+
+  static Future<AppState> open() async {
+    final dir = await getApplicationSupportDirectory();
+    final db = AppDb(driftDatabase(name: 'mimox'));
+    final core = CoreController.create();
+    final repo = ProfileRepo(db, dir, validator: core.validate);
+    final settings = AppSettings(await SharedPreferences.getInstance());
+    final s = AppState._(db, repo, core, ConfigApplier(repo, core, dir), settings, dir);
+    await ensureGeodata(mihomoHome(s));
+    await s._init();
+    return s;
+  }
+
+  final AppDb db;
+  final ProfileRepo repo;
+  final CoreController core;
+  final ConfigApplier applier;
+  final AppSettings settings;
+  final Directory dataDir;
+
+  List<Profile> profiles = const [];
+  int? libraryId;
+  Profile? active;
+
+  CoreStatus status = CoreStatus.idle;
+
+  /// Last failure, with the SPEC §3.9 layer it came from.
+  String? lastError;
+  List<String> lastWarnings = const [];
+
+  /// Result of the last successful generation (name ↔ node id mapping).
+  GenResult? gen;
+  MihomoApi? api;
+  List<ProxyGroup> groups = const [];
+  Map<String, int> delays = {};
+  final testing = <String>{};
+  Traffic traffic = const Traffic(0, 0);
+
+  /// Last 60 samples for the rate chart (F-MON-1).
+  final trafficHistory = <Traffic>[];
+
+  /// Node rows of the running config, by generated name (stale / remark / ids).
+  Map<String, Node> nodeByName = {};
+  StreamSubscription<Traffic>? _trafficSub;
+  Timer? _statsTimer;
+
+  /// Session totals and live connections (docs/M3.2.md R3).
+  NetStats stats = NetStats.zero;
+  StreamSubscription<CoreStatus>? _statusSub;
+  Timer? _autoUpdate;
+
+  bool busy = false;
+
+  bool get running => status.state == CoreState.running;
+
+  Future<void> _init() async {
+    // A backup left behind means the last run crashed with the proxy set.
+    try {
+      await core.restoreStaleSystemProxy();
+    } catch (e) {
+      lastError = tr('系统代理：{0}', ['$e']);
+    }
+    libraryId = await repo.libraryId();
+    await refreshProfiles();
+    if (active == null && libraryId != null) {
+      await repo.setActive(libraryId!);
+      await refreshProfiles();
+    }
+    _statusSub = core.status.listen(_onStatus);
+    _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
+    unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
+  }
+
+  Future<void> refreshProfiles() async {
+    profiles = await (db.select(db.profiles)..orderBy([(p) => OrderingTerm.asc(p.sortOrder), (p) => OrderingTerm.asc(p.id)])).get();
+    active = profiles.where((p) => p.isActive).firstOrNull;
+    final solo = active?.kind == 'library' ? active?.soloNode : null;
+    final soloRow = solo == null ? null : await repo.node(solo);
+    soloName = soloRow == null ? null : (soloRow.remark ?? soloRow.upstreamName);
+    dataRevision++;
+    notifyListeners();
+    if (api == null) unawaited(loadOfflineGroups());
+  }
+
+  void _onStatus(CoreStatus s) {
+    status = s;
+    if (s.state == CoreState.error && s.error != null) lastError = s.error;
+    if (s.state != CoreState.running) {
+      _detach();
+      // The core died or stopped: never leave the system pointing at it.
+      if (_sysProxyPort != null && !core.isRunning) unawaited(_syncSystemProxy());
+    }
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- system proxy (desktop)
+
+  /// Port the system proxy currently points at; null when MimoX has not set it.
+  int? _sysProxyPort;
+  bool get systemProxyActive => _sysProxyPort != null;
+  bool get supportsSystemProxy => core.supportsSystemProxy;
+
+  /// Makes the OS setting match "connected and the switch is on" (F-RUN-3).
+  Future<void> _syncSystemProxy() async {
+    if (!core.supportsSystemProxy) return;
+    final want = core.isRunning && settings.systemProxy ? settings.mixedPort : null;
+    if (want == _sysProxyPort) return;
+    try {
+      if (want == null) {
+        await core.setSystemProxy(false);
+      } else {
+        await core.setSystemProxy(true, port: want);
+      }
+      _sysProxyPort = want;
+    } catch (e) {
+      lastError = tr('系统代理：{0}', ['$e']);
+    }
+    notifyListeners();
+  }
+
+  Future<void> setSystemProxy(bool on) async {
+    settings.systemProxy = on;
+    await _syncSystemProxy();
+  }
+
+  /// App exit: restore the system proxy first, then stop the core.
+  Future<void> shutdown() async {
+    await _stopTun();
+    if (_sysProxyPort != null) {
+      try {
+        await core.setSystemProxy(false);
+        _sysProxyPort = null;
+      } catch (_) {}
+    }
+    if (core.isRunning) await core.stop();
+  }
+
+  // ---------------------------------------------------------------- run
+
+  Future<void> _guard(Future<void> Function() body) async {
+    busy = true;
+    lastError = null;
+    notifyListeners();
+    try {
+      await body();
+    } catch (e) {
+      lastError = e is StateError ? e.message : '$e';
+    } finally {
+      busy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Runs the SPEC §3.9 transaction for the active profile: starts the core
+  /// when [start] is set, otherwise hot-reloads it if it is running.
+  Future<void> _apply({bool start = false}) async {
+    final p = active;
+    if (p == null) throw StateError(tr('没有选中的配置'));
+    if (!start && !core.isRunning) {
+      unawaited(loadOfflineGroups());
+      return;
+    }
+    if (start) await prefetchRuleSets(this);
+    // Desktop TUN (M5): the core listens for the TUN service.
+    final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
+    final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
+    final out = await applier.apply(
+      p.id,
+      managed: settings.managed,
+      startRequest: start
+          ? (yaml) => StartRequest(configYaml: yaml, appMode: settings.appMode, apps: settings.apps, mtu: settings.tunMtu)
+          : null,
+      extraListeners: plan?.listeners ?? const [],
+    );
+    lastWarnings = out.warnings;
+    if (!out.ok) {
+      if (plan != null) _tunPorts.reset();
+      lastError = tr('{0}：{1}', [out.layer, out.error]);
+      return;
+    }
+    gen = out.gen;
+    await _attach();
+    // After a start, and after a reload that may have changed the port.
+    await _syncSystemProxy();
+    await _syncTun(p.id, plan, tunRules);
+    if (!_autoEngineBusy) unawaited(_checkNodeInUse());
+  }
+
+  Future<void> connect() => _guard(() async {
+        await _apply(start: true);
+        if (core.isRunning) {
+          connectedSince = DateTime.now();
+          // Through the core's own port: GitHub may not be reachable directly.
+          unawaited(updates.checkAfterConnect(settings.mixedPort));
+        }
+      });
+
+  /// In-app updates from GitHub Releases.
+  late final updates = UpdateController(settings.prefs);
+
+  // ---------------------------------------------------------------- desktop TUN (M5)
+
+  late final processRules = ProcessRulesRepo(db);
+  final tunService = const TunService();
+  final _tunPorts = TunPorts();
+  TunStatus tunStatus = TunStatus.notInstalled;
+
+  /// Rules whose forced group is not available, by rule id (SPEC §6.5.5:
+  /// their programs are rejected until the user picks again).
+  Map<int, String> tunProblems = const {};
+
+  bool get _tunWanted => TunService.supported && settings.desktopTun;
+
+  Future<void> refreshTunStatus() async {
+    if (!TunService.supported) return;
+    try {
+      tunStatus = await tunService.status();
+    } catch (e) {
+      tunStatus = TunStatus(installed: false, error: '$e');
+    }
+    notifyListeners();
+  }
+
+  /// Starts, updates or stops the service's TUN to match the settings.
+  Future<void> _syncTun(int profileId, TunPlan? plan, List<ProcessRule> rules) async {
+    if (!TunService.supported) return;
+    if (plan == null) {
+      await _stopTun();
+      return;
+    }
+    final groups = {
+      for (final g in (gen?.config['proxy-groups'] as List? ?? const []))
+        if (g is Map) '${g['name']}',
+    };
+    final mapped = svcRules(rules, profileId: profileId, groups: groups, groupPorts: plan.groupPorts);
+    tunProblems = mapped.problems;
+    try {
+      tunStatus = await tunService.start(
+        corePort: plan.corePort,
+        user: plan.user,
+        pass: plan.pass,
+        rules: [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port)],
+        stack: settings.desktopTunStack,
+        ipv6: settings.ipv6,
+      );
+      if (!tunStatus.installed) {
+        lastError = tr('TUN 服务没有安装：在「设置 → TUN 与按程序分流」里安装');
+      } else if (tunStatus.error != null) {
+        lastError = tr('TUN：{0}', [tunStatus.error]);
+      }
+    } catch (e) {
+      lastError = tr('TUN：{0}', ['$e']);
+    }
+    notifyListeners();
+  }
+
+  Future<void> _stopTun() async {
+    if (!TunService.supported || !tunStatus.running) return;
+    try {
+      tunStatus = await tunService.stop();
+    } catch (_) {}
+  }
+
+  /// Turns the desktop TUN on or off (applies right away when connected).
+  Future<void> setDesktopTun(bool on) async {
+    settings.desktopTun = on;
+    if (!on) await _stopTun();
+    await reapply();
+    await refreshTunStatus();
+  }
+
+  /// After the per-program rules changed.
+  Future<void> processRulesChanged() async {
+    dataRevision++;
+    if (_tunWanted && core.isRunning) await reapply();
+    notifyListeners();
+  }
+
+  /// When the current connection started (the advanced dashboard's uptime).
+  DateTime? connectedSince;
+
+  Future<void> disconnect() => _guard(() async {
+        // Restore first, so no app is left pointing at a port about to close.
+        if (_sysProxyPort != null) {
+          await core.setSystemProxy(false);
+          _sysProxyPort = null;
+        }
+        // The TUN first too: without the core it would cut every program off.
+        await _stopTun();
+        await core.stop();
+        _detach();
+      });
+
+  /// Re-applies the active profile if running (after any change that affects it).
+  Future<void> reapply() => _guard(_apply);
+
+  Future<void> _attach() async {
+    _detach();
+    final ep = await core.endpoint();
+    if (ep == null) return;
+    final a = MihomoApi(ep);
+    api = a;
+    await _loadNodeIndex();
+    await refreshGroups();
+    _trafficSub = a.traffic().listen((t) {
+      traffic = t;
+      trafficHistory.add(t);
+      if (trafficHistory.length > 60) trafficHistory.removeAt(0);
+      notifyListeners();
+    }, onError: (_) {});
+    _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      try {
+        stats = await a.stats();
+        notifyListeners();
+      } catch (_) {}
+    });
+  }
+
+  void _detach() {
+    _trafficSub?.cancel();
+    _trafficSub = null;
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    stats = NetStats.zero;
+    api?.close();
+    api = null;
+    if (!core.isRunning) connectedSince = null;
+    // The node list stays until the next one is ready (offline or live):
+    // clearing it here made the globe and the current node flash empty
+    // while connecting.
+    traffic = const Traffic(0, 0);
+    trafficHistory.clear();
+    // Back to the offline view of the nodes.
+    unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
+  }
+
+  Future<void> _loadNodeIndex() async {
+    final g = gen;
+    if (g == null) return;
+    final ids = g.nodeIdByName.values.toList();
+    final rows = await (db.select(db.nodes)..where((n) => n.id.isIn(ids))).get();
+    final byId = {for (final r in rows) r.id: r};
+    nodeByName = {for (final e in g.nodeIdByName.entries) if (byId[e.value] != null) e.key: byId[e.value]!};
+  }
+
+  Future<void> refreshGroups() async {
+    final a = api;
+    if (a == null) return;
+    final (g, d) = await a.proxies();
+    groups = g;
+    delays = {...delays, ...d};
+    notifyListeners();
+  }
+
+  /// SPEC §3.6: select through the API and remember the choice by node id.
+  /// On url-test / fallback this pins the group (F-PRX-4).
+  Future<void> select(String group, String member) async {
+    final a = api;
+    final p = active;
+    if (p == null) return;
+    if (a == null) return _selectOffline(p, group, member);
+    try {
+      await a.select(group, member);
+    } on MihomoApiException catch (e) {
+      lastError = tr('选择失败：{0}', [e.message]);
+      notifyListeners();
+      return;
+    }
+    final id = gen?.nodeIdByName[member];
+    final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
+    final auto = groups.where((g) => g.name == group).firstOrNull?.isAuto ?? false;
+    await repo.saveSelection(p.id, group, ref, fixed: auto);
+    await refreshGroups();
+  }
+
+  /// Not connected: remember the choice (connecting applies it through
+  /// restoreSelections) and show it right away.
+  Future<void> _selectOffline(Profile p, String group, String member) async {
+    final id = gen?.nodeIdByName[member];
+    final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
+    final g = groups.where((x) => x.name == group).firstOrNull;
+    await repo.saveSelection(p.id, group, ref, fixed: g?.isAuto ?? false);
+    groups = [
+      for (final x in groups)
+        x.name == group ? ProxyGroup(x.name, x.type, member, x.members, fixed: x.isAuto ? member : x.fixed) : x,
+    ];
+    notifyListeners();
+  }
+
+  /// Before connecting: the active profile's groups and nodes, built from
+  /// the generated config and the saved choices, so the globe and the node
+  /// lists can show and switch nodes offline. The live core replaces them
+  /// once connected.
+  Future<void> loadOfflineGroups() async {
+    if (api != null) return;
+    final p = active;
+    if (p == null) {
+      groups = const [];
+      notifyListeners();
+      return;
+    }
+    try {
+      final out = await applier.build(p.id, managed: settings.managed);
+      final g = out.gen;
+      if (!out.ok || g == null || g.yaml == null || api != null) return;
+      final y = tryLoadYamlMap(g.yaml!);
+      if (y == null) return;
+      final sels = await repo.selections(p.id);
+      final proxyNames = [for (final x in (y['proxies'] as List? ?? const [])) if (x is Map) '${x['name']}'];
+      final out2 = <ProxyGroup>[];
+      for (final x in (y['proxy-groups'] as List? ?? const [])) {
+        if (x is! Map) continue;
+        final name = '${x['name']}';
+        var members = [for (final m in (x['proxies'] as List? ?? const [])) '$m'];
+        if (members.isEmpty && x['include-all'] == true) members = proxyNames;
+        final saved = switch (sels[name]) {
+          NodeRef(:final nodeId) => g.nameByNodeId[nodeId],
+          GroupRef(:final name) => name,
+          BuiltinRef(:final name) => name,
+          _ => null,
+        };
+        final type = switch ('${x['type']}') {
+          'select' => 'Selector',
+          'url-test' => 'URLTest',
+          'fallback' => 'Fallback',
+          'load-balance' => 'LoadBalance',
+          'relay' => 'Relay',
+          final t => t,
+        };
+        final now = saved != null && members.contains(saved) ? saved : members.firstOrNull;
+        out2.add(ProxyGroup(name, type, now, members, fixed: type != 'Selector' && saved != null ? saved : null));
+      }
+      if (api != null) return;
+      gen = g;
+      groups = out2;
+      await _loadNodeIndex();
+      notifyListeners();
+    } catch (_) {
+      // Offline preview only; connecting reports real problems.
+    }
+  }
+
+  /// F-PRX-4 "恢复自动".
+  Future<void> unfix(String group) async {
+    final a = api;
+    final p = active;
+    if (a == null || p == null) return;
+    await a.unfix(group);
+    await (db.delete(db.selections)..where((s) => s.profileId.equals(p.id) & s.groupName.equals(group))).go();
+    await refreshGroups();
+  }
+
+  /// F-PRX-3: tests a group (all members at once) or a single proxy.
+  Future<void> testGroup(ProxyGroup g) async {
+    final a = api;
+    if (a == null) return;
+    testing.add(g.name);
+    notifyListeners();
+    try {
+      final r = await a.groupDelay(g.name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      for (final m in g.members) {
+        delays[m] = r[m] ?? -1;
+      }
+      await refreshGroups();
+      await _autoEngine([for (final m in g.members) if ((r[m] ?? -1) <= 0) m]);
+    } finally {
+      testing.remove(g.name);
+      notifyListeners();
+    }
+  }
+
+  Future<void> testOne(String proxy) async {
+    final a = api;
+    if (a == null) return;
+    testing.add(proxy);
+    notifyListeners();
+    try {
+      final d = await a.delay(proxy, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      delays[proxy] = d ?? -1;
+      if ((d ?? -1) <= 0) await _autoEngine([proxy]);
+    } finally {
+      testing.remove(proxy);
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------- auto engine (F-PRX-12)
+
+  /// Short messages for the user, shown as a snack bar by the home shell.
+  final _notices = StreamController<String>.broadcast();
+  Stream<String> get notices => _notices.stream;
+
+  bool _autoEngineBusy = false;
+
+  /// When each node was last tried on Xray by [_autoEngine]; a node that
+  /// neither engine reaches is not retried (with two reloads) on every test.
+  final _xrayTriedAt = <int, DateTime>{};
+
+  /// Nodes on the auto engine that mihomo just failed to reach are retried
+  /// on the Xray plugin; the ones Xray reaches stay there ('auto:xray'), the
+  /// others go back. Users see a dead node, not a core problem, so MimoX
+  /// switches for them instead of asking.
+  Future<void> _autoEngine(List<String> failed) async {
+    if (_autoEngineBusy || failed.isEmpty || api == null) return;
+    final now = DateTime.now();
+    final cands = xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, now: now);
+    if (cands.isEmpty) return;
+    _autoEngineBusy = true;
+    try {
+      for (final n in cands.values) {
+        _xrayTriedAt[n.id] = now;
+      }
+      final ok = await tryOnXray(
+        cands,
+        setEngine: repo.setEngine,
+        reapply: _apply,
+        delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+      );
+      delays.addAll(ok);
+      dataRevision++;
+      if (ok.isNotEmpty) _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]));
+      await refreshGroups();
+    } catch (e) {
+      lastError = '$e';
+    } finally {
+      _autoEngineBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// After connecting or switching: the node the main group is using right
+  /// now gets one test, so a node only Xray reaches is switched before the
+  /// user decides it is broken.
+  Future<void> _checkNodeInUse() async {
+    final a = api;
+    if (a == null) return;
+    var name = primaryGroup?.now;
+    for (var hops = 0; name != null && hops < 8; hops++) {
+      final g = groups.where((x) => x.name == name).firstOrNull;
+      if (g == null) break;
+      name = g.now;
+    }
+    final n = name == null ? null : nodeByName[name];
+    if (n == null || n.engine != engineAuto || n.xrayOutbound == null || runsOnXray(n)) return;
+    final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+    if ((d ?? -1) <= 0) await _autoEngine([name]);
+  }
+
+  /// F-RUN-2. Managed by the app (mihomo's embed mode refuses PATCH /configs).
+  Future<void> setRunMode(String mode) async {
+    settings.runMode = mode;
+    await reapply();
+  }
+
+  /// The group shown as "默认出口" on the home page (SPEC §7): the profile's
+  /// primary group, else the target of MATCH, else the first group.
+  ProxyGroup? get primaryGroup {
+    if (groups.isEmpty) return null;
+    final want = active?.primaryGroup;
+    if (want != null) {
+      final g = groups.where((g) => g.name == want).firstOrNull;
+      if (g != null) return g;
+    }
+    final m = gen?.matchTarget;
+    return groups.where((g) => g.name == m).firstOrNull ?? groups.first;
+  }
+
+  /// Follows a group's current choice down to a leaf ("节点选择 → 自动选择 → 香港 01").
+  List<String> chainOf(String group) {
+    final byName = {for (final g in groups) g.name: g};
+    final out = <String>[];
+    var cur = byName[group]?.now;
+    while (cur != null && !out.contains(cur)) {
+      out.add(cur);
+      cur = byName[cur]?.now;
+    }
+    return out;
+  }
+
+  /// Every proxy (not group, not DIRECT / REJECT) reachable from [group].
+  List<String> leavesOf(String group) {
+    final byName = {for (final g in groups) g.name: g};
+    final out = <String>[];
+    final seen = <String>{};
+    void walk(String name) {
+      if (!seen.add(name)) return;
+      final g = byName[name];
+      if (g == null) {
+        if (!builtinOutbounds.contains(name)) out.add(name);
+        return;
+      }
+      g.members.forEach(walk);
+    }
+
+    walk(group);
+    return out;
+  }
+
+  /// Earth mode: makes [leaf] the exit of the primary group, selecting along
+  /// the shortest path of groups that leads to it ("节点选择 → 香港 → HK 01").
+  Future<void> selectLeaf(String leaf) async {
+    final root = primaryGroup;
+    if (root == null) return;
+    final byName = {for (final g in groups) g.name: g};
+    final prev = <String, String>{};
+    final queue = [root.name];
+    final seen = {root.name};
+    while (queue.isNotEmpty) {
+      final cur = queue.removeAt(0);
+      if (cur == leaf) break;
+      for (final m in byName[cur]?.members ?? const <String>[]) {
+        if (!seen.add(m)) continue;
+        prev[m] = cur;
+        if (byName.containsKey(m) || m == leaf) queue.add(m);
+      }
+    }
+    if (!prev.containsKey(leaf)) return;
+    final steps = <(String, String)>[];
+    for (var n = leaf; prev[n] != null; n = prev[n]!) {
+      steps.add((prev[n]!, n));
+    }
+    // Innermost first, so the outer group switches to a group already set.
+    for (final (g, m) in steps) {
+      final grp = byName[g];
+      if (grp == null || (!grp.isSelect && !grp.isAuto) || grp.now == m) continue;
+      await select(g, m);
+    }
+  }
+
+  /// Tests a set of proxies a few at a time.
+  Future<void> testMany(List<String> names) async {
+    final k = settings.testConcurrency.clamp(1, 64);
+    for (var i = 0; i < names.length; i += k) {
+      await Future.wait([for (final n in names.skip(i).take(k)) testOne(n)]);
+    }
+  }
+
+  // ---------------------------------------------------------------- profiles
+
+  /// Makes a profile current. The library card means "the whole library".
+  Future<void> setActive(int id) => _switchTo(id, solo: null);
+
+  /// docs/M3.3.md R6: run a single own node (library rules, only this node).
+  Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
+
+  Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
+        if (id == libraryId) await repo.setSolo(id, solo);
+        await repo.setActive(id);
+        await refreshProfiles();
+        // The new profile's rule sets would otherwise be downloaded by the
+        // core during the reload, which then blocks until they arrive.
+        if (core.isRunning) {
+          switching = true;
+          notifyListeners();
+          try {
+            await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
+          } finally {
+            switching = false;
+          }
+        }
+        await _apply();
+      });
+
+  /// True while a profile switch prefetches rule sets (shown on the home page).
+  bool switching = false;
+
+  Future<UpdateReport?> addSubscription(String url, {String? userAgent}) async {
+    UpdateReport? report;
+    await _guard(() async {
+      final id = await repo.createSubscription(url: url.trim(), userAgent: userAgent ?? 'clash.meta');
+      try {
+        report = await repo.refreshSubscription(id, viaProxy: _viaProxy);
+      } finally {
+        await refreshProfiles();
+      }
+    });
+    return report;
+  }
+
+  Future<UpdateReport?> updateSubscription(int id) async {
+    UpdateReport? report;
+    await _guard(() async {
+      try {
+        report = await repo.refreshSubscription(id, viaProxy: _viaProxy);
+      } finally {
+        await refreshProfiles();
+      }
+      if (await _affectsActive(id)) await _apply();
+    });
+    return report;
+  }
+
+  /// The active profile is [id] itself or borrows its rules (SPEC §3.8.2).
+  Future<bool> _affectsActive(int id) async {
+    final a = active;
+    return a != null && (a.id == id || a.ruleSource == 'borrow:$id');
+  }
+
+  /// F-PRO-2: updates due subscriptions in the background while the app runs.
+  /// Failures stay on the card (`last_error`); nothing running is touched.
+  Future<void> runAutoUpdate() async {
+    if (!settings.autoUpdate || busy) return;
+    final due = await repo.dueSubscriptions(DateTime.now());
+    var touchedActive = false;
+    for (final p in due) {
+      try {
+        await repo.refreshSubscription(p.id, viaProxy: _viaProxy);
+        touchedActive |= await _affectsActive(p.id);
+      } catch (_) {
+        // recorded in last_error by the repo
+      }
+    }
+    if (due.isNotEmpty) await refreshProfiles();
+    if (touchedActive) await reapply();
+  }
+
+  Future<List<String>> deleteProfile(int id) async {
+    var reverted = const <String>[];
+    await _guard(() async {
+      if (id == libraryId) throw StateError(tr('节点库不能删除'));
+      final wasActive = active?.id == id;
+      reverted = await repo.deleteProfile(id);
+      if (wasActive && libraryId != null) await repo.setActive(libraryId!);
+      await refreshProfiles();
+      if (wasActive || reverted.contains(active?.name)) await _apply();
+    });
+    return reverted;
+  }
+
+  Future<void> saveProfileSettings(int id,
+          {String? name, String? url, String? userAgent, bool? autoUpdate, int? intervalMin, bool? useProxy}) =>
+      _guard(() async {
+        await repo.updateProfileSettings(id,
+            name: name, url: url, userAgent: userAgent, autoUpdate: autoUpdate, intervalMin: intervalMin, useProxy: useProxy);
+        await refreshProfiles();
+      });
+
+  /// F-PRO-4: subscription downloads go through the local mixed port while connected.
+  String? get _viaProxy => running ? '127.0.0.1:${settings.mixedPort}' : null;
+
+  Future<void> setPrimaryGroup(String? name) async {
+    final p = active;
+    if (p == null) return;
+    await (db.update(db.profiles)..where((x) => x.id.equals(p.id))).write(ProfilesCompanion(primaryGroup: Value(name)));
+    await refreshProfiles();
+  }
+
+  // ---------------------------------------------------------------- borrowing (SPEC §3.8.2)
+
+  Future<void> setRuleSource(int profileId, String source) => _guard(() async {
+        await repo.setRuleSource(profileId, source);
+        await refreshProfiles();
+        if (active?.id == profileId) await _apply();
+      });
+
+  Future<void> setBorrowEntry(int profileId, String group, BorrowMode mode, {List<int> nodeIds = const []}) =>
+      _guard(() async {
+        await repo.setBorrowEntry(profileId, group, mode, nodeIds: nodeIds);
+        if (active?.id == profileId) await _apply();
+      });
+
+  Future<void> resetBorrowEntry(int profileId, String group) => _guard(() async {
+        await repo.resetBorrowEntry(profileId, group);
+        if (active?.id == profileId) await _apply();
+      });
+
+  // ---------------------------------------------------------------- nodes
+
+  /// Runs a node edit, then re-applies so the running config shows it.
+  Future<void> editNodes(Future<void> Function() body) => _guard(() async {
+        await body();
+        dataRevision++;
+        await _apply();
+        notifyListeners();
+      });
+
+  /// Name of the single own node in use, when the library runs one node.
+  String? soloName;
+
+  /// Name shown for the current profile ("节点库", a node, or the profile's).
+  String get activeLabel {
+    final p = active;
+    if (p == null) return tr('未选择配置');
+    if (p.kind != 'library') return p.name;
+    return soloName ?? tr('节点库');
+  }
+
+  Future<void> reorderNodes(List<int> ids) => editNodes(() => repo.reorderNodes(ids));
+  Future<void> addLibraryPick(int nodeId) => editNodes(() => repo.addLibraryPick(nodeId));
+  Future<void> removeLibraryPick(int nodeId) => editNodes(() => repo.removeLibraryPick(nodeId));
+
+  /// Bumped whenever nodes, picks or profiles change, so pages that cache
+  /// database reads know when to reload.
+  int dataRevision = 0;
+
+  /// docs/M3.2.md R7.
+  Future<void> setLibraryPicks(List<int> nodeIds) => editNodes(() => repo.setLibraryPicks(nodeIds));
+
+  // ---------------------------------------------------------------- import (SPEC §2.2 F-IMP-8)
+
+  /// Imports the confirmed preview items. Nodes become own nodes (自建节点)
+  /// and, when [addToLibrary] is set, are also added to the node library.
+  /// Subscriptions are imported as they are.
+  ///
+  /// [ambiguousAsProxy] holds the line numbers of ambiguous http(s) URLs the
+  /// user marked as "HTTP proxy"; the others are treated as subscriptions.
+  Future<String> confirmImport(List<ImportItem> items, {bool addToLibrary = false, Set<int> ambiguousAsProxy = const {}}) async {
+    final nodes = <NodeInput>[
+      for (final i in items)
+        if (i.kind == ImportKind.node) NodeInput(i.node!, xray: i.xray, xrayOnly: i.xrayOnly),
+      // SPEC F-IMP-6: the outbounds of an Xray config run on Xray by default;
+      // the ones mihomo can also read can be switched over.
+      for (final i in items)
+        if (i.kind == ImportKind.xrayJson)
+          for (final n in i.xrayJson!.nodes)
+            NodeInput(n.mihomo ?? xraySummary(n.outbound, name: n.name), xray: n.outbound, xrayOnly: n.mihomo == null, engine: engineAutoXray),
+    ];
+    final subs = <String>[
+      for (final i in items)
+        if (i.kind == ImportKind.subscriptionUrl || (i.kind == ImportKind.ambiguousUrl && !ambiguousAsProxy.contains(i.line)))
+          i.source,
+    ];
+    final errors = <String>[];
+    for (final i in items) {
+      if (i.kind == ImportKind.ambiguousUrl && ambiguousAsProxy.contains(i.line)) {
+        try {
+          nodes.add(NodeInput(parseShareLink(i.source)));
+        } on FormatException catch (e) {
+          errors.add(tr('第 {0} 行：{1}', [i.line, e.message]));
+        }
+      }
+    }
+    var added = 0;
+    await _guard(() async {
+      if (nodes.isNotEmpty) {
+        final ids = await repo.addNodesToLibrary(nodes, pick: false);
+        added = ids.length;
+        if (addToLibrary) {
+          for (final id in ids) {
+            await repo.addLibraryPick(id);
+          }
+        }
+      }
+      for (final url in subs) {
+        try {
+          final id = await repo.createSubscription(url: url);
+          await repo.refreshSubscription(id, viaProxy: _viaProxy);
+        } catch (e) {
+          errors.add(tr('订阅导入失败：{0}', [e]));
+        }
+      }
+      await refreshProfiles();
+      await _apply();
+    });
+    return [
+      if (added > 0) addToLibrary ? tr('已导入 {0} 个自建节点，并加入节点库', [added]) : tr('已导入 {0} 个自建节点', [added]),
+      ...errors,
+    ].join('\n');
+  }
+
+  /// Saves a node built in the form editor to the library (F-PRX-7).
+  Future<void> createNode(ProxyMap spec, {bool addToLibrary = false}) => editNodes(() async {
+        final ids = await repo.addToLibrary([spec], pick: false);
+        if (addToLibrary) await repo.addLibraryPick(ids.single);
+      });
+
+  /// F-PRX-7: a node filled in by hand (NodeBuilderPage). [mihomo] is null
+  /// when only Xray can run it; [engine] is 'auto' for the recommended core.
+  Future<void> createBuiltNode({
+    ProxyMap? mihomo,
+    XrayOutbound? xray,
+    required String name,
+    required String engine,
+    required bool addToLibrary,
+  }) =>
+      editNodes(() async {
+        final input = mihomo != null
+            ? NodeInput(mihomo, xray: xray, engine: engine)
+            : NodeInput(xraySummary(xray!, name: name), xray: xray, xrayOnly: true, engine: engine);
+        final ids = await repo.addNodesToLibrary([input], pick: false);
+        if (addToLibrary) await repo.addLibraryPick(ids.single);
+      });
+
+  /// F-PRX-12: run a node on mihomo or on the Xray plugin.
+  Future<void> setNodeEngine(int nodeId, String engine) => editNodes(() => repo.setEngine(nodeId, engine));
+
+  /// SPEC §3.10: edits the Xray outbound of a library node.
+  Future<void> saveXrayOutbound(int nodeId, Map<String, Object?> outbound) =>
+      editNodes(() => repo.saveXrayOutbound(nodeId, outbound));
+
+  // ---------------------------------------------------------------- M3 customisation
+
+  /// Runs a change to overrides / rules / additions, then re-applies.
+  Future<void> change(Future<void> Function() body) => editNodes(body);
+
+  /// Last script output, by override id (shown in the override editor).
+  Map<int, List<String>> scriptLogs = {};
+
+  /// Builds the active profile with [overrides] instead of the stored ones,
+  /// without touching the core (override editor preview).
+  Future<ApplyOutcome?> preview({List<OverrideItem>? overrides, int? profileId}) async {
+    final id = profileId ?? active?.id;
+    if (id == null) return null;
+    return applier.build(id, managed: settings.managed, overrides: overrides);
+  }
+
+  Future<int?> createLocalProfile(String name, String yaml) async {
+    int? id;
+    await _guard(() async {
+      id = await repo.createLocalProfile(name, yaml);
+      await refreshProfiles();
+    });
+    return id;
+  }
+
+  Future<UpdateReport?> saveLocalYaml(int id, String yaml) async {
+    UpdateReport? r;
+    await _guard(() async {
+      r = await repo.saveLocalYaml(id, yaml);
+      await refreshProfiles();
+      if (await _affectsActive(id)) await _apply();
+    });
+    return r;
+  }
+
+  // ---------------------------------------------------------------- backup (F-SET-8)
+
+  /// Writes a backup to a temp file and returns it; encrypted when
+  /// [passphrase] is given.
+  Future<File> exportBackup({String? passphrase}) async {
+    final zip = await buildBackup(db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings.export());
+    final dir = Directory('${dataDir.path}/backup');
+    if (await dir.exists()) await dir.delete(recursive: true);
+    await dir.create(recursive: true);
+    final plainFile = File('${dir.path}/backup.zip');
+    await plainFile.writeAsBytes(zip, flush: true);
+    if (passphrase == null) return plainFile;
+    final sealed = File('${dir.path}/backup.mimoxbak');
+    final err = await core.seal(plainFile.path, sealed.path, passphrase);
+    await plainFile.delete();
+    if (err != null) throw StateError(tr('加密失败：{0}', [err]));
+    return sealed;
+  }
+
+  /// True when [bytes] is an encrypted backup (core/tools/seal.go header).
+  static bool isSealedBackup(List<int> bytes) =>
+      bytes.length > 8 && String.fromCharCodes(bytes.take(8)) == 'MIMOXBK1';
+
+  /// Reads (and decrypts) a backup for the preview; nothing is written yet.
+  Future<BackupContents> readBackupBytes(List<int> bytes, {String? passphrase}) async {
+    var zip = bytes;
+    if (isSealedBackup(bytes)) {
+      if (passphrase == null) throw BackupException(tr('这个备份已加密，需要口令'));
+      final dir = Directory('${dataDir.path}/backup');
+      await dir.create(recursive: true);
+      final inF = File('${dir.path}/in.mimoxbak');
+      final outF = File('${dir.path}/in.zip');
+      await inF.writeAsBytes(bytes, flush: true);
+      final err = await core.seal(inF.path, outF.path, passphrase, open: true);
+      await inF.delete();
+      if (err != null) {
+        throw BackupException(err.contains('wrong passphrase') ? tr('口令不对，或者文件已损坏') : err);
+      }
+      zip = await outF.readAsBytes();
+      await outF.delete();
+    }
+    return readBackup(zip);
+  }
+
+  /// Replaces everything with the backup. The core is stopped first.
+  Future<void> restore(BackupContents c) => _guard(() async {
+        if (core.isRunning) {
+          await core.stop();
+          _detach();
+        }
+        await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this));
+        await settings.import(c.settings);
+        await ensureGeodata(mihomoHome(this));
+        gen = null;
+        libraryId = await repo.libraryId();
+        await refreshProfiles();
+        if (active == null && libraryId != null) {
+          await repo.setActive(libraryId!);
+          await refreshProfiles();
+        }
+      });
+
+  // ---------------------------------------------------------------- diagnostics (F-OVR-5)
+
+  /// The config that is running now, from the last successful apply.
+  Future<String?> runningConfig() async {
+    final last = await (db.select(db.appliedConfigs)
+          ..where((c) => c.status.equals('last_good'))
+          ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
+          ..limit(1))
+        .getSingleOrNull();
+    if (last == null) return null;
+    final f = File('${dataDir.path}/${last.relPath}');
+    return await f.exists() ? f.readAsString() : null;
+  }
+
+  Future<List<AppliedConfig>> recentApplies() => (db.select(db.appliedConfigs)
+        ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
+        ..limit(30))
+      .get();
+
+  /// For the diagnostics page: a short JSON summary of the app state.
+  String diagnosticsSummary() => const JsonEncoder.withIndent('  ').convert({
+        'status': status.state.name,
+        'profile': active?.name,
+        'ruleSource': active?.ruleSource,
+        'mode': settings.runMode,
+        'appMode': settings.appMode.name,
+        'groups': groups.length,
+        'warnings': lastWarnings,
+        'lastError': lastError,
+      });
+
+  @override
+  void dispose() {
+    _autoUpdate?.cancel();
+    _statusSub?.cancel();
+    _detach();
+    core.dispose();
+    db.close();
+    super.dispose();
+  }
+}

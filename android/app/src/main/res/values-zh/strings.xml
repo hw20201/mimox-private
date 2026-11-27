@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="core_channel">连接状态</string>
+    <string name="core_connecting">正在连接…</string>
+    <string name="core_disconnect">断开</string>
+</resources>

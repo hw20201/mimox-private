@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1254 1254">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#111638"/><stop offset="0.55" stop-color="#080b2d"/><stop offset="1" stop-color="#10102f"/>
+    </linearGradient>
+    <linearGradient id="cyanBlue" x1="0.18" y1="0" x2="0.88" y2="1">
+      <stop offset="0" stop-color="#08d7e9"/><stop offset="0.52" stop-color="#168cf5"/><stop offset="1" stop-color="#1452e9"/>
+    </linearGradient>
+    <linearGradient id="purpleBlue" x1="0" y1="0.2" x2="1" y2="0.9">
+      <stop offset="0" stop-color="#c52bfa"/><stop offset="0.48" stop-color="#7836f4"/><stop offset="1" stop-color="#1268ef"/>
+    </linearGradient>
+    <linearGradient id="white" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dce7ff"/>
+    </linearGradient>
+    <clipPath id="round"><rect width="1254" height="1254" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#round)">
+    <rect width="1254" height="1254" fill="url(#bg)"/>
+    <!-- Lower crossing ribbon -->
+    <path d="M632 785 L530 679 L315 924 L480 924 Q499 924 514 909 Z" fill="url(#purpleBlue)"/>
+    <path d="M632 785 L739 716 L905 924 L772 924 Q749 924 733 907 Z" fill="url(#cyanBlue)"/>
+    <!-- Upper-right arm of the X -->
+    <path d="M622 595 L862 369 Q880 348 901 348 L1031 348 L704 704 L632 785 L532 685 Z" fill="url(#cyanBlue)"/>
+    <!-- Left and central strokes of the M -->
+    <path d="M245 348 L347 348 Q368 348 383 364 L632 608 L632 785 L367 524 L365 797 L251 922 Z" fill="url(#white)"/>
+    <!-- Right finishing stroke -->
+    <path d="M882 560 L882 721 L1035 924 L905 924 L739 716 Z" fill="url(#white)"/>
+  </g>
+</svg>

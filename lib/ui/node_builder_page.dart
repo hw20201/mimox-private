@@ -1,0 +1,563 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../app/providers.dart';
+import '../domain/node_builder.dart';
+import '../l10n/l10n.dart';
+import 'common.dart';
+import 'mimo_dropdown.dart';
+import 'theme.dart';
+import 'widgets.dart';
+
+/// F-PRX-7: fill in a node by hand. The choices offered follow what each
+/// core supports (lib/domain/node_builder.dart); the last section picks the
+/// core that runs it.
+class NodeBuilderPage extends ConsumerStatefulWidget {
+  const NodeBuilderPage({super.key});
+  @override
+  ConsumerState<NodeBuilderPage> createState() => _NodeBuilderPageState();
+}
+
+class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
+  final d = NodeDraft();
+
+  /// 'mihomo' / 'xray'; null = the recommended one.
+  String? _engine;
+  bool _addToLibrary = false;
+  bool _saving = false;
+  bool _showErrors = false;
+
+  /// Bumped when a field is filled by a button, so text fields re-read it.
+  int _gen = 0;
+
+  void _set(void Function() f) => setState(() {
+    f();
+    d.normalize();
+  });
+
+  String get _engineNow {
+    final e = _engine;
+    if (e == 'mihomo' && d.mihomoOk) return e!;
+    if (e == 'xray' && d.xrayOk) return e!;
+    return d.recommended;
+  }
+
+  Future<void> _save() async {
+    final err = d.problem;
+    if (err != null) {
+      setState(() => _showErrors = true);
+      snack(context, err);
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final engine = _engineNow;
+      final s = ref.read(appStateProvider);
+      await s.createBuiltNode(
+        mihomo: d.toMihomo(),
+        xray: d.toXray(),
+        name: d.name.trim().isNotEmpty
+            ? d.name.trim()
+            : '${d.server.trim()}:${d.port}',
+        // The recommended core stays on the auto engine (F-PRX-12); another
+        // choice is the user's and is kept.
+        engine: engine == d.recommended ? 'auto' : engine,
+        addToLibrary: _addToLibrary,
+      );
+      if (!mounted) return;
+      Navigator.pop(context);
+      snack(
+        context,
+        s.lastError ??
+            tr('已添加节点「{0}」', [
+              d.name.trim().isNotEmpty ? d.name.trim() : d.server.trim(),
+            ]),
+      );
+    } on FormatException catch (e) {
+      if (mounted) snack(context, e.message);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  // ---------------------------------------------------------------- fields
+
+  Widget _text(
+    String label,
+    String value,
+    ValueChanged<String> on, {
+    String? hint,
+    bool secret = false,
+    bool number = false,
+    Widget? suffix,
+    String? key,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: TextFormField(
+        key: ValueKey('${key ?? label}-${d.proto.name}-$_gen'),
+        initialValue: value,
+        obscureText: secret,
+        keyboardType: number ? TextInputType.number : null,
+        autocorrect: false,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          suffixIcon: suffix,
+        ),
+        onChanged: (v) => _set(() => on(v)),
+      ),
+    );
+  }
+
+  Widget _drop<T>(
+    String label,
+    T value,
+    List<(T, String)> items,
+    ValueChanged<T> on,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+      child: MimoDropdownField<T>(
+        key: ValueKey('$label-$value'),
+        initialValue: value,
+        decoration: InputDecoration(labelText: label),
+        items: [
+          for (final (v, l) in items)
+            DropdownMenuItem(value: v, child: Text(l)),
+        ],
+        onChanged: (v) {
+          if (v != null) _set(() => on(v));
+        },
+      ),
+    );
+  }
+
+  Widget _switch(
+    String title,
+    bool value,
+    ValueChanged<bool> on, {
+    String? subtitle,
+  }) => SwitchListTile(
+    value: value,
+    title: Text(title),
+    subtitle: subtitle == null ? null : Text(subtitle),
+    onChanged: (v) => _set(() => on(v)),
+  );
+
+  Widget _group(String title, List<Widget> fields) => SettingsGroup(
+    title: title,
+    children: [
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Column(children: fields),
+      ),
+    ],
+  );
+
+  Widget _gen4(VoidCallback f) => IconButton(
+    tooltip: tr('随机生成'),
+    icon: const Icon(Icons.casino_outlined),
+    onPressed: () => setState(() {
+      f();
+      _gen++;
+    }),
+  );
+
+  static String _uuid4() {
+    final r = Random.secure();
+    final b = List<int>.generate(16, (_) => r.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
+  }
+
+  static String _key(int bytes) => base64.encode(
+    List<int>.generate(bytes, (_) => Random.secure().nextInt(256)),
+  );
+
+  // ---------------------------------------------------------------- sections
+
+  List<Widget> _credentials() {
+    final p = d.proto;
+    return [
+      if (p == NodeProto.vless || p == NodeProto.vmess || p == NodeProto.tuic)
+        _text(
+          'UUID',
+          d.uuid,
+          (v) => d.uuid = v,
+          suffix: _gen4(() => d.uuid = _uuid4()),
+        ),
+      if (p == NodeProto.shadowsocks)
+        _drop(tr('加密方式'), d.ssCipher, [
+          for (final c in ssCiphers) (c, c),
+        ], (v) => d.ssCipher = v),
+      if (p == NodeProto.vmess)
+        _drop(tr('加密方式'), d.vmessCipher, [
+          for (final c in vmessCiphers) (c, c),
+        ], (v) => d.vmessCipher = v),
+      if (p == NodeProto.socks5 || p == NodeProto.http)
+        _text(tr('用户名（可不填）'), d.username, (v) => d.username = v),
+      if (p != NodeProto.vless &&
+          p != NodeProto.vmess &&
+          p != NodeProto.wireguard)
+        _text(
+          p == NodeProto.socks5 || p == NodeProto.http
+              ? tr('密码（可不填）')
+              : tr('密码'),
+          d.password,
+          (v) => d.password = v,
+          secret: p != NodeProto.shadowsocks || !d.ssCipher.startsWith('2022-'),
+          hint: p == NodeProto.shadowsocks && d.ssCipher.startsWith('2022-')
+              ? tr('Base64 密钥（{0} 字节）', [d.ssCipher.contains('128') ? 16 : 32])
+              : null,
+          suffix: p == NodeProto.shadowsocks && d.ssCipher.startsWith('2022-')
+              ? _gen4(
+                  () => d.password = _key(d.ssCipher.contains('128') ? 16 : 32),
+                )
+              : null,
+        ),
+      if (d.visionAllowed)
+        _switch(
+          tr('XTLS Vision 流控'),
+          d.vision,
+          (v) => d.vision = v,
+          subtitle: 'flow: xtls-rprx-vision',
+        ),
+    ];
+  }
+
+  List<Widget> _transport() => [
+    _drop(tr('传输方式'), d.net, [
+      for (final n in netsOf(d.proto)) (n, n.label),
+    ], (v) => d.net = v),
+    if (d.net == NodeNet.ws ||
+        d.net == NodeNet.httpupgrade ||
+        d.net == NodeNet.xhttp) ...[
+      _text(tr('路径'), d.path, (v) => d.path = v, hint: '/'),
+      _text('Host', d.host, (v) => d.host = v, hint: tr('可不填')),
+    ],
+    if (d.net == NodeNet.grpc)
+      _text(tr('gRPC 服务名'), d.serviceName, (v) => d.serviceName = v),
+    if (d.net == NodeNet.xhttp)
+      _drop(tr('XHTTP 模式'), d.xhttpMode, [
+        for (final m in xhttpModes) (m, m),
+      ], (v) => d.xhttpMode = v),
+  ];
+
+  List<Widget> _security() {
+    final builtin = hasBuiltinTls(d.proto);
+    final secs = secsOf(d.proto, d.net);
+    return [
+      if (!builtin && secs.length > 1)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
+          child: SegmentedButton<NodeSec>(
+            segments: [
+              for (final s in secs)
+                ButtonSegment(
+                  value: s,
+                  label: Text(s == NodeSec.none ? tr('无') : s.label),
+                ),
+            ],
+            selected: {d.sec},
+            onSelectionChanged: (v) => _set(() => d.sec = v.first),
+          ),
+        ),
+      if (!builtin && secs.length == 1)
+        ListTile(
+          dense: true,
+          title: Text(tr('{0} 节点固定使用 TLS', [d.proto.label])),
+        ),
+      if (d.usesTls || d.usesReality) ...[
+        _text(
+          d.usesReality ? tr('SNI（伪装的网站域名）') : 'SNI',
+          d.sni,
+          (v) => d.sni = v,
+          hint: d.usesReality ? 'www.microsoft.com' : tr('可不填，默认服务器地址'),
+        ),
+        if (d.proto != NodeProto.hysteria2 && d.proto != NodeProto.tuic)
+          _drop(tr('浏览器指纹'), d.fingerprint, [
+            for (final f in fingerprints) (f, f),
+          ], (v) => d.fingerprint = v),
+      ],
+      if (d.usesReality) ...[
+        _text(
+          tr('REALITY 公钥'),
+          d.realityPublicKey,
+          (v) => d.realityPublicKey = v,
+          hint: tr('服务端的 publicKey / pbk'),
+        ),
+        _text(
+          'Short ID',
+          d.realityShortId,
+          (v) => d.realityShortId = v,
+          hint: tr('十六进制，可不填'),
+        ),
+        _text('SpiderX', d.spiderX, (v) => d.spiderX = v, hint: tr('可不填')),
+      ],
+      if (d.usesTls) ...[
+        _text(
+          'ALPN',
+          d.alpn,
+          (v) => d.alpn = v,
+          hint: d.proto == NodeProto.hysteria2 || d.proto == NodeProto.tuic
+              ? tr('可不填，默认 h3')
+              : tr('可不填，如 h2,http/1.1'),
+        ),
+        _text(
+          tr('证书指纹 SHA-256（自签证书用）'),
+          d.pinSha256,
+          (v) => d.pinSha256 = v,
+          hint: tr('可不填'),
+        ),
+        if (d.pinSha256.trim().isEmpty)
+          _switch(
+            tr('跳过证书验证'),
+            d.insecure,
+            (v) => d.insecure = v,
+            subtitle: d.insecure
+                ? tr('不安全；Xray 已不支持，只能用 mihomo 运行。自签证书请改填证书指纹')
+                : tr('不安全，只在自签证书又不知道指纹时用'),
+          ),
+      ],
+    ];
+  }
+
+  List<Widget> _hysteria() => [
+    _text(
+      tr('端口跳跃（可不填）'),
+      d.hopPorts,
+      (v) => d.hopPorts = v,
+      hint: '20000-30000',
+    ),
+    if (d.hopPorts.trim().isNotEmpty)
+      _text(
+        tr('跳跃间隔（秒）'),
+        d.hopInterval,
+        (v) => d.hopInterval = v,
+        number: true,
+        hint: '30',
+      ),
+    _text(
+      tr('混淆密码 salamander（可不填）'),
+      d.obfsPassword,
+      (v) => d.obfsPassword = v,
+      secret: true,
+    ),
+    _text(tr('上行带宽（可不填）'), d.up, (v) => d.up = v, hint: '50 Mbps'),
+    _text(tr('下行带宽（可不填）'), d.down, (v) => d.down = v, hint: '200 Mbps'),
+  ];
+
+  List<Widget> _wireguard() => [
+    _text(
+      tr('本机私钥'),
+      d.wgPrivateKey,
+      (v) => d.wgPrivateKey = v,
+      secret: true,
+      hint: tr('[Interface] PrivateKey'),
+    ),
+    _text(
+      tr('本机 IPv4 地址'),
+      d.wgAddress4,
+      (v) => d.wgAddress4 = v,
+      hint: '10.0.0.2',
+    ),
+    _text(
+      tr('本机 IPv6 地址（可不填）'),
+      d.wgAddress6,
+      (v) => d.wgAddress6 = v,
+      hint: 'fd00::2',
+    ),
+    _text(
+      tr('对端公钥'),
+      d.wgPeerPublicKey,
+      (v) => d.wgPeerPublicKey = v,
+      hint: tr('[Peer] PublicKey'),
+    ),
+    _text(
+      tr('预共享密钥（可不填）'),
+      d.wgPreSharedKey,
+      (v) => d.wgPreSharedKey = v,
+      secret: true,
+    ),
+    _text(
+      tr('允许的 IP'),
+      d.wgAllowedIps,
+      (v) => d.wgAllowedIps = v,
+      hint: '0.0.0.0/0, ::/0',
+    ),
+    _text(
+      tr('Reserved（可不填）'),
+      d.wgReserved,
+      (v) => d.wgReserved = v,
+      hint: tr('如 Cloudflare WARP：1,2,3'),
+    ),
+    _text(
+      tr('MTU（可不填）'),
+      d.wgMtu,
+      (v) => d.wgMtu = v,
+      number: true,
+      hint: '1408',
+    ),
+    _text(
+      tr('保活间隔（秒，可不填）'),
+      d.wgKeepalive,
+      (v) => d.wgKeepalive = v,
+      number: true,
+      hint: '25',
+    ),
+  ];
+
+  List<Widget> _tuic() => [
+    _drop(tr('拥塞控制'), d.congestion, [
+      for (final c in tuicCongestion) (c, c),
+    ], (v) => d.congestion = v),
+    _drop(tr('UDP 转发模式'), d.udpRelayMode, [
+      for (final c in tuicUdpModes) (c, c),
+    ], (v) => d.udpRelayMode = v),
+  ];
+
+  Widget _engines() {
+    final m = Mimo.of(context);
+    final rec = d.recommended;
+    final now = _engineNow;
+    Widget tile(String e, String title, String sub) => RadioListTile<String>(
+      value: e,
+      title: Row(
+        children: [
+          Text(title),
+          if (e == rec) ...[
+            const SizedBox(width: 8),
+            Tag(tr('推荐'), color: Mimo.violet),
+          ],
+        ],
+      ),
+      subtitle: Text(sub),
+    );
+    final why = rec == 'xray' && d.mihomoOk
+        ? tr('XHTTP 是 Xray 自己的传输方式，用 Xray 运行更可靠')
+        : rec == 'mihomo' && d.xrayOk
+        ? tr('两个内核都能运行，mihomo 更省电')
+        : null;
+    return RadioGroup<String>(
+      groupValue: now,
+      onChanged: (v) => setState(() => _engine = v),
+      child: SettingsGroup(
+        title: tr('运行内核'),
+        children: [
+          if (d.mihomoOk) tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
+          if (d.xrayOk) tile('xray', 'Xray', tr('由 Xray 插件运行，Xray 的新特性最全')),
+          if (why != null || !d.mihomoOk || !d.xrayOk)
+            Container(
+              alignment: Alignment.centerLeft,
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              child: Text(
+                [
+                  ?why,
+                  if (!d.mihomoOk) d.mihomoBlocker!,
+                  if (!d.xrayOk && d.mihomoOk) d.xrayBlocker!,
+                ].join('\n'),
+                style: TextStyle(color: m.muted, fontSize: 12.5),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final problem = d.problem;
+    final nets = netsOf(d.proto);
+    return Scaffold(
+      appBar: AppBar(title: Text(tr('填写节点参数'))),
+      body: ListView(
+        padding: const EdgeInsets.only(top: 8, bottom: 16),
+        children: [
+          _group(tr('协议'), [
+            _drop(tr('节点类型'), d.proto, [
+              for (final p in NodeProto.values) (p, p.label),
+            ], (v) => d.proto = v),
+          ]),
+          _group(tr('服务器'), [
+            _text(tr('名称（可不填）'), d.name, (v) => d.name = v),
+            _text(
+              tr('服务器地址'),
+              d.server,
+              (v) => d.server = v,
+              hint: tr('域名或 IP'),
+            ),
+            _text(
+              tr('端口'),
+              d.port?.toString() ?? '',
+              (v) => d.port = int.tryParse(v.trim()),
+              number: true,
+            ),
+            ..._credentials(),
+          ]),
+          if (nets.isNotEmpty) _group(tr('传输'), _transport()),
+          if (nets.isNotEmpty || hasBuiltinTls(d.proto))
+            _group(nets.isNotEmpty ? tr('安全') : 'TLS', _security()),
+          if (d.proto == NodeProto.hysteria2) _group('Hysteria2', _hysteria()),
+          if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
+          if (d.proto == NodeProto.wireguard) _group('WireGuard', _wireguard()),
+          if (d.proto != NodeProto.http)
+            SettingsGroup(
+              children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
+            ),
+          _engines(),
+          RadioGroup<bool>(
+            groupValue: _addToLibrary,
+            onChanged: (v) => setState(() => _addToLibrary = v ?? false),
+            child: SettingsGroup(
+              title: tr('自建节点'),
+              children: [
+                RadioListTile<bool>(
+                  value: false,
+                  title: Text(tr('仅导入')),
+                  subtitle: Text(tr('保存为自建节点，点一下就能单独使用')),
+                ),
+                RadioListTile<bool>(
+                  value: true,
+                  title: Text(tr('导入并加入节点库')),
+                  subtitle: Text(tr('同时放进节点库，和库里的其他节点一起按节点库的规则使用')),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_showErrors && problem != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    problem,
+                    style: TextStyle(color: t.colorScheme.error),
+                  ),
+                ),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  onPressed: _saving ? null : _save,
+                  child: Text(tr('添加节点')),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,478 @@
+import 'member_ref.dart';
+import 'share_link.dart';
+import 'xray.dart';
+import 'yaml_writer.dart';
+import '../l10n/l10n.dart';
+
+/// A node as the generator sees it: the effective mihomo map (user patch
+/// already applied) plus its permanent id.
+class GenNode {
+  const GenNode({required this.id, required this.spec, required this.displayName, this.stale = false, this.xray});
+  final int id;
+  final ProxyMap spec;
+  final String displayName;
+  final bool stale;
+
+  /// Set when the Xray plugin runs this node (SPEC §6.4): mihomo then gets a
+  /// socks5 proxy of the same name that points at the plugin.
+  final XrayOutbound? xray;
+}
+
+class GenGroup {
+  const GenGroup({required this.name, required this.spec, required this.members});
+  final String name;
+
+  /// mihomo group fields except name / proxies (type, url, interval, use, filter, ...).
+  final Map<String, Object?> spec;
+  final List<MemberRef> members;
+}
+
+/// "Add to the current group" (SPEC §3.4), anchored by group name because
+/// subscription groups are replaced wholesale on update.
+class GroupAddition {
+  const GroupAddition({required this.id, required this.groupName, required this.member, this.head = false});
+  final int id;
+  final String groupName;
+  final MemberRef member;
+  final bool head;
+}
+
+/// App-owned settings for the managed layer (SPEC §3.9 ⑥).
+class ManagedSettings {
+  const ManagedSettings({
+    this.mixedPort = 7890,
+    this.allowLan = false,
+    this.lanUser,
+    this.lanPassword,
+    this.ipv6 = true,
+    this.mode = 'rule',
+    this.tunStack = 'gvisor',
+    this.tunMtu = 9000,
+    this.dns,
+    this.dnsForce = false,
+    this.sniffer = false,
+    this.advanced = const {},
+  });
+
+  /// docs/M3.3.md R7 高级设置: nested mihomo keys. Merged over the source's
+  /// values before overrides (so overrides still win); `port`, `socks-port`,
+  /// `profile` and the TUN extras go through the managed layer instead.
+  final Map<String, Object?> advanced;
+
+  /// F-SET-3: TUN parameters; the switch itself is owned by the platform.
+  final String tunStack;
+  final int tunMtu;
+
+  /// F-SET-2: custom DNS; null = the default template. Used when the source
+  /// has no `dns`, or always when [dnsForce] is set.
+  final Map<String, Object?>? dns;
+  final bool dnsForce;
+
+  /// F-SET-3: adds a default sniffer when the source has none.
+  final bool sniffer;
+
+  /// rule / global / direct (F-RUN-2). App-owned because mihomo's embed mode
+  /// on Android refuses `PATCH /configs`; switching re-applies the config.
+  final String mode;
+  final int mixedPort;
+  final bool allowLan;
+  final String? lanUser;
+  final String? lanPassword;
+  final bool ipv6;
+}
+
+class GenInput {
+  const GenInput({
+    this.baseExtra = const {},
+    required this.nodes,
+    required this.groups,
+    this.rules = const [],
+    this.prependRules = const [],
+    this.appendRules = const [],
+    this.proxyProviders = const {},
+    this.ruleProviders = const {},
+    this.additions = const [],
+    this.managed = const ManagedSettings(),
+    this.notes = const [],
+  });
+
+  final Map<String, Object?> baseExtra;
+
+  /// Warnings found while assembling the input (e.g. borrowing, SPEC §3.8.2).
+  final List<GenIssue> notes;
+
+  /// Every node to write into `proxies` (the profile's own + referenced library nodes).
+  final List<GenNode> nodes;
+  final List<GenGroup> groups;
+  final List<String> rules;
+  final List<String> prependRules;
+  final List<String> appendRules;
+  final Map<String, Map<String, Object?>> proxyProviders;
+  final Map<String, Map<String, Object?>> ruleProviders;
+  final List<GroupAddition> additions;
+  final ManagedSettings managed;
+}
+
+class GenIssue {
+  const GenIssue(this.layer, this.message);
+
+  /// Which layer of SPEC §3.9 the problem belongs to, for the UI.
+  final String layer;
+  final String message;
+  @override
+  String toString() => '[$layer] $message';
+}
+
+class GenResult {
+  GenResult();
+  String? yaml;
+  final errors = <GenIssue>[];
+  final warnings = <GenIssue>[];
+
+  /// Generated proxy name ↔ node id (SPEC §3.3), for translating REST answers.
+  final nameByNodeId = <int, String>{};
+  final nodeIdByName = <String, int>{};
+
+  /// Additions whose target group no longer exists (SPEC §3.4 orphaned).
+  final orphanedAdditionIds = <int>[];
+
+  /// Target of the terminal MATCH rule: the home page's default exit (SPEC §7).
+  String? matchTarget;
+
+  /// The candidate before the managed layer (input to overrides, SPEC §3.9 ④).
+  Map<String, Object?> config = {};
+
+  /// The Xray plugin config (SPEC §6.4), or null when no node runs on Xray.
+  /// Written into the YAML under [xrayPluginKey] by the managed layer.
+  Map<String, Object?>? xrayPlugin;
+
+  /// Nodes that run on the Xray plugin.
+  final xrayNodeIds = <int>{};
+
+  bool get ok => errors.isEmpty && yaml != null;
+}
+
+/// Keys the app owns. Whatever a subscription or override says about them is
+/// dropped before the app writes its own values (SPEC §3.9 ⑥).
+const managedKeys = {
+  'external-controller', 'external-controller-tls', 'external-controller-unix', 'external-controller-pipe',
+  'external-controller-cors', 'external-ui', 'external-ui-url', 'external-ui-name', 'external-doh-server',
+  'secret', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'mixed-port', 'listeners', 'allow-lan',
+  'bind-address', 'authentication', 'skip-auth-prefixes', 'lan-allowed-ips', 'lan-disallowed-ips', 'tun',
+  'profile', 'ipv6', 'mode', xrayPluginKey, selectKey,
+};
+
+/// Top-level key of the Xray plugin config (core/xrayplug.Key). App-owned:
+/// a subscription or override can never start an Xray process.
+const xrayPluginKey = 'x-mimox-xray';
+
+/// The user's choice per group ({group: member}), added by ConfigApplier when
+/// the config goes to the core, so it starts on the chosen nodes
+/// (core/engine/selections.go).
+const selectKey = 'x-mimox-select';
+
+/// Groups whose members can come from somewhere other than `proxies`.
+bool _hasDynamicMembers(Map<String, Object?> spec) =>
+    (spec['use'] is List && (spec['use'] as List).isNotEmpty) ||
+    spec['include-all'] == true ||
+    spec['include-all-proxies'] == true ||
+    spec['include-all-providers'] == true;
+
+/// Builds the candidate config (SPEC §3.9 ① ② ③ ⑥ ⑦). Overrides (④) arrive
+/// in M3; relay conversion (⑤) already happened at import time.
+///
+/// [xrayEndpoints] gives each Xray node (by id) its loopback socks port and
+/// account (SPEC §6.4); the app allocates them (XrayPorts) when it is going
+/// to run the result. Null: placeholders, for checks that never run it.
+GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}) {
+  final r = GenResult()..warnings.addAll(input.notes);
+
+  // ---- proxy names: unique, never clashing with groups or built-ins
+  final groupNames = {for (final g in input.groups) g.name};
+  final taken = <String>{...builtinOutbounds, ...groupNames};
+  final proxies = <Map<String, Object?>>[];
+  final xrayNodes = <(XrayOutbound, XrayEndpoint)>[];
+  for (final n in input.nodes) {
+    var name = n.displayName.trim().isEmpty ? '节点 ${n.id}' : n.displayName.trim();
+    if (taken.contains(name)) {
+      var i = 2;
+      while (taken.contains('$name ${_circled(i)}')) {
+        i++;
+      }
+      name = '$name ${_circled(i)}';
+    }
+    taken.add(name);
+    r.nameByNodeId[n.id] = name;
+    r.nodeIdByName[name] = n.id;
+    final x = n.xray;
+    if (x != null) {
+      final ep = xrayEndpoints == null ? XrayEndpoint(20000 + xrayNodes.length, 'check', 'check') : xrayEndpoints[n.id];
+      if (ep == null) {
+        r.errors.add(GenIssue(tr('托管层'), tr('Xray 节点「{0}」没有分配本地端口', [name])));
+        continue;
+      }
+      xrayNodes.add((x, ep));
+      r.xrayNodeIds.add(n.id);
+      proxies.add(xraySocksProxy(name, ep));
+      continue;
+    }
+    proxies.add({'name': name, for (final e in n.spec.entries) if (e.key != 'name') e.key: e.value});
+  }
+  if (xrayNodes.isNotEmpty) r.xrayPlugin = xrayPluginConfig(xrayNodes);
+
+  // ---- groups with resolved members (+ group additions)
+  final additionsByGroup = <String, List<GroupAddition>>{};
+  for (final a in input.additions) {
+    if (groupNames.contains(a.groupName)) {
+      (additionsByGroup[a.groupName] ??= []).add(a);
+    } else {
+      r.orphanedAdditionIds.add(a.id);
+    }
+  }
+  if (r.orphanedAdditionIds.isNotEmpty) {
+    // SPEC §3.4: keep the user's nodes visible in the first select group.
+    final fallback = input.groups.where((g) => g.spec['type'] == 'select').firstOrNull;
+    if (fallback != null) {
+      for (final a in input.additions.where((a) => r.orphanedAdditionIds.contains(a.id))) {
+        (additionsByGroup[fallback.name] ??= []).add(a);
+      }
+      r.warnings.add(GenIssue(tr('用户层'), tr('{0} 个加入的节点所在的策略组已不存在，暂时放进「{1}」，请重新选择目标组', [r.orphanedAdditionIds.length, fallback.name])));
+    } else {
+      r.warnings.add(GenIssue(tr('用户层'), tr('{0} 个加入的节点所在的策略组已不存在，且没有可用的手选组', [r.orphanedAdditionIds.length])));
+    }
+  }
+
+  String? resolve(MemberRef m, String group) {
+    switch (m) {
+      case NodeRef(:final nodeId):
+        final name = r.nameByNodeId[nodeId];
+        if (name == null) r.warnings.add(GenIssue(tr('订阅层'), tr('策略组「{0}」引用的节点 #{1} 已不存在，已跳过', [group, nodeId])));
+        return name;
+      case GroupRef(:final name):
+        if (!groupNames.contains(name)) {
+          r.errors.add(GenIssue(tr('订阅层'), tr('策略组「{0}」引用了不存在的策略组「{1}」', [group, name])));
+          return null;
+        }
+        return name;
+      case BuiltinRef(:final name):
+        return name;
+    }
+  }
+
+  final groups = <Map<String, Object?>>[];
+  for (final g in input.groups) {
+    final adds = additionsByGroup[g.name] ?? const [];
+    final members = <String>[];
+    void add(MemberRef m) {
+      final n = resolve(m, g.name);
+      if (n != null && !members.contains(n) && n != g.name) members.add(n);
+    }
+
+    for (final a in adds.where((a) => a.head)) {
+      add(a.member);
+    }
+    for (final m in g.members) {
+      add(m);
+    }
+    for (final a in adds.where((a) => !a.head)) {
+      add(a.member);
+    }
+
+    if (members.isEmpty && !_hasDynamicMembers(g.spec)) {
+      // SPEC §3.9 ⑦: never quietly turn an empty group into DIRECT.
+      r.errors.add(GenIssue(tr('静态检查'), tr('策略组「{0}」为空', [g.name])));
+    }
+    groups.add({
+      'name': g.name,
+      'type': g.spec['type'],
+      if (members.isNotEmpty) 'proxies': members,
+      for (final e in g.spec.entries)
+        if (!const {'name', 'type', 'proxies'}.contains(e.key)) e.key: e.value,
+    });
+  }
+  _checkGroupCycles(input.groups, r);
+
+  // ---- rules: prepend + base + append (append goes before the terminal rule)
+  final rules = <String>[...input.prependRules, ...input.rules];
+  if (input.appendRules.isNotEmpty) {
+    final terminal = rules.indexWhere(_isTerminal);
+    rules.insertAll(terminal < 0 ? rules.length : terminal, input.appendRules);
+  }
+  final targets = {...builtinOutbounds, ...groupNames, ...r.nameByNodeId.values};
+  for (final (i, rule) in rules.indexed) {
+    final t = ruleTarget(rule);
+    if (t != null && !targets.contains(t)) {
+      r.errors.add(GenIssue(tr('静态检查'), tr('规则 #{0}「{1}」的目标「{2}」不存在', [i + 1, rule, t])));
+    }
+  }
+  final terminal = rules.indexWhere(_isTerminal);
+  if (terminal >= 0) r.matchTarget = ruleTarget(rules[terminal]);
+  if (terminal >= 0 && terminal < rules.length - 1) {
+    r.warnings.add(GenIssue(tr('静态检查'), tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [rules.length - terminal - 1])));
+  }
+
+  // ---- assemble the content; the managed layer is added by [finalizeConfig]
+  final m = input.managed;
+  final hasDns = input.baseExtra['dns'] != null;
+  r.config = <String, Object?>{
+    for (final e in input.baseExtra.entries)
+      if (!managedKeys.contains(e.key) && !(e.key == 'dns' && m.dnsForce)) e.key: e.value,
+    // F-SET-2: sources without their own DNS (node library, Base64, borrowed
+    // rules) get the default template; Android's TUN hijacks :53 into mihomo.
+    if (!hasDns || m.dnsForce) 'dns': m.dns ?? defaultDns(ipv6: m.ipv6),
+    if (m.sniffer && input.baseExtra['sniffer'] == null) 'sniffer': defaultSniffer(),
+    if (proxies.isNotEmpty) 'proxies': proxies,
+    if (groups.isNotEmpty) 'proxy-groups': groups,
+    if (input.proxyProviders.isNotEmpty) 'proxy-providers': input.proxyProviders,
+    if (input.ruleProviders.isNotEmpty) 'rule-providers': input.ruleProviders,
+    if (rules.isNotEmpty) 'rules': rules,
+  };
+  final adv = {for (final e in m.advanced.entries) if (!managedKeys.contains(e.key)) e.key: e.value};
+  if (adv.isNotEmpty) r.config = deepMerge(r.config, adv);
+  if (m.allowLan && m.lanUser == null) {
+    r.errors.add(GenIssue(tr('托管层'), tr('允许局域网连接时必须设置认证（SPEC F-SET-1）')));
+  }
+  r.yaml = toYaml(managedLayer(r.config, m, xray: r.xrayPlugin));
+  return r;
+}
+
+/// SPEC §3.9 ⑥: drops every app-owned key, then writes the app's values
+/// first. TUN keeps the stack / MTU an override chose (SPEC §3.11). The Xray
+/// plugin config goes last, under [xrayPluginKey].
+Map<String, Object?> managedLayer(Map<String, Object?> config, ManagedSettings m, {Map<String, Object?>? xray}) {
+  final tun = config['tun'] is Map ? (config['tun'] as Map) : const {};
+  return <String, Object?>{
+    'mixed-port': m.mixedPort,
+    'allow-lan': m.allowLan,
+    if (m.allowLan) 'bind-address': '*',
+    if (m.allowLan && m.lanUser != null) 'authentication': ['${m.lanUser}:${m.lanPassword ?? ''}'],
+    'ipv6': m.ipv6,
+    'mode': m.mode,
+    if (m.advanced['port'] is int) 'port': m.advanced['port'],
+    if (m.advanced['socks-port'] is int) 'socks-port': m.advanced['socks-port'],
+    'profile': {'store-selected': true, 'store-fake-ip': true, ...?(m.advanced['profile'] as Map?)?.cast<String, Object?>()},
+    'tun': {
+      ...?(m.advanced['tun'] as Map?)?.cast<String, Object?>(),
+      'enable': false,
+      'stack': tun['stack'] ?? m.tunStack,
+      'mtu': tun['mtu'] ?? m.tunMtu,
+    },
+    for (final e in config.entries)
+      if (!managedKeys.contains(e.key)) e.key: e.value,
+    xrayPluginKey: ?xray,
+  };
+}
+
+/// After the override layer (SPEC §3.9 ④ → ⑥ ⑦): re-applies the managed
+/// layer and re-runs the static checks on the overridden config.
+void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m) {
+  r.config = config;
+  final groups = [for (final g in (config['proxy-groups'] as List? ?? const [])) if (g is Map) g];
+  final proxies = [for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) '${p['name']}'];
+  final groupNames = [for (final g in groups) '${g['name']}'];
+  final all = <String>{};
+  for (final n in [...proxies, ...groupNames]) {
+    if (!all.add(n) || builtinOutbounds.contains(n)) r.errors.add(GenIssue(tr('覆写后检查'), tr('名称「{0}」重复', [n])));
+  }
+  final targets = {...builtinOutbounds, ...all};
+  for (final g in groups) {
+    final members = [for (final x in (g['proxies'] as List? ?? const [])) '$x'];
+    for (final x in members) {
+      if (!targets.contains(x)) r.errors.add(GenIssue(tr('覆写后检查'), tr('策略组「{0}」引用了不存在的「{1}」', [g['name'], x])));
+    }
+    if (members.isEmpty && !_hasDynamicMembers(g.cast<String, Object?>())) {
+      r.errors.add(GenIssue(tr('覆写后检查'), tr('策略组「{0}」为空', [g['name']])));
+    }
+  }
+  final rules = [for (final x in (config['rules'] as List? ?? const [])) '$x'];
+  for (final (i, rule) in rules.indexed) {
+    final t = ruleTarget(rule);
+    if (t != null && !targets.contains(t)) r.errors.add(GenIssue(tr('覆写后检查'), tr('规则 #{0}「{1}」的目标「{2}」不存在', [i + 1, rule, t])));
+  }
+  final terminal = rules.indexWhere(_isTerminal);
+  r.matchTarget = terminal >= 0 ? ruleTarget(rules[terminal]) : null;
+  r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin));
+}
+
+/// F-SET-3 default sniffer.
+Map<String, Object?> defaultSniffer() => {
+      'enable': true,
+      'parse-pure-ip': true,
+      'sniff': {
+        'HTTP': {'ports': [80, '8080-8880'], 'override-destination': true},
+        'TLS': {'ports': [443, 8443]},
+        'QUIC': {'ports': [443, 8443]},
+      },
+      'skip-domain': ['Mijia Cloud', '+.push.apple.com'],
+    };
+
+/// Default DNS (SPEC F-SET-2, P0): fake-ip with mainland DoH resolvers,
+/// which are reachable without a proxy. Editable in M3.
+Map<String, Object?> defaultDns({bool ipv6 = true}) => {
+      'enable': true,
+      'ipv6': ipv6,
+      'enhanced-mode': 'fake-ip',
+      'fake-ip-range': '198.18.0.1/16',
+      'fake-ip-filter': [
+        '*.lan', '*.local', '*.localdomain', '+.msftconnecttest.com', '+.msftncsi.com',
+        'time.*.com', 'ntp.*.com', '+.pool.ntp.org', '+.stun.*.*', '+.stun.*.*.*', 'localhost.ptlogin2.qq.com',
+      ],
+      'default-nameserver': ['223.5.5.5', '119.29.29.29'],
+      'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+      'proxy-server-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+    };
+
+bool _isTerminal(String rule) => rule.trim().toUpperCase().startsWith('MATCH,');
+
+/// The outbound a rule points at, or null when it cannot be checked
+/// (SUB-RULE targets sub-rule sets, not outbounds).
+String? ruleTarget(String rule) {
+  final s = rule.trim();
+  final upper = s.toUpperCase();
+  if (upper.startsWith('SUB-RULE,')) return null;
+  if (upper.startsWith('AND,') || upper.startsWith('OR,') || upper.startsWith('NOT,')) {
+    final close = s.lastIndexOf(')');
+    if (close < 0) return null;
+    final rest = s.substring(close + 1).split(',').where((e) => e.trim().isNotEmpty).toList();
+    return rest.isEmpty ? null : rest.first.trim();
+  }
+  final parts = s.split(',').map((e) => e.trim()).toList();
+  if (upper.startsWith('MATCH,')) return parts.length > 1 ? parts[1] : null;
+  return parts.length > 2 ? parts[2] : null;
+}
+
+void _checkGroupCycles(List<GenGroup> groups, GenResult r) {
+  final edges = {
+    for (final g in groups) g.name: [for (final m in g.members) if (m is GroupRef) m.name],
+  };
+  final state = <String, int>{}; // 1 visiting, 2 done
+  bool visit(String n, List<String> path) {
+    if (state[n] == 2) return false;
+    if (state[n] == 1) {
+      r.errors.add(GenIssue(tr('静态检查'), tr('策略组循环引用：{0}', [[...path, n].join(' → ')])));
+      return true;
+    }
+    state[n] = 1;
+    for (final next in edges[n] ?? const <String>[]) {
+      if (visit(next, [...path, n])) return true;
+    }
+    state[n] = 2;
+    return false;
+  }
+
+  for (final g in groups) {
+    if (visit(g.name, [])) break;
+  }
+}
+
+String _circled(int i) => i >= 2 && i <= 20 ? String.fromCharCode(0x2460 + i - 1) : '($i)';
+
+/// Maps merge key by key; anything else in [over] replaces [base].
+Map<String, Object?> deepMerge(Map<String, Object?> base, Map<String, Object?> over) {
+  final out = Map<String, Object?>.of(base);
+  for (final e in over.entries) {
+    final a = out[e.key], b = e.value;
+    out[e.key] = a is Map && b is Map ? deepMerge(a.cast<String, Object?>(), b.cast<String, Object?>()) : b;
+  }
+  return out;
+}

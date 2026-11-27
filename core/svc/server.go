@@ -1,0 +1,223 @@
+package svc
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+)
+
+// Request is one command on the pipe (one JSON line). The command set is a
+// whitelist: status, start, rules, stop.
+type Request struct {
+	Cmd   string      `json:"cmd"`
+	Tun   *TunRequest `json:"tun,omitempty"`
+	Rules []Rule      `json:"rules,omitempty"`
+}
+
+// Response is one JSON line back.
+type Response struct {
+	OK      bool   `json:"ok"`
+	Error   string `json:"error,omitempty"`
+	Running bool   `json:"running"`
+	Rules   int    `json:"rules"`
+	// Why the TUN stopped by itself, if it did (core gone).
+	Stopped string `json:"stopped,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+// Engine runs a config. The real one is core/engine with TUN allowed.
+type Engine interface {
+	Start(cfg []byte) error
+	Reload(cfg []byte) error
+	Stop()
+}
+
+// Version of the pipe protocol / service.
+const Version = "1"
+
+// Handler holds the service state.
+type Handler struct {
+	Engine Engine
+	// Dial checks that the user core still listens (watchdog). Tests
+	// replace it.
+	Dial func(port int) error
+
+	mu      sync.Mutex
+	req     *TunRequest
+	stopped string
+	stopDog chan struct{}
+}
+
+func defaultDial(port int) error {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 2*time.Second)
+	if err == nil {
+		c.Close()
+	}
+	return err
+}
+
+// Handle runs one command.
+func (h *Handler) Handle(r Request) Response {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	resp := func(err error) Response {
+		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version}
+		if h.req != nil {
+			out.Rules = len(h.req.Rules)
+		}
+		if err != nil {
+			out.Error = err.Error()
+		}
+		return out
+	}
+	switch r.Cmd {
+	case "status":
+		return resp(nil)
+	case "start":
+		if r.Tun == nil {
+			return resp(errors.New("start: no tun"))
+		}
+		cfg, err := BuildTunConfig(*r.Tun)
+		if err != nil {
+			return resp(err)
+		}
+		if h.req != nil {
+			err = h.Engine.Reload(cfg)
+		} else {
+			err = h.Engine.Start(cfg)
+		}
+		if err != nil {
+			return resp(err)
+		}
+		t := *r.Tun
+		h.req = &t
+		h.stopped = ""
+		h.watch(t.CorePort)
+		return resp(nil)
+	case "rules":
+		if h.req == nil {
+			return resp(errors.New("rules: tun is not running"))
+		}
+		next := *h.req
+		next.Rules = r.Rules
+		cfg, err := BuildTunConfig(next)
+		if err != nil {
+			return resp(err)
+		}
+		if err := h.Engine.Reload(cfg); err != nil {
+			return resp(err)
+		}
+		h.req = &next
+		return resp(nil)
+	case "stop":
+		h.stopLocked("")
+		return resp(nil)
+	}
+	return resp(fmt.Errorf("unknown command %q", r.Cmd))
+}
+
+func (h *Handler) stopLocked(why string) {
+	if h.stopDog != nil {
+		close(h.stopDog)
+		h.stopDog = nil
+	}
+	if h.req != nil {
+		h.Engine.Stop()
+	}
+	h.req = nil
+	h.stopped = why
+}
+
+// watch stops the TUN when the user core has not answered for a while:
+// without the core every program would lose the network, so the machine
+// falls back to its normal routing instead (fail open; SPEC §6.5.5 table).
+func (h *Handler) watch(port int) {
+	if h.stopDog != nil {
+		close(h.stopDog)
+	}
+	done := make(chan struct{})
+	h.stopDog = done
+	dial := h.Dial
+	if dial == nil {
+		dial = defaultDial
+	}
+	go func() {
+		misses := 0
+		t := time.NewTicker(2 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-t.C:
+			}
+			if dial(port) == nil {
+				misses = 0
+				continue
+			}
+			misses++
+			if misses >= 4 {
+				h.mu.Lock()
+				if h.stopDog == done {
+					h.stopLocked(fmt.Sprintf("core on 127.0.0.1:%d stopped answering", port))
+				}
+				h.mu.Unlock()
+				return
+			}
+		}
+	}()
+}
+
+// Serve answers one command per connection on l until l is closed.
+func (h *Handler) Serve(l net.Listener) error {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return err
+		}
+		go h.serveConn(c)
+	}
+}
+
+func (h *Handler) serveConn(c net.Conn) {
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(30 * time.Second))
+	line, err := bufio.NewReader(c).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return
+	}
+	var r Request
+	var resp Response
+	if len(line) > 1<<20 {
+		resp = Response{Error: "request too large"}
+	} else if err := json.Unmarshal(line, &r); err != nil {
+		resp = Response{Error: "bad request: " + err.Error()}
+	} else {
+		resp = h.Handle(r)
+	}
+	b, _ := json.Marshal(resp)
+	c.Write(append(b, '\n'))
+}
+
+// Call sends one command over conn and reads the reply (the client side).
+func Call(conn net.Conn, r Request) (Response, error) {
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	b, _ := json.Marshal(r)
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return Response{}, err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return Response{}, err
+	}
+	var out Response
+	if err := json.Unmarshal(line, &out); err != nil {
+		return Response{}, err
+	}
+	return out, nil
+}

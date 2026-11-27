@@ -1,0 +1,589 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'mimo_dropdown.dart';
+import '../app/providers.dart';
+import '../domain/clash_profile.dart';
+import '../domain/generator.dart';
+import '../domain/member_ref.dart';
+import '../domain/share_link.dart';
+import '../domain/yaml_writer.dart';
+import '../l10n/l10n.dart';
+
+/// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
+/// TLS and advanced are folded. "YAML" edits the node map directly.
+enum _K { text, secret, int, bool, choice, list }
+
+class _F {
+  const _F(
+    this.path,
+    this.label,
+    this.kind,
+    this.section, {
+    this.types,
+    this.choices = const [],
+    this.when,
+    this.required = false,
+  });
+  final String path;
+  final String label;
+  final _K kind;
+  final String section;
+  final Set<String>? types;
+  final List<String> choices;
+  final bool Function(ProxyMap)? when;
+  final bool required;
+}
+
+const nodeTypes = [
+  'vless',
+  'vmess',
+  'trojan',
+  'ss',
+  'hysteria2',
+  'tuic',
+  'anytls',
+  'socks5',
+  'http',
+  'wireguard',
+];
+const _streamTypes = {'vless', 'vmess', 'trojan'};
+const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
+
+bool _net(ProxyMap m, String n) => (m['network'] ?? 'tcp') == n;
+
+final _schema = <_F>[
+  _F('name', tr('名称'), _K.text, tr('基础'), required: true),
+  _F('server', tr('服务器地址'), _K.text, tr('基础'), required: true),
+  _F('port', tr('端口'), _K.int, tr('基础'), required: true),
+  _F(
+    'uuid',
+    'UUID',
+    _K.text,
+    tr('基础'),
+    types: {'vless', 'vmess', 'tuic'},
+    required: true,
+  ),
+  _F('username', tr('用户名'), _K.text, tr('基础'), types: {'socks5', 'http'}),
+  _F(
+    'password',
+    tr('密码'),
+    _K.secret,
+    tr('基础'),
+    types: {'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http'},
+  ),
+  _F(
+    'cipher',
+    tr('加密方式'),
+    _K.choice,
+    tr('基础'),
+    types: {'ss'},
+    choices: [
+      'aes-128-gcm',
+      'aes-256-gcm',
+      'chacha20-ietf-poly1305',
+      '2022-blake3-aes-128-gcm',
+      '2022-blake3-aes-256-gcm',
+      '2022-blake3-chacha20-poly1305',
+    ],
+  ),
+  _F(
+    'cipher',
+    tr('加密方式'),
+    _K.choice,
+    tr('基础'),
+    types: {'vmess'},
+    choices: ['auto', 'aes-128-gcm', 'chacha20-poly1305', 'none'],
+  ),
+  _F('alterId', 'alterId', _K.int, tr('基础'), types: {'vmess'}),
+  _F(
+    'flow',
+    'Flow',
+    _K.choice,
+    tr('基础'),
+    types: {'vless'},
+    choices: ['', 'xtls-rprx-vision'],
+  ),
+  _F(
+    'private-key',
+    tr('私钥'),
+    _K.secret,
+    tr('基础'),
+    types: {'wireguard'},
+    required: true,
+  ),
+  _F(
+    'public-key',
+    tr('对端公钥'),
+    _K.text,
+    tr('基础'),
+    types: {'wireguard'},
+    required: true,
+  ),
+  _F('ip', tr('本机 IPv4'), _K.text, tr('基础'), types: {'wireguard'}),
+  _F('ipv6', tr('本机 IPv6'), _K.text, tr('基础'), types: {'wireguard'}),
+  _F('pre-shared-key', tr('预共享密钥'), _K.secret, tr('基础'), types: {'wireguard'}),
+  _F(
+    'obfs',
+    tr('混淆'),
+    _K.choice,
+    tr('基础'),
+    types: {'hysteria2'},
+    choices: ['', 'salamander'],
+  ),
+  _F('obfs-password', tr('混淆密码'), _K.secret, tr('基础'), types: {'hysteria2'}),
+  _F('up', tr('上行带宽（如 50 Mbps）'), _K.text, tr('基础'), types: {'hysteria2'}),
+  _F('down', tr('下行带宽'), _K.text, tr('基础'), types: {'hysteria2'}),
+  _F(
+    'congestion-controller',
+    tr('拥塞控制'),
+    _K.choice,
+    tr('基础'),
+    types: {'tuic'},
+    choices: ['bbr', 'cubic', 'new_reno'],
+  ),
+  _F('udp', tr('允许 UDP'), _K.bool, tr('基础')),
+  // transport
+  _F(
+    'network',
+    tr('传输协议'),
+    _K.choice,
+    tr('传输'),
+    types: _streamTypes,
+    choices: ['tcp', 'ws', 'grpc', 'h2', 'http', 'xhttp'],
+  ),
+  _F(
+    'ws-opts.path',
+    tr('WebSocket 路径'),
+    _K.text,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'ws'),
+  ),
+  _F(
+    'ws-opts.headers.Host',
+    'WebSocket Host',
+    _K.text,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'ws'),
+  ),
+  _F(
+    'grpc-opts.grpc-service-name',
+    tr('gRPC 服务名'),
+    _K.text,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'grpc'),
+  ),
+  _F(
+    'xhttp-opts.path',
+    tr('XHTTP 路径'),
+    _K.text,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'xhttp'),
+  ),
+  _F(
+    'xhttp-opts.host',
+    'XHTTP Host',
+    _K.text,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'xhttp'),
+  ),
+  _F(
+    'h2-opts.path',
+    tr('HTTP/2 路径'),
+    _K.text,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'h2'),
+  ),
+  // TLS
+  _F(
+    'tls',
+    tr('启用 TLS'),
+    _K.bool,
+    'TLS / Reality',
+    types: {'vless', 'vmess', 'socks5', 'http'},
+  ),
+  const _F(
+    'servername',
+    'SNI',
+    _K.text,
+    'TLS / Reality',
+    types: {'vless', 'vmess'},
+  ),
+  const _F('sni', 'SNI', _K.text, 'TLS / Reality', types: _sniTypes),
+  _F('skip-cert-verify', tr('跳过证书验证（不安全）'), _K.bool, 'TLS / Reality'),
+  _F(
+    'client-fingerprint',
+    tr('uTLS 指纹'),
+    _K.choice,
+    'TLS / Reality',
+    types: {'vless', 'vmess', 'trojan', 'anytls'},
+    choices: ['', 'chrome', 'firefox', 'safari', 'ios', 'edge', 'random'],
+  ),
+  _F('alpn', tr('ALPN（逗号分隔）'), _K.list, 'TLS / Reality'),
+  _F(
+    'reality-opts.public-key',
+    tr('Reality 公钥'),
+    _K.text,
+    'TLS / Reality',
+    types: {'vless'},
+  ),
+  const _F(
+    'reality-opts.short-id',
+    'Reality Short ID',
+    _K.text,
+    'TLS / Reality',
+    types: {'vless'},
+  ),
+  // advanced
+  _F('dialer-proxy', tr('前置代理（链式，填节点或组名）'), _K.text, tr('高级')),
+  _F(
+    'ip-version',
+    tr('IP 版本'),
+    _K.choice,
+    tr('高级'),
+    choices: ['', 'dual', 'ipv4', 'ipv6', 'ipv4-prefer', 'ipv6-prefer'],
+  ),
+  _F('tfo', 'TCP Fast Open', _K.bool, tr('高级')),
+];
+
+Object? _get(ProxyMap m, String path) {
+  Object? cur = m;
+  for (final k in path.split('.')) {
+    if (cur is! Map) return null;
+    cur = cur[k];
+  }
+  return cur;
+}
+
+void _set(ProxyMap m, String path, Object? v) {
+  final keys = path.split('.');
+  final chain = <Map<String, Object?>>[m];
+  for (final k in keys.take(keys.length - 1)) {
+    final next = chain.last[k];
+    final map = next is Map
+        ? Map<String, Object?>.from(next)
+        : <String, Object?>{};
+    chain.last[k] = map;
+    chain.add(map);
+  }
+  if (v == null || v == '' || (v is List && v.isEmpty)) {
+    chain.last.remove(keys.last);
+  } else {
+    chain.last[keys.last] = v;
+  }
+  // drop maps left empty
+  for (var i = keys.length - 2; i >= 0; i--) {
+    if (chain[i + 1].isEmpty) chain[i].remove(keys[i]);
+  }
+}
+
+class NodeFormPage extends ConsumerStatefulWidget {
+  /// Edits an existing node, or creates a library node when [nodeId] is null.
+  const NodeFormPage({super.key, this.nodeId});
+  final int? nodeId;
+  @override
+  ConsumerState<NodeFormPage> createState() => _NodeFormPageState();
+}
+
+class _NodeFormPageState extends ConsumerState<NodeFormPage> {
+  ProxyMap _m = {
+    'name': '',
+    'type': 'vless',
+    'server': '',
+    'port': 443,
+    'udp': true,
+  };
+  bool _yaml = false;
+  final _yamlCtl = TextEditingController();
+  final _ctls = <String, TextEditingController>{};
+
+  @override
+  void dispose() {
+    for (final c in _ctls.values) {
+      c.dispose();
+    }
+    _yamlCtl.dispose();
+    super.dispose();
+  }
+
+  String? _error;
+  bool _loaded = false;
+  bool _addToLibrary = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    final s = ref.read(appStateProvider);
+    if (widget.nodeId != null) {
+      final n = await s.repo.node(widget.nodeId!);
+      if (n != null) _m = plain(s.repo.effectiveSpec(n)) as ProxyMap;
+      if (!nodeTypes.contains(_m['type'])) {
+        // No form for this protocol: edit the map directly.
+        _yaml = true;
+        _yamlCtl.text = toYaml(_m);
+      }
+    }
+    if (mounted) setState(() => _loaded = true);
+  }
+
+  void _toggleYaml(bool on) {
+    if (on) {
+      _yamlCtl.text = toYaml(_m);
+      setState(() {
+        _yaml = true;
+        _error = null;
+      });
+      return;
+    }
+    final parsed = tryLoadYamlMap(_yamlCtl.text);
+    if (parsed == null || parsed['type'] is! String) {
+      setState(() => _error = tr('YAML 不是一个有效的节点（需要 type 等字段）'));
+      return;
+    }
+    setState(() {
+      _m = parsed;
+      _ctls.clear(); // the map changed underneath: rebuild fields from it
+      _yaml = false;
+      _error = null;
+    });
+  }
+
+  /// Checks the node with the real core before saving (SPEC §3.9 ⑧).
+  Future<String?> _check(ProxyMap m) async {
+    for (final f in _schema) {
+      if (f.required &&
+          (f.types == null || f.types!.contains(m['type'])) &&
+          (_get(m, f.path) ?? '') == '') {
+        return tr('请填写「{0}」', [f.label]);
+      }
+    }
+    final r = generateConfig(
+      GenInput(
+        nodes: [GenNode(id: 1, spec: m, displayName: m['name'] as String)],
+        groups: const [
+          GenGroup(name: 'P', spec: {'type': 'select'}, members: [NodeRef(1)]),
+        ],
+        rules: const ['MATCH,P'],
+      ),
+    );
+    if (!r.ok) return r.errors.map((e) => e.message).join('\n');
+    return ref.read(appStateProvider).core.validate(r.yaml!);
+  }
+
+  Future<void> _save() async {
+    if (_yaml) {
+      final parsed = tryLoadYamlMap(_yamlCtl.text);
+      if (parsed == null || parsed['type'] is! String) {
+        setState(() => _error = tr('YAML 不是一个有效的节点（需要 type 等字段）'));
+        return;
+      }
+      _m = parsed;
+    }
+    setState(() => _saving = true);
+    final m = Map<String, Object?>.from(_m);
+    final err = await _check(m);
+    if (!mounted) return;
+    if (err != null) {
+      setState(() {
+        _error = err;
+        _saving = false;
+      });
+      return;
+    }
+    final s = ref.read(appStateProvider);
+    if (widget.nodeId == null) {
+      await s.createNode(m, addToLibrary: _addToLibrary);
+    } else {
+      await s.editNodes(() => s.repo.saveNodeSpec(widget.nodeId!, m));
+    }
+    if (mounted) Navigator.pop(context);
+  }
+
+  Widget _field(_F f) {
+    final v = _get(_m, f.path);
+    void set(Object? x) => setState(() => _set(_m, f.path, x));
+    switch (f.kind) {
+      case _K.bool:
+        return SwitchListTile(
+          title: Text(f.label),
+          value: v == true,
+          onChanged: (x) => set(x ? true : null),
+        );
+      case _K.choice:
+        final choices = {...f.choices, if (v is String) v}.toList();
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: MimoDropdownField<String>(
+            initialValue:
+                (v as String?) ?? (f.choices.contains('') ? '' : null),
+            decoration: InputDecoration(labelText: f.label),
+            items: [
+              for (final c in choices)
+                DropdownMenuItem(
+                  value: c,
+                  child: Text(c.isEmpty ? tr('（不设置）') : c),
+                ),
+            ],
+            onChanged: (x) => set(x),
+          ),
+        );
+      default:
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          child: TextField(
+            // One controller per field, so the text survives rebuilds (e.g. an error banner).
+            controller: _ctls.putIfAbsent(
+              '${f.path}-${_m['type']}',
+              () => TextEditingController(
+                text: v == null ? '' : (v is List ? v.join(',') : '$v'),
+              ),
+            ),
+            obscureText: f.kind == _K.secret,
+            keyboardType: f.kind == _K.int ? TextInputType.number : null,
+            decoration: InputDecoration(
+              labelText: f.label + (f.required ? ' *' : ''),
+            ),
+            onChanged: (x) => _set(_m, f.path, switch (f.kind) {
+              _K.int => int.tryParse(x.trim()),
+              _K.list => [
+                for (final p in x.split(','))
+                  if (p.trim().isNotEmpty) p.trim(),
+              ],
+              _ => x.trim(),
+            }),
+          ),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!_loaded) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    final type = _m['type'] as String? ?? '';
+    final known = nodeTypes.contains(type);
+    final fields = [
+      for (final f in _schema)
+        if ((f.types == null || f.types!.contains(type)) &&
+            (f.when?.call(_m) ?? true))
+          f,
+    ];
+    final sections = <String, List<_F>>{};
+    for (final f in fields) {
+      (sections[f.section] ??= []).add(f);
+    }
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.nodeId == null ? tr('新建节点') : tr('编辑节点')),
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: [
+                ButtonSegment(value: false, label: Text(tr('表单'))),
+                ButtonSegment(value: true, label: Text('YAML')),
+              ],
+              selected: {_yaml || !known},
+              onSelectionChanged: known ? (v) => _toggleYaml(v.single) : null,
+            ),
+          ),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 96),
+        children: [
+          if (_error != null)
+            Card(
+              margin: const EdgeInsets.all(12),
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(_error!),
+              ),
+            ),
+          if (_yaml || !known)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: TextField(
+                controller: _yamlCtl,
+                maxLines: null,
+                minLines: 12,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                decoration: const InputDecoration(border: OutlineInputBorder()),
+              ),
+            )
+          else ...[
+            if (widget.nodeId == null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
+                child: MimoDropdownField<String>(
+                  initialValue: type,
+                  decoration: InputDecoration(labelText: tr('协议')),
+                  items: [
+                    for (final t in nodeTypes)
+                      DropdownMenuItem(value: t, child: Text(t)),
+                  ],
+                  onChanged: (t) => setState(
+                    () => _m = {
+                      'name': _m['name'],
+                      'type': t,
+                      'server': _m['server'],
+                      'port': _m['port'],
+                      'udp': true,
+                      if (t == 'ss') 'cipher': 'aes-256-gcm',
+                      if (t == 'vmess') ...{'cipher': 'auto', 'alterId': 0},
+                    },
+                  ),
+                ),
+              ),
+            for (final e in sections.entries)
+              if (e.key == tr('基础'))
+                ...e.value.map(_field)
+              else
+                ExpansionTile(
+                  title: Text(e.key),
+                  children: e.value.map(_field).toList(),
+                ),
+            if (widget.nodeId == null)
+              SwitchListTile(
+                value: _addToLibrary,
+                title: Text(tr('同时加入节点库')),
+                subtitle: Text(tr('不开就只保存为自建节点')),
+                onChanged: (v) => setState(() => _addToLibrary = v),
+              ),
+          ],
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: FilledButton(
+            onPressed: _saving ? null : _save,
+            child: _saving
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Text(tr('检查并保存')),
+          ),
+        ),
+      ),
+    );
+  }
+}

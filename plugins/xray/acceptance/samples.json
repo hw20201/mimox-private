@@ -1,0 +1,352 @@
+{
+  "_comment": "SPEC §6.4 acceptance samples. Fixed credentials; the server port 10086 in link/outbound is replaced by a free port at run time. Run: go test ./engine -run TestXrayAcceptance (needs build/core/xray.exe or XRAY_BIN). hy2-salamander uses a self-signed test certificate (hy2.mimox.test, test-only key) pinned by SHA-256.",
+  "xray": "v1.260327.0",
+  "samples": [
+    {
+      "name": "vless-tcp",
+      "link": "vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:10086?encryption=none&type=tcp#vless-tcp",
+      "server": {
+        "protocol": "vless",
+        "settings": {
+          "clients": [
+            {
+              "id": "b831381d-6324-4d53-ad4f-8cda48b30811"
+            }
+          ],
+          "decryption": "none"
+        },
+        "streamSettings": {
+          "network": "tcp"
+        }
+      },
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "users": [
+                {
+                  "id": "b831381d-6324-4d53-ad4f-8cda48b30811",
+                  "encryption": "none"
+                }
+              ]
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "tcp",
+          "security": "none"
+        }
+      }
+    },
+    {
+      "name": "vless-ws",
+      "link": "vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:10086?encryption=none&type=ws&path=%2Fws&host=example.test#vless-ws",
+      "server": {
+        "protocol": "vless",
+        "settings": {
+          "clients": [
+            {
+              "id": "b831381d-6324-4d53-ad4f-8cda48b30811"
+            }
+          ],
+          "decryption": "none"
+        },
+        "streamSettings": {
+          "network": "ws",
+          "wsSettings": {
+            "path": "/ws"
+          }
+        }
+      },
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "users": [
+                {
+                  "id": "b831381d-6324-4d53-ad4f-8cda48b30811",
+                  "encryption": "none"
+                }
+              ]
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "ws",
+          "security": "none",
+          "wsSettings": {
+            "path": "/ws",
+            "host": "example.test"
+          }
+        }
+      }
+    },
+    {
+      "name": "vless-xhttp",
+      "link": "vless://b831381d-6324-4d53-ad4f-8cda48b30811@127.0.0.1:10086?encryption=none&type=xhttp&path=%2Fx&mode=auto#vless-xhttp",
+      "server": {
+        "protocol": "vless",
+        "settings": {
+          "clients": [
+            {
+              "id": "b831381d-6324-4d53-ad4f-8cda48b30811"
+            }
+          ],
+          "decryption": "none"
+        },
+        "streamSettings": {
+          "network": "xhttp",
+          "xhttpSettings": {
+            "path": "/x",
+            "mode": "auto"
+          }
+        }
+      },
+      "outbound": {
+        "protocol": "vless",
+        "settings": {
+          "vnext": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "users": [
+                {
+                  "id": "b831381d-6324-4d53-ad4f-8cda48b30811",
+                  "encryption": "none"
+                }
+              ]
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "xhttp",
+          "security": "none",
+          "xhttpSettings": {
+            "path": "/x",
+            "mode": "auto"
+          }
+        }
+      }
+    },
+    {
+      "name": "vmess-tcp",
+      "link": "vmess://eyJ2IjoiMiIsInBzIjoidm1lc3MtdGNwIiwiYWRkIjoiMTI3LjAuMC4xIiwicG9ydCI6IjEwMDg2IiwiaWQiOiJiODMxMzgxZC02MzI0LTRkNTMtYWQ0Zi04Y2RhNDhiMzA4MTEiLCJhaWQiOiIwIiwic2N5IjoiYXV0byIsIm5ldCI6InRjcCIsInR5cGUiOiJub25lIiwidGxzIjoiIn0=",
+      "server": {
+        "protocol": "vmess",
+        "settings": {
+          "clients": [
+            {
+              "id": "b831381d-6324-4d53-ad4f-8cda48b30811"
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "tcp"
+        }
+      },
+      "outbound": {
+        "protocol": "vmess",
+        "settings": {
+          "vnext": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "users": [
+                {
+                  "id": "b831381d-6324-4d53-ad4f-8cda48b30811",
+                  "security": "auto"
+                }
+              ]
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "tcp",
+          "security": "none"
+        }
+      }
+    },
+    {
+      "name": "trojan-tcp",
+      "link": "trojan://mimox-test@127.0.0.1:10086?security=none&type=tcp#trojan-tcp",
+      "server": {
+        "protocol": "trojan",
+        "settings": {
+          "clients": [
+            {
+              "password": "mimox-test"
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "tcp"
+        }
+      },
+      "outbound": {
+        "protocol": "trojan",
+        "settings": {
+          "servers": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "password": "mimox-test"
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "tcp",
+          "security": "none"
+        }
+      }
+    },
+    {
+      "name": "ss-aes-128-gcm",
+      "link": "ss://YWVzLTEyOC1nY206bWltb3gtdGVzdA@127.0.0.1:10086#ss-aes-128-gcm",
+      "server": {
+        "protocol": "shadowsocks",
+        "settings": {
+          "method": "aes-128-gcm",
+          "password": "mimox-test",
+          "network": "tcp,udp"
+        }
+      },
+      "outbound": {
+        "protocol": "shadowsocks",
+        "settings": {
+          "servers": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "method": "aes-128-gcm",
+              "password": "mimox-test"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "ss-2022",
+      "link": "ss://2022-blake3-aes-128-gcm:MTIzNDU2Nzg5MDEyMzQ1Ng%3D%3D@127.0.0.1:10086#ss-2022",
+      "server": {
+        "protocol": "shadowsocks",
+        "settings": {
+          "method": "2022-blake3-aes-128-gcm",
+          "password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+          "network": "tcp,udp"
+        }
+      },
+      "outbound": {
+        "protocol": "shadowsocks",
+        "settings": {
+          "servers": [
+            {
+              "address": "127.0.0.1",
+              "port": 10086,
+              "method": "2022-blake3-aes-128-gcm",
+              "password": "MTIzNDU2Nzg5MDEyMzQ1Ng=="
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "hy2-salamander",
+      "link": "hysteria2://mimox-test@127.0.0.1:10086/?sni=hy2.mimox.test&obfs=salamander&obfs-password=mimox-obfs&pinSHA256=af95f39ac29213e8ecfbf2ac73b2b0ab4ff91462f115742f8743ff12e8a4e1f7#hy2-salamander",
+      "server": {
+        "protocol": "hysteria",
+        "settings": {
+          "version": 2,
+          "clients": [
+            {
+              "auth": "mimox-test"
+            }
+          ]
+        },
+        "streamSettings": {
+          "network": "hysteria",
+          "security": "tls",
+          "tlsSettings": {
+            "alpn": [
+              "h3"
+            ],
+            "certificates": [
+              {
+                "certificate": [
+                  "-----BEGIN CERTIFICATE-----",
+                  "MIIBZTCCAQugAwIBAgIBATAKBggqhkjOPQQDAjAZMRcwFQYDVQQDEw5oeTIubWlt",
+                  "b3gudGVzdDAgFw0yNTAxMDEwMDAwMDBaGA8yMTI1MDEwMTAwMDAwMFowGTEXMBUG",
+                  "A1UEAxMOaHkyLm1pbW94LnRlc3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATN",
+                  "rc7Szi6PJ8oSPzhhWfxsJrmA5pXNW6fmvTNtDGzs2CR33numVKLVpCFtNvHEZG02",
+                  "86Hj3hNXFJX1lqpU/M8wo0IwQDAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYI",
+                  "KwYBBQUHAwEwGQYDVR0RBBIwEIIOaHkyLm1pbW94LnRlc3QwCgYIKoZIzj0EAwID",
+                  "SAAwRQIgGX8XA/R4LyDpVD3heI8uisZUAiRPJvDiIWeiSkOrHnACIQC+1fo4Iy27",
+                  "q3462gGynDJKWcFxja0+yjzXo9wCgDTlzQ==",
+                  "-----END CERTIFICATE-----"
+                ],
+                "key": [
+                  "-----BEGIN EC PRIVATE KEY-----",
+                  "MHcCAQEEICHm7vrtBvOa0CVjKuTgu+1tRfTRAVzKXn0FHgzdgCuPoAoGCCqGSM49",
+                  "AwEHoUQDQgAEza3O0s4ujyfKEj84YVn8bCa5gOaVzVun5r0zbQxs7Ngkd957plSi",
+                  "1aQhbTbxxGRtNvOh494TVxSV9ZaqVPzPMA==",
+                  "-----END EC PRIVATE KEY-----"
+                ]
+              }
+            ]
+          },
+          "hysteriaSettings": {
+            "version": 2
+          },
+          "finalmask": {
+            "udp": [
+              {
+                "type": "salamander",
+                "settings": {
+                  "password": "mimox-obfs"
+                }
+              }
+            ]
+          }
+        }
+      },
+      "outbound": {
+        "protocol": "hysteria",
+        "settings": {
+          "version": 2,
+          "address": "127.0.0.1",
+          "port": 10086
+        },
+        "streamSettings": {
+          "network": "hysteria",
+          "security": "tls",
+          "tlsSettings": {
+            "serverName": "hy2.mimox.test",
+            "alpn": [
+              "h3"
+            ],
+            "pinnedPeerCertSha256": "af95f39ac29213e8ecfbf2ac73b2b0ab4ff91462f115742f8743ff12e8a4e1f7"
+          },
+          "hysteriaSettings": {
+            "version": 2,
+            "auth": "mimox-test"
+          },
+          "finalmask": {
+            "udp": [
+              {
+                "type": "salamander",
+                "settings": {
+                  "password": "mimox-obfs"
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

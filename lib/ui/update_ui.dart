@@ -1,0 +1,139 @@
+import 'dart:io';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../app/app_state.dart';
+import '../app/updater.dart';
+import '../app/version.dart';
+import '../l10n/l10n.dart';
+import '../main.dart' show desktopShell;
+import 'common.dart';
+import 'theme.dart';
+
+/// "A newer version is out": notes, then 稍后 / 跳过此版本 / 立即更新.
+Future<void> showUpdateDialog(BuildContext context, AppState s, Release r) => showDialog<void>(
+      context: context,
+      builder: (c) => _UpdateDialog(s: s, r: r),
+    );
+
+class _UpdateDialog extends StatelessWidget {
+  const _UpdateDialog({required this.s, required this.r});
+  final AppState s;
+  final Release r;
+
+  Future<void> _install(BuildContext context) async {
+    final err = await s.updates.install(
+      r,
+      proxyPort: s.running ? s.settings.mixedPort : null,
+      quitForUpdate: () async {
+        await desktopShell?.quit();
+        exit(0);
+      },
+    );
+    if (!context.mounted) return;
+    if (err == null) {
+      Navigator.pop(context);
+      return;
+    }
+    snack(
+      context,
+      err == 'permission' ? tr('请在打开的设置里允许 MimoX 安装更新，然后再点一次「立即更新」') : tr('更新失败：{0}', [err]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final m = Mimo.of(context);
+    return ListenableBuilder(
+      listenable: s.updates,
+      builder: (context, _) {
+        final p = s.updates.progress;
+        return AlertDialog(
+          title: Text(tr('有新版本 {0}', [r.version])),
+          content: SizedBox(
+            width: 420,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(tr('当前版本 {0}', [appVersion]), style: TextStyle(color: m.muted, fontSize: 13)),
+              const SizedBox(height: 10),
+              if (r.notes.trim().isNotEmpty)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 260),
+                  child: SingleChildScrollView(child: SelectableText(r.notes.trim(), style: const TextStyle(fontSize: 13))),
+                ),
+              if (p != null) ...[
+                const SizedBox(height: 14),
+                LinearProgressIndicator(value: p > 0 ? p : null),
+                const SizedBox(height: 6),
+                Text(tr('正在下载… {0}%', [(p * 100).round()]), style: TextStyle(color: m.muted, fontSize: 12)),
+              ],
+            ]),
+          ),
+          actions: p != null
+              ? const []
+              : [
+                  TextButton(
+                    onPressed: () async {
+                      await s.updates.skip(r.version);
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                    child: Text(tr('跳过此版本')),
+                  ),
+                  TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('稍后'))),
+                  FilledButton(onPressed: () => _install(context), child: Text(tr('立即更新'))),
+                ],
+        );
+      },
+    );
+  }
+}
+
+/// 设置 → 关于: version, 检查更新, and the on-connect switch.
+class UpdateTiles extends StatelessWidget {
+  const UpdateTiles({super.key, required this.s, required this.icon});
+  final AppState s;
+  final Widget Function(IconData) icon;
+
+  @override
+  Widget build(BuildContext context) {
+    final u = s.updates;
+    return ListenableBuilder(
+      listenable: u,
+      builder: (context, _) => Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(
+          leading: icon(Icons.system_update_alt_rounded),
+          title: Text(tr('检查更新')),
+          subtitle: Text(
+            u.checking
+                ? tr('正在检查…')
+                : u.error != null
+                    ? tr('检查失败：{0}', [u.error])
+                    : u.hasUpdate
+                        ? tr('有新版本 {0}', [u.latest!.version])
+                        : u.latest != null || u.lastChecked != null
+                            ? tr('已是最新版本 {0}', [appVersion])
+                            : tr('当前版本 {0}', [appVersion]),
+          ),
+          trailing: u.checking ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)) : null,
+          onTap: u.checking
+              ? null
+              : () async {
+                  final r = await u.check(proxyPort: s.running ? s.settings.mixedPort : null);
+                  if (!context.mounted) return;
+                  if (r != null) {
+                    await showUpdateDialog(context, s, r);
+                  } else if (u.error == null) {
+                    snack(context, u.latest == null ? tr('还没有发布的版本') : tr('已是最新版本 {0}', [appVersion]));
+                  }
+                },
+        ),
+        SwitchListTile(
+          secondary: icon(Icons.update_rounded),
+          title: Text(tr('连接时检查更新')),
+          subtitle: Text(tr('连接后通过代理检查 GitHub，有新版本时提醒')),
+          value: u.checkOnConnect,
+          onChanged: (v) => u.checkOnConnect = v,
+        ),
+      ]),
+    );
+  }
+}

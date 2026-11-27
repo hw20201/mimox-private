@@ -1,0 +1,357 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../app/app_state.dart';
+import '../app/providers.dart';
+import '../app/settings.dart';
+import '../core_bridge/mihomo_api.dart';
+import 'common.dart';
+import 'node_page.dart';
+import 'theme.dart';
+import 'widgets.dart';
+import '../l10n/l10n.dart';
+
+/// SPEC §7 代理: group cards with type badges, node grid, delay tests,
+/// pin / "恢复自动" for automatic groups, stale nodes greyed out.
+class ProxiesPage extends ConsumerStatefulWidget {
+  const ProxiesPage({super.key});
+  @override
+  ConsumerState<ProxiesPage> createState() => _ProxiesPageState();
+}
+
+class _ProxiesPageState extends ConsumerState<ProxiesPage> {
+  final _open = <String>{};
+  bool _seeded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(appStateProvider);
+    // Before connecting the groups come from the generated config
+    // (AppState.loadOfflineGroups): nodes can be picked, then connected.
+    if (s.groups.isEmpty) {
+      return Empty(
+        Icons.hub_outlined,
+        tr('连接后显示策略组'),
+        action: FilledButton.icon(
+          onPressed: s.busy ? null : s.connect,
+          icon: const Icon(Icons.power_settings_new),
+          label: Text(tr('连接')),
+        ),
+      );
+    }
+    var groups = s.groups;
+    // Earth mode shows only the default exit group (F-SET-7).
+    if (s.settings.uiMode == UiMode.earth && s.primaryGroup != null) {
+      groups = [s.primaryGroup!];
+    }
+    // Open the default exit group once, on first show; after that the
+    // user's choice stands (collapsing the last open group used to reopen it).
+    if (!_seeded && groups.isNotEmpty) {
+      _seeded = true;
+      _open.add(s.primaryGroup?.name ?? groups.first.name);
+    }
+
+    return RefreshIndicator(
+      onRefresh: s.refreshGroups,
+      child: ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        itemCount: groups.length,
+        itemBuilder: (context, i) => Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: _GroupCard(
+            s: s,
+            g: groups[i],
+            open: _open.contains(groups[i].name),
+            onToggle: () => setState(
+              () => _open.contains(groups[i].name)
+                  ? _open.remove(groups[i].name)
+                  : _open.add(groups[i].name),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+IconData _groupIcon(String type) => switch (type) {
+  'Selector' => Icons.touch_app_rounded,
+  'URLTest' => Icons.bolt_rounded,
+  'Fallback' => Icons.shield_rounded,
+  'LoadBalance' => Icons.balance_rounded,
+  'Relay' => Icons.link_rounded,
+  _ => Icons.hub_rounded,
+};
+
+class _GroupCard extends StatelessWidget {
+  const _GroupCard({
+    required this.s,
+    required this.g,
+    required this.open,
+    required this.onToggle,
+  });
+  final AppState s;
+  final ProxyGroup g;
+  final bool open;
+  final VoidCallback onToggle;
+
+  Future<void> _tap(BuildContext context, String m) async {
+    if (g.isSelect) return s.select(g.name, m);
+    if (!g.isAuto) return; // load-balance: display only
+    if (g.fixed == m) return;
+    final ok = await confirm(
+      context,
+      tr('固定到此节点？'),
+      tr('「{0}」会一直使用「{1}」，不再自动切换。之后可以点「恢复自动」。', [g.name, m]),
+      ok: tr('固定'),
+    );
+    if (ok) await s.select(g.name, m);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Theme.of(context);
+    final m = Mimo.of(context);
+    final testing = s.testing.contains(g.name);
+    return Container(
+      decoration: BoxDecoration(
+        color: m.panel,
+        borderRadius: BorderRadius.circular(kRadius),
+        border: Border.all(color: m.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            InkWell(
+              onTap: onToggle,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 14, 6, 14),
+                child: Row(
+                  children: [
+                    IconBadge(_groupIcon(g.type), filled: open, size: 40),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  g.name,
+                                  style: t.textTheme.titleMedium,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Tag(groupTypeLabel(g.type)),
+                              if (g.fixed != null) ...[
+                                const SizedBox(width: 4),
+                                Tag(tr('已固定'), color: t.colorScheme.tertiary),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  g.now ?? '-',
+                                  style: TextStyle(
+                                    color: m.muted,
+                                    fontSize: 12.5,
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '· ${g.members.length}',
+                                style: TextStyle(
+                                  color: m.muted,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (g.fixed != null)
+                      TextButton(
+                        onPressed: () => s.unfix(g.name),
+                        child: Text(tr('恢复自动')),
+                      ),
+                    IconButton(
+                      tooltip: tr('测速'),
+                      onPressed: testing ? null : () => s.testGroup(g),
+                      icon: testing
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              Icons.bolt_rounded,
+                              color: t.colorScheme.primary,
+                            ),
+                    ),
+                    AnimatedRotation(
+                      curve: Curves.easeOutCubic,
+                      turns: open ? 0.5 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: Icon(Icons.expand_more_rounded, color: m.muted),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ),
+              ),
+            ),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: !open
+                  ? const SizedBox(width: double.infinity)
+                  : Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
+                      child: LayoutBuilder(
+                        builder: (context, c) {
+                          final cols = (c.maxWidth / 190).floor().clamp(2, 6);
+                          final w = (c.maxWidth - (cols - 1) * 8) / cols;
+                          return Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final mem in g.members)
+                                SizedBox(
+                                  width: w,
+                                  child: _MemberTile(
+                                    s: s,
+                                    g: g,
+                                    m: mem,
+                                    onTap: () => _tap(context, mem),
+                                  ),
+                                ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MemberTile extends StatelessWidget {
+  const _MemberTile({
+    required this.s,
+    required this.g,
+    required this.m,
+    required this.onTap,
+  });
+  final AppState s;
+  final ProxyGroup g;
+  final String m;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final mm = Mimo.of(context);
+    final selected = g.now == m;
+    final node = s.nodeByName[m];
+    final stale = node?.stale ?? false;
+    final isGroup = s.groups.any((x) => x.name == m);
+    final fg = stale ? mm.muted : cs.onSurface;
+    final r = BorderRadius.circular(kRadiusSmall);
+    return AnimatedContainer(
+      curve: Curves.easeOutCubic,
+      duration: const Duration(milliseconds: 180),
+      decoration: BoxDecoration(
+        gradient: selected ? mm.accentSoft : null,
+        color: selected ? null : mm.panelHigh,
+        borderRadius: r,
+        border: Border.all(
+          color: selected
+              ? cs.primary.withValues(alpha: 0.8)
+              : Colors.transparent,
+          width: 1.2,
+        ),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: InkWell(
+          borderRadius: r,
+          onTap: onTap,
+          onLongPress: node == null
+              ? null
+              : () => push(context, NodePage(nodeId: node.id)),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    if (node?.favorite ?? false) ...[
+                      Icon(Icons.star_rounded, size: 14, color: cs.tertiary),
+                      const SizedBox(width: 2),
+                    ],
+                    Expanded(
+                      child: Text(
+                        m,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 13.5,
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    if (stale)
+                      Tag(tr('已移除'), color: mm.muted)
+                    else
+                      Text(
+                        isGroup
+                            ? tr('策略组')
+                            : (node?.type ??
+                                  (m == 'DIRECT' || m == 'REJECT'
+                                      ? tr('内置')
+                                      : '')),
+                        style: TextStyle(fontSize: 11, color: mm.muted),
+                      ),
+                    if (node != null) ...[
+                      const SizedBox(width: 6),
+                      NodeTags(node),
+                    ],
+                    const Spacer(),
+                    if (!isGroup)
+                      DelayPill(
+                        s.delays[m],
+                        testing: s.testing.contains(m),
+                        onTap: () => s.testOne(m),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

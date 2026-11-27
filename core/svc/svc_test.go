@@ -1,0 +1,192 @@
+package svc
+
+import (
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/metacubex/mihomo/common/yaml"
+	"github.com/metacubex/mihomo/hub/executor"
+)
+
+func okReq() TunRequest {
+	return TunRequest{
+		CorePort: 7891, User: "u-abcdefgh", Pass: "p-0123456789abcdef",
+		Rules: []Rule{
+			{Kind: "name", Pattern: "Game.exe", Action: "listener", Port: 40001},
+			{Kind: "path-wildcard", Pattern: `C:\Games\*\launcher.exe`, Action: "listener", Port: 40001},
+			{Kind: "name", Pattern: "updater.exe", Action: "direct"},
+			{Kind: "name-wildcard", Pattern: "spy*.exe", Action: "reject"},
+			{Kind: "path", Pattern: `C:\Tools\curl.exe`, Action: "core"},
+		},
+	}
+}
+
+func TestBuildTunConfig(t *testing.T) {
+	b, err := BuildTunConfig(okReq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Tun     map[string]any   `yaml:"tun"`
+		Proxies []map[string]any `yaml:"proxies"`
+		Rules   []string         `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Tun["enable"] != true || cfg.Tun["auto-route"] != true {
+		t.Fatalf("tun %v", cfg.Tun)
+	}
+	// One proxy for the core, one per distinct listener port.
+	if len(cfg.Proxies) != 2 || cfg.Proxies[0]["name"] != "core" || cfg.Proxies[1]["name"] != "core-40001" {
+		t.Fatalf("proxies %v", cfg.Proxies)
+	}
+	for _, p := range cfg.Proxies {
+		if p["server"] != "127.0.0.1" {
+			t.Fatalf("proxy not on loopback: %v", p)
+		}
+	}
+	want := []string{
+		"PROCESS-NAME,mimox-core.exe,DIRECT", "PROCESS-NAME,xray.exe,DIRECT", "PROCESS-NAME,mimox.exe,DIRECT", "PROCESS-NAME,mimox-svc.exe,DIRECT",
+		"PROCESS-NAME,Game.exe,core-40001",
+		`PROCESS-PATH-WILDCARD,C:\Games\*\launcher.exe,core-40001`,
+		"PROCESS-NAME,updater.exe,DIRECT",
+		"PROCESS-NAME-WILDCARD,spy*.exe,REJECT",
+		`PROCESS-PATH,C:\Tools\curl.exe,core`,
+		"MATCH,core",
+	}
+	if strings.Join(cfg.Rules, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("rules\n%s\nwant\n%s", strings.Join(cfg.Rules, "\n"), strings.Join(want, "\n"))
+	}
+	// mihomo accepts it (parse only: no TUN is opened).
+	if _, err := executor.ParseWithBytes(b); err != nil {
+		t.Fatalf("mihomo rejects the TUN config: %v", err)
+	}
+}
+
+func TestValidateRejects(t *testing.T) {
+	bad := []func(*TunRequest){
+		func(r *TunRequest) { r.CorePort = 0 },
+		func(r *TunRequest) { r.User = "short" },
+		func(r *TunRequest) { r.Pass = "has space here" },
+		func(r *TunRequest) { r.Stack = "kernel" },
+		func(r *TunRequest) { r.MTU = 100 },
+		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe,DIRECT\nMATCH", Action: "direct"}} },
+		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe,REJECT", Action: "direct"}} },
+		func(r *TunRequest) { r.Rules = []Rule{{Kind: "geoip", Pattern: "cn", Action: "direct"}} },
+		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe", Action: "listener"}} },
+		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "a.exe", Action: "proxy"}} },
+		func(r *TunRequest) { r.Rules = []Rule{{Kind: "name", Pattern: "  ", Action: "direct"}} },
+	}
+	for i, f := range bad {
+		r := okReq()
+		f(&r)
+		if _, err := BuildTunConfig(r); err == nil {
+			t.Errorf("case %d accepted", i)
+		}
+	}
+}
+
+type fakeEngine struct {
+	mu                    sync.Mutex
+	starts, reloads, stop int
+	fail                  error
+}
+
+func (e *fakeEngine) Start([]byte) error  { e.mu.Lock(); defer e.mu.Unlock(); e.starts++; return e.fail }
+func (e *fakeEngine) Reload([]byte) error { e.mu.Lock(); defer e.mu.Unlock(); e.reloads++; return e.fail }
+func (e *fakeEngine) Stop()               { e.mu.Lock(); defer e.mu.Unlock(); e.stop++ }
+
+func TestHandlerCommands(t *testing.T) {
+	e := &fakeEngine{}
+	h := &Handler{Engine: e, Dial: func(int) error { return nil }}
+	if r := h.Handle(Request{Cmd: "status"}); !r.OK || r.Running {
+		t.Fatalf("status %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "rules"}); r.OK {
+		t.Fatal("rules before start must fail")
+	}
+	req := okReq()
+	if r := h.Handle(Request{Cmd: "start", Tun: &req}); !r.OK || !r.Running || r.Rules != 5 {
+		t.Fatalf("start %+v", r)
+	}
+	// A second start reloads instead of starting twice.
+	if r := h.Handle(Request{Cmd: "start", Tun: &req}); !r.OK || e.starts != 1 || e.reloads != 1 {
+		t.Fatalf("restart %+v %+v", r, e)
+	}
+	if r := h.Handle(Request{Cmd: "rules", Rules: req.Rules[:1]}); !r.OK || r.Rules != 1 {
+		t.Fatalf("rules %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "rules", Rules: []Rule{{Kind: "name", Pattern: "x,y", Action: "direct"}}}); r.OK || r.Rules != 1 {
+		t.Fatalf("bad rules must keep the old ones: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "rm -rf"}); r.OK {
+		t.Fatal("unknown command accepted")
+	}
+	if r := h.Handle(Request{Cmd: "stop"}); !r.OK || r.Running || e.stop != 1 {
+		t.Fatalf("stop %+v", r)
+	}
+	e.fail = errors.New("no wintun")
+	if r := h.Handle(Request{Cmd: "start", Tun: &req}); r.OK || r.Running {
+		t.Fatalf("failed start reported as running: %+v", r)
+	}
+}
+
+// Without the user core the TUN would cut every program off: the watchdog
+// stops it (fail open).
+func TestWatchdogStopsWhenCoreGone(t *testing.T) {
+	e := &fakeEngine{}
+	var mu sync.Mutex
+	alive := true
+	h := &Handler{Engine: e, Dial: func(int) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if alive {
+			return nil
+		}
+		return errors.New("refused")
+	}}
+	req := okReq()
+	h.Handle(Request{Cmd: "start", Tun: &req})
+	mu.Lock()
+	alive = false
+	mu.Unlock()
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if r := h.Handle(Request{Cmd: "status"}); !r.Running {
+			if !strings.Contains(r.Stopped, "7891") {
+				t.Fatalf("stopped without a reason: %+v", r)
+			}
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("TUN still running with the core gone")
+}
+
+// The line protocol end to end over a real connection.
+func TestServeAndCall(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	h := &Handler{Engine: &fakeEngine{}, Dial: func(int) error { return nil }}
+	go h.Serve(l)
+	c, _ := net.Dial("tcp", l.Addr().String())
+	r, err := Call(c, Request{Cmd: "status"})
+	if err != nil || !r.OK || r.Version != Version {
+		t.Fatalf("%+v %v", r, err)
+	}
+	c, _ = net.Dial("tcp", l.Addr().String())
+	c.Write([]byte("not json\n"))
+	buf := make([]byte, 256)
+	n, _ := c.Read(buf)
+	if !strings.Contains(string(buf[:n]), "bad request") {
+		t.Fatalf("got %q", buf[:n])
+	}
+}

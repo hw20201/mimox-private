@@ -1,0 +1,947 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/drift.dart';
+
+import '../domain/borrow.dart';
+import '../domain/clash_profile.dart';
+import '../domain/generator.dart' as gen;
+import '../domain/import_analyzer.dart';
+import '../domain/member_ref.dart';
+import '../domain/merge_patch.dart';
+import '../domain/node_identity.dart';
+import '../domain/rule_template.dart';
+import '../domain/share_link.dart';
+import '../domain/xray.dart';
+import 'db.dart';
+import 'subscription_fetcher.dart';
+import '../domain/subscription_headers.dart' show subscriptionNameFromUrl;
+import '../l10n/l10n.dart';
+
+/// Outcome of a subscription update, for the update report (SPEC §3.5).
+class UpdateReport {
+  int matched = 0;
+  int inserted = 0;
+  int deleted = 0;
+  int stale = 0;
+  int needsReview = 0;
+  int duplicates = 0;
+  final warnings = <String>[];
+
+  /// Profiles borrowing this subscription's rules whose group set changed (SPEC §3.8.2).
+  final borrowerChanges = <String>[];
+  @override
+  String toString() =>
+      tr('匹配 {0} · 新增 {1} · 删除 {2} · 已移除保留 {3} · 待确认 {4} · 重复 {5}', [matched, inserted, deleted, stale, needsReview, duplicates]);
+}
+
+/// Thrown when an update or import would leave the profile unusable; the
+/// transaction is rolled back and the old data stays (SPEC §3.5 last line).
+class ProfileRejected implements Exception {
+  ProfileRejected(this.issues);
+  final List<String> issues;
+  @override
+  String toString() => issues.join('\n');
+}
+
+/// Validates a candidate config with the real core (`mihomo -t`), returning
+/// an error message or null. Optional so pure-Dart tests can skip it.
+typedef CoreValidator = Future<String?> Function(String yaml);
+
+class ProfileRepo {
+  ProfileRepo(this.db, this.dataDir, {this.validator});
+
+  final AppDb db;
+  final Directory dataDir;
+  final CoreValidator? validator;
+
+  // ================================================================ library
+
+  /// The node library (SPEC §3.4): one per install.
+  Future<int> libraryId() async {
+    final row = await (db.select(db.profiles)..where((p) => p.kind.equals('library'))).getSingleOrNull();
+    if (row != null) return row.id;
+    return db.into(db.profiles).insert(ProfilesCompanion.insert(
+          kind: 'library',
+          name: '节点库',
+          ruleSource: const Value('template:bypass_cn'),
+          sortOrder: const Value(-1),
+        ));
+  }
+
+  /// Saves nodes as own nodes (自建节点). A node identical to one already
+  /// there (same full fingerprint) is not duplicated; its existing id is
+  /// returned. With [pick], new nodes also join the node library.
+  Future<List<int>> addToLibrary(List<ProxyMap> nodes, {List<String?>? sourceRaw, List<XrayOutbound?>? xray, bool pick = true}) =>
+      addNodesToLibrary([
+        for (final (i, p) in nodes.indexed) NodeInput(p, xray: xray?[i], raw: sourceRaw?[i]),
+      ], pick: pick);
+
+  /// [addToLibrary] for nodes that may carry an Xray outbound or be Xray-only.
+  Future<List<int>> addNodesToLibrary(List<NodeInput> nodes, {bool pick = true}) async {
+    final lib = await libraryId();
+    return db.transaction(() async {
+      final ids = <int>[];
+      for (final n in nodes) {
+        final fp = n.fingerprint;
+        final existing = await (db.select(db.nodes)
+              ..where((n) => n.ownerProfile.equals(lib) & n.fpFull.equals(fp.full)))
+            .getSingleOrNull();
+        if (existing != null) {
+          ids.add(existing.id);
+          continue;
+        }
+        final id = await db.into(db.nodes).insert(_nodeCompanion(lib, 'user', n));
+        ids.add(id);
+        // M3.4: a new own node joins the library (it can be taken out later),
+        // unless the user chose 仅导入.
+        if (pick) {
+          await db.into(db.libraryPicks).insert(
+              LibraryPicksCompanion.insert(nodeId: Value(id), sortOrder: Value(await _nextPickOrder())),
+              mode: InsertMode.insertOrIgnore);
+        }
+      }
+      return ids;
+    });
+  }
+
+  NodesCompanion _nodeCompanion(int owner, String source, NodeInput n) {
+    final p = n.spec;
+    final fp = n.fingerprint;
+    return NodesCompanion.insert(
+      ownerProfile: owner,
+      source: source,
+      type: p['type'] as String,
+      upstreamName: (p['name'] as String?) ?? '',
+      fpFull: fp.full,
+      fpCore: fp.core,
+      mihomoSpec: Value(n.xrayOnly ? null : jsonEncode(p)),
+      xrayOutbound: Value(n.xray == null ? null : jsonEncode(n.xray)),
+      sourceRaw: Value(n.raw),
+      caps: Value(n.caps),
+      engine: Value(n.engine),
+    );
+  }
+
+  /// "Add to the current group" (SPEC §3.4).
+  Future<void> addToGroup(int profileId, String groupName, int nodeId, {bool head = false}) async {
+    final member = jsonEncode(NodeRef(nodeId).toJson());
+    final exists = await (db.select(db.groupAdditions)
+          ..where((a) => a.profileId.equals(profileId) & a.groupName.equals(groupName) & a.member.equals(member)))
+        .getSingleOrNull();
+    if (exists != null) return;
+    await db.into(db.groupAdditions).insert(GroupAdditionsCompanion.insert(
+          profileId: profileId,
+          groupName: groupName,
+          member: member,
+          position: Value(head ? 'head' : 'tail'),
+        ));
+  }
+
+  // ================================================================ subscriptions
+
+  Future<int> createSubscription({required String url, String? name, String userAgent = uaClashMeta}) {
+    return db.into(db.profiles).insert(ProfilesCompanion.insert(
+          kind: 'subscription',
+          name: name ?? subscriptionNameFromUrl(url),
+          url: Value(url),
+          userAgent: Value(userAgent),
+        ));
+  }
+
+  /// Downloads and applies a subscription. On any failure the old data is
+  /// kept and the (redacted) error is stored in `last_error`.
+  Future<UpdateReport> refreshSubscription(int profileId, {String? viaProxy}) async {
+    final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+    try {
+      final res = await fetchSubscription(Uri.parse(p.url!),
+          userAgent: p.userAgent ?? uaClashMeta, viaProxy: p.useProxyUpdate ? viaProxy : null);
+      final report = await applySubscriptionContent(profileId, res);
+      report.borrowerChanges.addAll(await syncBorrowers(profileId));
+      return report;
+    } catch (e) {
+      final msg = e is FetchException || e is ProfileRejected || e is FormatException ? '$e' : redact('$e');
+      await (db.update(db.profiles)..where((x) => x.id.equals(profileId)))
+          .write(ProfilesCompanion(lastError: Value(msg)));
+      rethrow;
+    }
+  }
+
+  /// Applies downloaded content (SPEC §5.3 + §3.5) in one transaction.
+  Future<UpdateReport> applySubscriptionContent(int profileId, FetchResult res) async {
+    final items = analyzeImport(res.body);
+    ClashProfile? clash;
+    final linkNodes = <ProxyMap>[];
+    final linkXray = <XrayOutbound?>[];
+    final report = UpdateReport();
+    for (final it in items) {
+      switch (it.kind) {
+        case ImportKind.clashYaml:
+          clash = it.profile;
+        case ImportKind.node:
+          if (it.xrayOnly) {
+            report.warnings.add(tr('第 {0} 行：{1}', [it.line, tr('只有 Xray 能运行的订阅节点暂不支持：{0}', [it.error])]));
+            continue;
+          }
+          linkNodes.add(it.node!);
+          linkXray.add(it.xray);
+        case ImportKind.invalid:
+        case ImportKind.unsupported:
+          report.warnings.add(tr('第 {0} 行：{1}', [it.line, it.error]));
+        default:
+          break;
+      }
+    }
+    if (clash == null && linkNodes.isEmpty) {
+      throw ProfileRejected([items.isNotEmpty && items.first.kind == ImportKind.invalid ? items.first.error! : tr('订阅内容里没有可用的节点')]);
+    }
+    report.warnings.addAll(clash?.warnings ?? const []);
+    final incoming = clash?.proxies ?? linkNodes;
+    // Xray outbounds come with share links only (SPEC §3.10).
+    final incomingXray = clash == null ? linkXray : List<XrayOutbound?>.filled(incoming.length, null);
+    final ClashProfile? cp = clash; // final, so it stays promoted inside the closure
+
+    final rawRel = 'raw/$profileId.txt';
+    final p0 = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+    await db.transaction(() async {
+      // ---- nodes (SPEC §3.5)
+      final oldRows = await (db.select(db.nodes)
+            ..where((n) => n.ownerProfile.equals(profileId) & n.source.equals('subscription')))
+          .get();
+      final referenced = await _referencedNodeIds();
+      final plan = planUpdate([
+        for (final o in oldRows)
+          StoredNode(
+            id: o.id,
+            type: o.type,
+            upstreamName: o.upstreamName,
+            upstreamId: o.upstreamId,
+            fp: NodeFingerprint(o.fpCore, o.fpFull),
+            hasUserData: o.userPatch != null || o.remark != null || o.favorite || referenced.contains(o.id),
+          ),
+      ], incoming);
+
+      final idByName = <String, int>{};
+      for (final e in plan.matched.entries) {
+        final p = incoming[e.key];
+        final fp = fingerprint(p);
+        final id = e.value.$1;
+        await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(
+          type: Value(p['type'] as String),
+          upstreamName: Value(p['name'] as String),
+          fpFull: Value(fp.full),
+          fpCore: Value(fp.core),
+          mihomoSpec: Value(jsonEncode(p)),
+          xrayOutbound: Value(incomingXray[e.key] == null ? null : jsonEncode(incomingXray[e.key])),
+          caps: Value(NodeInput(p, xray: incomingXray[e.key]).caps),
+          stale: const Value(false),
+          needsReview: const Value(false),
+          sortOrder: Value(e.key),
+        ));
+        idByName[p['name'] as String] = id;
+      }
+      for (final i in plan.inserts) {
+        final p = incoming[i];
+        final id = await db.into(db.nodes).insert(
+            _nodeCompanion(profileId, 'subscription', NodeInput(p, xray: incomingXray[i])).copyWith(sortOrder: Value(i)));
+        idByName[p['name'] as String] = id;
+      }
+      if (plan.deletes.isNotEmpty) {
+        await (db.delete(db.nodes)..where((n) => n.id.isIn(plan.deletes))).go();
+      }
+      for (final id in plan.stale) {
+        await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(
+          stale: const Value(true),
+          needsReview: Value(plan.needsReview.contains(id)),
+        ));
+      }
+      report
+        ..matched = plan.matched.length
+        ..inserted = plan.inserts.length
+        ..deleted = plan.deletes.length
+        ..stale = plan.stale.length
+        ..needsReview = plan.needsReview.length
+        ..duplicates = plan.duplicates.length;
+
+      // ---- groups / rules / providers from the subscription: replaced wholesale
+      await (db.delete(db.groups)..where((g) => g.profileId.equals(profileId) & g.source.equals('subscription'))).go();
+      await (db.delete(db.rules)..where((r) => r.profileId.equals(profileId) & r.source.equals('subscription'))).go();
+      await (db.delete(db.providers)
+            ..where((r) => r.profileId.equals(profileId) & r.source.equals('subscription')))
+          .go();
+      if (cp != null) {
+        final groupNames = {for (final g in cp.groups) g['name'] as String};
+        MemberRef ref(String s) => idByName.containsKey(s)
+            ? NodeRef(idByName[s]!)
+            : (builtinOutbounds.contains(s) ? BuiltinRef(s) : GroupRef(s));
+        for (final (i, g) in cp.groups.indexed) {
+          final members = [for (final m in (g['proxies'] as List?) ?? const []) ref(m.toString())];
+          final unknown = members.whereType<GroupRef>().where((r) => !groupNames.contains(r.name));
+          for (final u in unknown) {
+            report.warnings.add(tr('策略组「{0}」引用了不存在的「{1}」', [g['name'], u.name]));
+          }
+          await db.into(db.groups).insert(GroupsCompanion.insert(
+                profileId: profileId,
+                source: 'subscription',
+                name: g['name'] as String,
+                specJson: jsonEncode({for (final e in g.entries) if (e.key != 'name' && e.key != 'proxies') e.key: e.value}),
+                membersJson: MemberRef.listToJson(members),
+                sortOrder: Value(i),
+              ));
+        }
+        for (final (i, r) in cp.rules.indexed) {
+          await db.into(db.rules).insert(
+              RulesCompanion.insert(profileId: Value(profileId), source: 'subscription', position: 'base', sortOrder: i, raw: r));
+        }
+        for (final (kind, map) in [('proxy', cp.proxyProviders), ('rule', cp.ruleProviders)]) {
+          for (final e in map.entries) {
+            await db.into(db.providers).insert(ProvidersCompanion.insert(
+                  profileId: Value(profileId),
+                  kind: kind,
+                  name: e.key,
+                  specJson: jsonEncode(e.value),
+                  source: 'subscription',
+                ));
+          }
+        }
+      }
+
+      final info = res.info;
+      // A name the user never chose (the default from the URL, or the bare
+      // host older versions used) follows the server's title.
+      final autoNames = {if (p0.url != null) ...{subscriptionNameFromUrl(p0.url!), Uri.tryParse(p0.url!)?.host}};
+      final serverName = res.fileName?.trim();
+      final newName = serverName != null && serverName.isNotEmpty
+          ? serverName
+          : (p0.url == null ? p0.name : subscriptionNameFromUrl(p0.url!));
+      final rename = autoNames.contains(p0.name) && newName != p0.name;
+      await (db.update(db.profiles)..where((x) => x.id.equals(profileId))).write(ProfilesCompanion(
+        name: rename ? Value(newName) : const Value.absent(),
+        sourceFormat: Value(cp != null ? 'clash_yaml' : 'base64_links'),
+        // A pure-node subscription keeps the rule source the user chose.
+        ruleSource: Value(cp != null ? null : (p0.ruleSource ?? 'template:bypass_cn')),
+        baseExtraJson: Value(jsonEncode(cp?.extra ?? const {})),
+        infoUpload: Value(info?.upload),
+        infoDownload: Value(info?.download),
+        infoTotal: Value(info?.total),
+        infoExpire: Value(info?.expire),
+        updateIntervalMin: Value(res.intervalHours == null ? null : res.intervalHours! * 60),
+        webPageUrl: Value(res.webPageUrl),
+        lastUpdatedAt: Value(DateTime.now().millisecondsSinceEpoch),
+        lastError: const Value(null),
+        rawRelPath: Value(rawRel),
+      ));
+
+      // ---- SPEC §3.5: the new data must still produce a usable config
+      final candidate = gen.generateConfig(await buildGenInput(profileId));
+      if (!candidate.ok) {
+        throw ProfileRejected([for (final e in candidate.errors) '$e']);
+      }
+      final v = validator;
+      if (v != null) {
+        final err = await v(candidate.yaml!);
+        if (err != null) throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
+      }
+      report.warnings.addAll(candidate.warnings.map((w) => '$w'));
+    });
+
+    // Raw copy for offline rebuild / diagnostics (outside the transaction).
+    final raw = File('${dataDir.path}/$rawRel');
+    await raw.parent.create(recursive: true);
+    await raw.writeAsString(res.body);
+    return report;
+  }
+
+  /// Node ids referenced by any selection or group addition (= "user data").
+  Future<Set<int>> _referencedNodeIds() async {
+    final ids = <int>{};
+    for (final s in await db.select(db.selections).get()) {
+      final m = jsonDecode(s.member);
+      if (m is Map && m['node'] is int) ids.add(m['node'] as int);
+    }
+    for (final a in await db.select(db.groupAdditions).get()) {
+      final m = jsonDecode(a.member);
+      if (m is Map && m['node'] is int) ids.add(m['node'] as int);
+    }
+    // Picked into the library: keep it (as stale) if the subscription drops it.
+    for (final p in await db.select(db.libraryPicks).get()) {
+      ids.add(p.nodeId);
+    }
+    return ids;
+  }
+
+  // ================================================================ library picks (docs/M3.2.md R7)
+
+  Future<List<int>> libraryPickIds() async => [
+        for (final p in await (db.select(db.libraryPicks)..orderBy([(p) => OrderingTerm.asc(p.sortOrder)])).get()) p.nodeId,
+      ];
+
+  Future<int> _nextPickOrder() async {
+    final max = db.libraryPicks.sortOrder.max();
+    final row = await (db.selectOnly(db.libraryPicks)..addColumns([max])).getSingle();
+    return (row.read(max) ?? -1) + 1;
+  }
+
+  /// Appends one node (own or from a subscription) to the library.
+  Future<void> addLibraryPick(int nodeId) async {
+    final ids = await libraryPickIds();
+    if (ids.contains(nodeId)) return;
+    await setLibraryPicks([...ids, nodeId]);
+  }
+
+  /// Takes one node out of the library; an own node itself is kept.
+  Future<void> removeLibraryPick(int nodeId) =>
+      (db.delete(db.libraryPicks)..where((p) => p.nodeId.equals(nodeId))).go();
+
+  /// docs/M3.3.md R6: run the library with one own node only (null = all).
+  Future<void> setSolo(int libraryId, int? nodeId) => (db.update(db.profiles)..where((p) => p.id.equals(libraryId)))
+      .write(ProfilesCompanion(soloNode: Value(nodeId)));
+
+  /// New order of nodes within one list (a subscription or the own nodes).
+  Future<void> reorderNodes(List<int> ids) => db.transaction(() async {
+        for (final (i, id) in ids.indexed) {
+          await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(sortOrder: Value(i)));
+        }
+      });
+
+  /// Replaces the library's members, in order (M3.4: own nodes included).
+  Future<void> setLibraryPicks(List<int> nodeIds) => db.transaction(() async {
+        await db.delete(db.libraryPicks).go();
+        for (final (i, id) in nodeIds.indexed) {
+          await db.into(db.libraryPicks).insert(LibraryPicksCompanion.insert(nodeId: Value(id), sortOrder: Value(i)));
+        }
+      });
+
+  // ================================================================ generation input
+
+  gen.GenNode _genNode(Node n) => gen.GenNode(
+        id: n.id,
+        spec: effectiveSpec(n),
+        displayName: n.remark ?? n.upstreamName,
+        stale: n.stale,
+        xray: xrayToRun(n),
+      );
+
+  /// The outbound the Xray plugin runs for [n], or null when mihomo runs it.
+  /// The user's edits to a subscription node apply to Xray too: its outbound
+  /// is rebuilt from the edited spec when that fits Xray without loss;
+  /// otherwise the subscription's outbound runs as it is.
+  XrayOutbound? xrayToRun(Node n) {
+    if (!runsOnXray(n)) return null;
+    if (n.userPatch == null || n.mihomoSpec == null) return xrayOf(n);
+    return xrayOutboundFromMihomo(effectiveSpec(n)) ?? xrayOf(n);
+  }
+
+  /// Assembles layers ① ② ③ of SPEC §3.9 for a profile.
+  Future<gen.GenInput> buildGenInput(int profileId, {gen.ManagedSettings managed = const gen.ManagedSettings()}) async {
+    final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+    var own = await (db.select(db.nodes)
+          ..where((n) => n.ownerProfile.equals(profileId) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))
+          ..orderBy([(n) => OrderingTerm.asc(n.sortOrder), (n) => OrderingTerm.asc(n.id)]))
+        .get();
+    final solo = p.kind == 'library' && p.soloNode != null ? own.where((n) => n.id == p.soloNode).toList() : const <Node>[];
+    if (solo.isNotEmpty) {
+      // One own node (自建节点) runs on its own with the built-in 绕过大陆
+      // rules, never with the rules the library borrows (an airport's rules
+      // and groups are for the library's whole set of nodes).
+      own = solo;
+    } else if (p.kind == 'library') {
+      // docs/M3.2.md R7 + M3.4: the library runs exactly its members, own
+      // nodes and subscription picks alike, in the library's order.
+      final pickIds = await libraryPickIds();
+      final rows = pickIds.isEmpty
+          ? const <Node>[]
+          : await (db.select(db.nodes)..where((n) => n.id.isIn(pickIds) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))).get();
+      final byId = {for (final r in rows) r.id: r};
+      own = [for (final id in pickIds) ?byId[id]];
+    }
+
+    // The library's group additions belong to the library, not to one own node.
+    final additionRows = solo.isNotEmpty
+        ? const <GroupAddition>[]
+        : await (db.select(db.groupAdditions)..where((a) => a.profileId.equals(profileId))).get();
+    final additions = [
+      for (final a in additionRows)
+        gen.GroupAddition(
+          id: a.id,
+          groupName: a.groupName,
+          member: MemberRef.fromJson(Map<String, Object?>.from(jsonDecode(a.member) as Map)),
+          head: a.position == 'head',
+        ),
+    ];
+    // Library nodes referenced by additions are written into this profile too.
+    final ownIds = {for (final n in own) n.id};
+    final extraIds = [
+      for (final a in additions)
+        if (a.member is NodeRef && !ownIds.contains((a.member as NodeRef).nodeId)) (a.member as NodeRef).nodeId,
+    ];
+    final extra = extraIds.isEmpty
+        ? const <Node>[]
+        : await (db.select(db.nodes)..where((n) => n.id.isIn(extraIds) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))).get();
+    final nodes = [for (final n in [...own, ...extra]) _genNode(n)];
+
+    final userRules = await (db.select(db.rules)
+          ..where((r) => (r.profileId.equals(profileId) | r.profileId.isNull()) & r.source.equals('user') & r.enabled.equals(true))
+          ..orderBy([(r) => OrderingTerm.asc(r.sortOrder)]))
+        .get();
+    final prepend = [for (final r in userRules) if (r.position == 'prepend') r.raw];
+    final append = [for (final r in userRules) if (r.position == 'append') r.raw];
+
+    var ruleSource = solo.isNotEmpty ? 'template:bypass_cn' : p.ruleSource;
+    final notes = <gen.GenIssue>[];
+    if (ruleSource != null && ruleSource.startsWith('borrow:')) {
+      final lenderId = int.tryParse(ruleSource.substring(7));
+      final lender = lenderId == null ? null : await _lender(lenderId);
+      if (lender != null) {
+        final skel = await lenderSkeleton(lender.id);
+        final map = syncMap(skel, await borrowMap(profileId)).map;
+        final out = borrow(skel, [for (final n in own) _genNode(n)], map);
+        return gen.GenInput(
+          baseExtra: out.extra,
+          nodes: nodes,
+          groups: out.groups,
+          rules: out.rules,
+          prependRules: prepend,
+          appendRules: append,
+          ruleProviders: out.ruleProviders,
+          additions: additions,
+          managed: managed,
+          notes: [gen.GenIssue(tr('借用'), tr('规则借用自「{0}」', [lender.name])), ...out.warnings],
+        );
+      }
+      notes.add(gen.GenIssue(tr('借用'), tr('被借用的订阅已不存在，改用内置模板「绕过大陆」')));
+      ruleSource = 'template:bypass_cn';
+    }
+    if (ruleSource != null && ruleSource.startsWith('template:')) {
+      final t = ruleSource == 'template:global' ? RuleTemplate.global : RuleTemplate.bypassCn;
+      // Template groups only cover this profile's own nodes; additions are layered on top.
+      final tpl = buildTemplate(t, [for (final n in own) _genNode(n)]);
+      return gen.GenInput(
+        nodes: nodes,
+        groups: tpl.groups,
+        rules: tpl.rules,
+        prependRules: prepend,
+        appendRules: append,
+        ruleProviders: tpl.ruleProviders,
+        additions: additions,
+        managed: managed,
+        notes: notes,
+      );
+    }
+
+    final groupRows = await (db.select(db.groups)
+          ..where((g) => g.profileId.equals(profileId))
+          ..orderBy([(g) => OrderingTerm.asc(g.sortOrder)]))
+        .get();
+    final baseRules = await (db.select(db.rules)
+          ..where((r) => r.profileId.equals(profileId) & r.source.equals('subscription'))
+          ..orderBy([(r) => OrderingTerm.asc(r.sortOrder)]))
+        .get();
+    final providerRows = await (db.select(db.providers)..where((r) => r.profileId.equals(profileId))).get();
+    Map<String, Map<String, Object?>> providers(String kind) => {
+          for (final r in providerRows)
+            if (r.kind == kind) r.name: Map<String, Object?>.from(jsonDecode(r.specJson) as Map),
+        };
+
+    return gen.GenInput(
+      baseExtra: Map<String, Object?>.from(jsonDecode(p.baseExtraJson) as Map),
+      nodes: nodes,
+      groups: [
+        for (final g in groupRows)
+          gen.GenGroup(
+            name: g.name,
+            spec: Map<String, Object?>.from(jsonDecode(g.specJson) as Map),
+            members: MemberRef.listFromJson(g.membersJson),
+          ),
+      ],
+      rules: [for (final r in baseRules) r.raw],
+      prependRules: prepend,
+      appendRules: append,
+      proxyProviders: providers('proxy'),
+      ruleProviders: providers('rule'),
+      additions: additions,
+      managed: managed,
+    );
+  }
+
+  // ================================================================ borrowing (SPEC §3.8.2)
+
+  Future<Profile?> _lender(int id) => (db.select(db.profiles)
+        ..where((x) => x.id.equals(id) & x.kind.isIn(const ['subscription', 'local_yaml']) & x.ruleSource.isNull()))
+      .getSingleOrNull();
+
+  /// Subscriptions with their own rules, which a pure-node source can borrow.
+  Future<List<Profile>> lenders() => (db.select(db.profiles)
+        ..where((x) => x.kind.isIn(const ['subscription', 'local_yaml']) & x.ruleSource.isNull())
+        ..orderBy([(x) => OrderingTerm.asc(x.sortOrder), (x) => OrderingTerm.asc(x.id)]))
+      .get();
+
+  /// Rules, rule providers and the group skeleton of a lender: its
+  /// subscription layer plus its own user rules, without its overrides.
+  Future<LenderSkeleton> lenderSkeleton(int lenderId) async {
+    final p = await (db.select(db.profiles)..where((x) => x.id.equals(lenderId))).getSingle();
+    final groupRows = await (db.select(db.groups)
+          ..where((g) => g.profileId.equals(lenderId))
+          ..orderBy([(g) => OrderingTerm.asc(g.sortOrder)]))
+        .get();
+    final ruleRows = await (db.select(db.rules)
+          ..where((r) => r.profileId.equals(lenderId) & r.enabled.equals(true))
+          ..orderBy([(r) => OrderingTerm.asc(r.sortOrder)]))
+        .get();
+    final base = [for (final r in ruleRows) if (r.source == 'subscription') r.raw];
+    final prepend = [for (final r in ruleRows) if (r.source == 'user' && r.position == 'prepend') r.raw];
+    final append = [for (final r in ruleRows) if (r.source == 'user' && r.position == 'append') r.raw];
+    final rules = [...prepend, ...base];
+    final terminal = rules.indexWhere((r) => r.trim().toUpperCase().startsWith('MATCH,'));
+    rules.insertAll(terminal < 0 ? rules.length : terminal, append);
+    final providerRows =
+        await (db.select(db.providers)..where((r) => r.profileId.equals(lenderId) & r.kind.equals('rule'))).get();
+    final extra = Map<String, Object?>.from(jsonDecode(p.baseExtraJson) as Map);
+    return LenderSkeleton(
+      groups: [
+        for (final g in groupRows)
+          gen.GenGroup(
+            name: g.name,
+            spec: Map<String, Object?>.from(jsonDecode(g.specJson) as Map),
+            members: MemberRef.listFromJson(g.membersJson),
+          ),
+      ],
+      rules: rules,
+      ruleProviders: {for (final r in providerRows) r.name: Map<String, Object?>.from(jsonDecode(r.specJson) as Map)},
+      extra: {if (extra['sub-rules'] != null) 'sub-rules': extra['sub-rules']},
+    );
+  }
+
+  Future<Map<String, BorrowEntry>> borrowMap(int profileId) async {
+    final rows = await (db.select(db.borrowGroupMap)..where((m) => m.profileId.equals(profileId))).get();
+    return {
+      for (final r in rows)
+        r.groupName: BorrowEntry(
+          BorrowMode.parse(r.mode),
+          nodeIds: r.memberIdsJson == null ? const [] : (jsonDecode(r.memberIdsJson!) as List).cast<int>(),
+          userSet: r.userSet,
+        ),
+    };
+  }
+
+  Future<void> _writeMap(int profileId, int lenderId, Map<String, BorrowEntry> map) async {
+    await (db.delete(db.borrowGroupMap)..where((m) => m.profileId.equals(profileId))).go();
+    for (final e in map.entries) {
+      await db.into(db.borrowGroupMap).insert(BorrowGroupMapCompanion.insert(
+            profileId: profileId,
+            sourceProfileId: lenderId,
+            groupName: e.key,
+            mode: e.value.mode.id,
+            memberIdsJson: Value(e.value.nodeIds.isEmpty ? null : jsonEncode(e.value.nodeIds)),
+            userSet: Value(e.value.userSet),
+          ));
+    }
+  }
+
+  /// Sets where a pure-node source gets its rules: 'template:bypass_cn',
+  /// 'template:global' or `borrow:ID`. Switching lender starts a fresh map.
+  Future<void> setRuleSource(int profileId, String source) => db.transaction(() async {
+        final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+        if (p.ruleSource == null) throw StateError(tr('完整的 Clash 订阅使用自己的规则'));
+        if (source.startsWith('borrow:') && await _lender(int.parse(source.substring(7))) == null) {
+          throw StateError(tr('只能借用带规则的 Clash 订阅'));
+        }
+        await (db.update(db.profiles)..where((x) => x.id.equals(profileId)))
+            .write(ProfilesCompanion(ruleSource: Value(source)));
+        if (source != p.ruleSource) {
+          await (db.delete(db.borrowGroupMap)..where((m) => m.profileId.equals(profileId))).go();
+        }
+        if (source.startsWith('borrow:')) {
+          final lenderId = int.parse(source.substring(7));
+          final sync = syncMap(await lenderSkeleton(lenderId), await borrowMap(profileId));
+          await _writeMap(profileId, lenderId, sync.map);
+        }
+      });
+
+  /// Changes one group of the map (the "组映射" page). `pick` needs nodes.
+  Future<void> setBorrowEntry(int profileId, String groupName, BorrowMode mode, {List<int> nodeIds = const []}) async {
+    if (mode == BorrowMode.pick && nodeIds.isEmpty) throw StateError(tr('「{0}」至少要选一个节点', [groupName]));
+    await (db.update(db.borrowGroupMap)
+          ..where((m) => m.profileId.equals(profileId) & m.groupName.equals(groupName)))
+        .write(BorrowGroupMapCompanion(
+      mode: Value(mode.id),
+      memberIdsJson: Value(mode == BorrowMode.pick ? jsonEncode(nodeIds) : null),
+      userSet: const Value(true),
+    ));
+  }
+
+  /// Puts one group back to automatic inference.
+  Future<void> resetBorrowEntry(int profileId, String groupName) async {
+    final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+    final lenderId = int.parse(p.ruleSource!.substring(7));
+    final inferred = inferModes(await lenderSkeleton(lenderId));
+    await (db.update(db.borrowGroupMap)
+          ..where((m) => m.profileId.equals(profileId) & m.groupName.equals(groupName)))
+        .write(BorrowGroupMapCompanion(
+      mode: Value((inferred[groupName] ?? BorrowMode.followMain).id),
+      memberIdsJson: const Value(null),
+      userSet: const Value(false),
+    ));
+  }
+
+  /// Profiles borrowing from [lenderId].
+  Future<List<Profile>> borrowersOf(int lenderId) =>
+      (db.select(db.profiles)..where((x) => x.ruleSource.equals('borrow:$lenderId'))).get();
+
+  /// After a lender update: re-sync every borrower's map, return report lines.
+  Future<List<String>> syncBorrowers(int lenderId) async {
+    final lines = <String>[];
+    final borrowers = await borrowersOf(lenderId);
+    if (borrowers.isEmpty) return lines;
+    final skel = await lenderSkeleton(lenderId);
+    for (final b in borrowers) {
+      final sync = syncMap(skel, await borrowMap(b.id));
+      await _writeMap(b.id, lenderId, sync.map);
+      if (sync.added.isNotEmpty) lines.add(tr('「{0}」借用的规则新增组：{1}', [b.name, sync.added.join(tr('、'))]));
+      if (sync.removed.isNotEmpty) lines.add(tr('「{0}」借用的规则删除组：{1}', [b.name, sync.removed.join(tr('、'))]));
+    }
+    return lines;
+  }
+
+  /// Deletes a profile. Borrowers of a deleted lender fall back to the
+  /// built-in template (SPEC §3.8.2); their names are returned.
+  Future<List<String>> deleteProfile(int id) => db.transaction(() async {
+        final borrowers = await borrowersOf(id);
+        for (final b in borrowers) {
+          await (db.update(db.profiles)..where((x) => x.id.equals(b.id)))
+              .write(const ProfilesCompanion(ruleSource: Value('template:bypass_cn')));
+        }
+        await (db.delete(db.profiles)..where((p) => p.id.equals(id))).go();
+        return [for (final b in borrowers) b.name];
+      });
+
+  // ================================================================ nodes (SPEC §6.3, F-PRX-6/7/11)
+
+  Future<List<Node>> nodesOf(int profileId) => (db.select(db.nodes)
+        ..where((n) => n.ownerProfile.equals(profileId))
+        ..orderBy([(n) => OrderingTerm.asc(n.sortOrder), (n) => OrderingTerm.asc(n.id)]))
+      .get();
+
+  Future<Node?> node(int id) => (db.select(db.nodes)..where((n) => n.id.equals(id))).getSingleOrNull();
+
+  /// The node as mihomo will see it (user patch applied). For an Xray-only
+  /// node: a summary of its outbound (type, server, port), for display.
+  ProxyMap effectiveSpec(Node n) => n.mihomoSpec == null
+      ? xraySummary(xrayOf(n)!, name: n.upstreamName)
+      : mergePatch(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map),
+          n.userPatch == null ? null : Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
+
+  /// F-PRX-12: which engine runs the node ([engineAuto], 'mihomo', 'xray').
+  /// A new or regenerated Xray outbound leaves the choice as it is.
+  Future<void> setEngine(int id, String engine) =>
+      (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(engine: Value(engine)));
+
+  /// SPEC §3.10: an Xray-only library node is edited as its outbound JSON.
+  /// A node mihomo can also run keeps its mihomo spec; this replaces only
+  /// what the plugin runs.
+  Future<void> saveXrayOutbound(int id, XrayOutbound o) async {
+    final n = (await node(id))!;
+    final clean = Map<String, Object?>.of(o)..remove('tag');
+    final xrayOnly = n.mihomoSpec == null;
+    final input = NodeInput(xrayOnly ? xraySummary(clean, name: n.upstreamName) : effectiveSpec(n), xray: clean, xrayOnly: xrayOnly);
+    await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
+      xrayOutbound: Value(jsonEncode(clean)),
+      caps: Value(input.caps),
+      type: xrayOnly ? Value(input.spec['type'] as String) : const Value.absent(),
+      fpFull: xrayOnly ? Value(input.fingerprint.full) : const Value.absent(),
+      fpCore: xrayOnly ? Value(input.fingerprint.core) : const Value.absent(),
+    ));
+  }
+
+  Future<void> setRemark(int id, String? remark) => (db.update(db.nodes)..where((n) => n.id.equals(id)))
+      .write(NodesCompanion(remark: Value(remark == null || remark.trim().isEmpty ? null : remark.trim())));
+
+  Future<void> setFavorite(int id, bool v) =>
+      (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(favorite: Value(v)));
+
+  /// Saves an edited node. Library nodes are rewritten; subscription nodes
+  /// keep the upstream spec and store the difference as user_patch.
+  Future<void> saveNodeSpec(int id, ProxyMap edited) async {
+    final n = (await node(id))!;
+    if (n.source == 'user') {
+      final fp = fingerprint(edited);
+      // The Xray outbound follows the edit, so both engines run the same node.
+      // When the edit does not fit Xray without loss, the old outbound stays.
+      final xray = n.xrayOutbound == null ? null : xrayOutboundFromMihomo(edited) ?? xrayOf(n);
+      await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
+        type: Value(edited['type'] as String),
+        upstreamName: Value((edited['name'] as String?) ?? n.upstreamName),
+        mihomoSpec: Value(jsonEncode(edited)),
+        fpFull: Value(fp.full),
+        fpCore: Value(fp.core),
+        xrayOutbound: n.xrayOutbound == null ? const Value.absent() : Value(xray == null ? null : jsonEncode(xray)),
+        caps: Value(NodeInput(edited, xray: xray).caps),
+      ));
+    } else {
+      final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
+      final patch = diffPatch(base, edited);
+      await (db.update(db.nodes)..where((x) => x.id.equals(id)))
+          .write(NodesCompanion(userPatch: Value(patch.isEmpty ? null : jsonEncode(patch))));
+    }
+  }
+
+  /// "还原为订阅原始值".
+  Future<void> clearPatch(int id) =>
+      (db.update(db.nodes)..where((n) => n.id.equals(id))).write(const NodesCompanion(userPatch: Value(null)));
+
+  /// Deletes nodes and every reference to them (selections, additions, picks).
+  Future<void> deleteNodes(List<int> ids) => db.transaction(() async {
+        if (ids.isEmpty) return;
+        final refs = {for (final id in ids) jsonEncode(NodeRef(id).toJson())};
+        await (db.delete(db.groupAdditions)..where((a) => a.member.isIn(refs))).go();
+        await (db.delete(db.selections)..where((s) => s.member.isIn(refs))).go();
+        await (db.delete(db.nodes)..where((n) => n.id.isIn(ids))).go();
+      });
+
+  /// F-PRX-11 "一键清理": removes the stale nodes of a profile.
+  Future<int> purgeStale(int profileId) async {
+    final ids = [
+      for (final n in await (db.select(db.nodes)..where((n) => n.ownerProfile.equals(profileId) & n.stale.equals(true))).get())
+        n.id,
+    ];
+    await deleteNodes(ids);
+    return ids.length;
+  }
+
+  /// Resolves a needs_review node (SPEC §3.5): the user says it is [toId]
+  /// now. Remark, favourite, patch and every reference move over.
+  Future<void> transferNode(int fromId, int toId) => db.transaction(() async {
+        final from = (await node(fromId))!;
+        final to = (await node(toId))!;
+        await (db.update(db.nodes)..where((n) => n.id.equals(toId))).write(NodesCompanion(
+          remark: Value(to.remark ?? from.remark),
+          favorite: Value(to.favorite || from.favorite),
+          userPatch: Value(to.userPatch ?? from.userPatch),
+        ));
+        final f = jsonEncode(NodeRef(fromId).toJson());
+        final t = jsonEncode(NodeRef(toId).toJson());
+        await (db.update(db.groupAdditions)..where((a) => a.member.equals(f))).write(GroupAdditionsCompanion(member: Value(t)));
+        await (db.update(db.selections)..where((s) => s.member.equals(f))).write(SelectionsCompanion(member: Value(t)));
+        await (db.delete(db.nodes)..where((n) => n.id.equals(fromId))).go();
+      });
+
+  /// Keeps a needs_review node as it is (stays stale, no longer flagged).
+  Future<void> keepNode(int id) =>
+      (db.update(db.nodes)..where((n) => n.id.equals(id))).write(const NodesCompanion(needsReview: Value(false)));
+
+  // ================================================================ subscription settings (F-PRO-2/3/4)
+
+  Future<void> updateProfileSettings(int id,
+      {String? name, String? url, String? userAgent, bool? autoUpdate, int? intervalMin, bool? useProxy}) {
+    return (db.update(db.profiles)..where((x) => x.id.equals(id))).write(ProfilesCompanion(
+      name: name == null ? const Value.absent() : Value(name),
+      url: url == null ? const Value.absent() : Value(url),
+      userAgent: userAgent == null ? const Value.absent() : Value(userAgent),
+      autoUpdate: autoUpdate == null ? const Value.absent() : Value(autoUpdate),
+      updateIntervalMin: intervalMin == null ? const Value.absent() : Value(intervalMin),
+      useProxyUpdate: useProxy == null ? const Value.absent() : Value(useProxy),
+    ));
+  }
+
+  /// Subscriptions whose automatic update is due (default every 24 h).
+  Future<List<Profile>> dueSubscriptions(DateTime now) async {
+    final subs = await (db.select(db.profiles)
+          ..where((x) => x.kind.equals('subscription') & x.autoUpdate.equals(true)))
+        .get();
+    return [
+      for (final p in subs)
+        if (p.lastUpdatedAt == null ||
+            now.millisecondsSinceEpoch - p.lastUpdatedAt! >= (p.updateIntervalMin ?? 24 * 60) * 60000)
+          p,
+    ];
+  }
+
+  // ================================================================ selections (SPEC §3.6)
+
+  Future<void> saveSelection(int profileId, String groupName, MemberRef member, {bool fixed = false}) {
+    return db.into(db.selections).insertOnConflictUpdate(SelectionsCompanion.insert(
+          profileId: profileId,
+          groupName: groupName,
+          member: jsonEncode(member.toJson()),
+          fixed: Value(fixed),
+        ));
+  }
+
+  Future<Map<String, MemberRef>> selections(int profileId) async {
+    final rows = await (db.select(db.selections)..where((s) => s.profileId.equals(profileId))).get();
+    return {
+      for (final r in rows) r.groupName: MemberRef.fromJson(Map<String, Object?>.from(jsonDecode(r.member) as Map)),
+    };
+  }
+
+  // ================================================================ active profile
+
+  Future<void> setActive(int profileId) => db.transaction(() async {
+        await db.update(db.profiles).write(const ProfilesCompanion(isActive: Value(false)));
+        await (db.update(db.profiles)..where((p) => p.id.equals(profileId)))
+            .write(const ProfilesCompanion(isActive: Value(true)));
+      });
+
+  Future<Profile?> activeProfile() =>
+      (db.select(db.profiles)..where((p) => p.isActive.equals(true))).getSingleOrNull();
+}
+
+/// Capability bits (SPEC §3.10).
+NodeFingerprint _fingerprintOf(ProxyMap p) => fingerprint(p);
+
+/// The stored Xray outbound of a node, or null.
+XrayOutbound? xrayOf(Node n) =>
+    n.xrayOutbound == null ? null : Map<String, Object?>.from(jsonDecode(n.xrayOutbound!) as Map);
+
+/// F-PRX-12 engine of a node (`nodes.engine`):
+/// - `auto` (default): MimoX picks. Xray when mihomo cannot run the node or
+///   the node uses a transport Xray runs better ([xrayPreferred]); else mihomo.
+/// - `auto:xray`: auto, and MimoX found that mihomo cannot reach the node
+///   while Xray can (AppState auto fallback).
+/// - `mihomo` / `xray`: the user chose.
+const engineAuto = 'auto', engineAutoXray = 'auto:xray';
+
+bool isAutoEngine(Node n) => n.engine.startsWith('auto');
+
+/// True when the Xray plugin runs this node (SPEC §6.4).
+bool runsOnXray(Node n) {
+  if (n.xrayOutbound == null) return false;
+  if (n.mihomoSpec == null) return true;
+  return switch (n.engine) {
+    'xray' || engineAutoXray => true,
+    engineAuto => xrayPreferred(xrayOf(n)!),
+    _ => false,
+  };
+}
+
+/// A node about to be stored: its mihomo map (a summary when [xrayOnly]),
+/// its Xray outbound, and where it came from.
+class NodeInput {
+  NodeInput(this.spec, {this.xray, this.xrayOnly = false, this.raw, String? engine})
+      : engine = engine ?? engineAuto;
+  final ProxyMap spec;
+  final XrayOutbound? xray;
+  final bool xrayOnly;
+  final String? raw;
+  final String engine;
+
+  late final NodeFingerprint fingerprint = () {
+    final fp = _fingerprintOf(spec);
+    // An Xray-only node is identified by its whole outbound.
+    return xrayOnly && xray != null ? NodeFingerprint(fp.core, xrayHash(xray!)) : fp;
+  }();
+
+  int get caps =>
+      NodeCaps.imported |
+      (xrayOnly ? 0 : NodeCaps.editable | NodeCaps.runMihomo) |
+      (xray != null ? NodeCaps.runXray : 0) |
+      (!xrayOnly && exportShareLink(spec).link != null ? NodeCaps.exportLink : 0);
+}
+
+abstract final class NodeCaps {
+  static const imported = 1;
+  static const editable = 2;
+  static const runMihomo = 4;
+  static const runXray = 8;
+  static const exportLink = 16;
+}

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="core_channel">Connection status</string>
+    <string name="core_connecting">Connecting…</string>
+    <string name="core_disconnect">Disconnect</string>
+</resources>

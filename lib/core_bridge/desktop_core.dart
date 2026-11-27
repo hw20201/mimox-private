@@ -1,0 +1,207 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'core_controller.dart';
+import 'mihomo_api.dart';
+
+/// Windows (M0 probe): runs `mimox-core.exe run` as a child process and talks
+/// to it over loopback TCP + secret (SPEC §6.2). System proxy goes through
+/// `mimox-core sysproxy`, which keeps a backup so it can always be restored.
+class DesktopCore extends CoreController {
+  final _status = StreamController<CoreStatus>.broadcast();
+  CoreStatus _last = CoreStatus.idle;
+  Process? _proc;
+  TcpEndpoint? _endpoint;
+  // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
+  final _replies = <Completer<String?>>[];
+
+  @override
+  Stream<CoreStatus> get status async* {
+    yield _last;
+    yield* _status.stream;
+  }
+
+  void _emit(CoreStatus s) {
+    _last = s;
+    _status.add(s);
+  }
+
+  static Future<Directory> dataDir() => _dataDir();
+
+  static Future<Directory> _dataDir() async {
+    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final d = Directory('$base${Platform.pathSeparator}MimoX');
+    await d.create(recursive: true);
+    return d;
+  }
+
+  /// Next to the app executable when bundled; MIMOX_CORE overrides for dev.
+  static String coreExe() => _coreExe();
+
+  static String _coreExe() {
+    final env = Platform.environment['MIMOX_CORE'];
+    if (env != null && env.isNotEmpty) return env;
+    final dir = File(Platform.resolvedExecutable).parent.path;
+    return '$dir${Platform.pathSeparator}mimox-core.exe';
+  }
+
+  static String _randomSecret() {
+    final r = Random.secure();
+    return List.generate(24, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  @override
+  Future<bool> start(StartRequest req) async {
+    await stop();
+    _emit(const CoreStatus(CoreState.starting));
+    try {
+      final dir = await _dataDir();
+      final sep = Platform.pathSeparator;
+      final home = Directory('${dir.path}${sep}mihomo');
+      await home.create(recursive: true);
+      final cfg = File('${dir.path}${sep}config.yaml');
+      await cfg.writeAsString(req.configYaml);
+
+      final secret = _randomSecret();
+      final proc = await Process.start(_coreExe(), [
+        'run', '-home', home.path, '-config', cfg.path, '-controller', '127.0.0.1:0', '-secret', secret,
+      ]);
+      _proc = proc;
+
+      final ready = Completer<String>();
+      final stderrTail = <String>[];
+      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+        if (!ready.isCompleted) {
+          if (line.startsWith('READY ')) ready.complete(line.substring(6).trim());
+          if (line.startsWith('ERROR ')) ready.completeError(line.substring(6));
+          return;
+        }
+        if (_replies.isEmpty) return;
+        if (line == 'RELOADED') _replies.removeAt(0).complete(null);
+        if (line.startsWith('ERROR ')) _replies.removeAt(0).complete(line.substring(6));
+      });
+      proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+        stderrTail.add(line);
+        if (stderrTail.length > 20) stderrTail.removeAt(0);
+      });
+      unawaited(proc.exitCode.then((code) {
+        if (!identical(_proc, proc)) return;
+        _proc = null;
+        _endpoint = null;
+        if (!ready.isCompleted) ready.completeError('core exited with code $code');
+        _emit(code == 0 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'core exited with code $code'));
+      }));
+
+      final addr = await ready.future.timeout(const Duration(seconds: 15));
+      final i = addr.lastIndexOf(':');
+      _endpoint = TcpEndpoint(addr.substring(0, i), int.parse(addr.substring(i + 1)), secret);
+      _emit(const CoreStatus(CoreState.running));
+      return true;
+    } catch (e) {
+      _proc?.kill();
+      _proc = null;
+      _emit(CoreStatus(CoreState.error, error: '$e'));
+      return true;
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    final p = _proc;
+    if (p == null) return;
+    _emit(const CoreStatus(CoreState.stopping));
+    _proc = null;
+    _endpoint = null;
+    // Closing stdin is the graceful stop signal (see cmd/mimox-core).
+    await p.stdin.close();
+    final code = await p.exitCode.timeout(const Duration(seconds: 5), onTimeout: () {
+      p.kill();
+      return -1;
+    });
+    _emit(code == 0 || code == -1 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'exit $code'));
+  }
+
+  @override
+  Future<ControllerEndpoint?> endpoint() async => _endpoint;
+
+  @override
+  bool get isRunning => _proc != null && _endpoint != null;
+
+  Future<File> _candidate(String yaml) async {
+    final f = File('${(await _dataDir()).path}${Platform.pathSeparator}candidate.yaml');
+    await f.writeAsString(yaml);
+    return f;
+  }
+
+  @override
+  Future<String?> validate(String configYaml) async {
+    final dir = await _dataDir();
+    final f = await _candidate(configYaml);
+    final r = await Process.run(_coreExe(), ['validate', '-home', '${dir.path}${Platform.pathSeparator}mihomo', '-config', f.path]);
+    final out = '${r.stdout}'.trim();
+    return out == 'OK' ? null : out.replaceFirst(RegExp(r'^ERROR '), '');
+  }
+
+  @override
+  Future<Map<String, Object?>> call(Map<String, Object?> request) => desktopCall(_coreExe(), request);
+
+  @override
+  Future<String?> reload(String configYaml) async {
+    final p = _proc;
+    if (p == null) return 'core is not running';
+    final f = await _candidate(configYaml);
+    final c = Completer<String?>();
+    _replies.add(c);
+    p.stdin.writeln('RELOAD ${f.path}');
+    final err = await c.future.timeout(const Duration(seconds: 15), onTimeout: () => 'core did not answer the reload');
+    if (err == null) {
+      await f.copy('${(await _dataDir()).path}${Platform.pathSeparator}config.yaml');
+    }
+    return err;
+  }
+
+  @override
+  bool get supportsSystemProxy => true;
+
+  @override
+  Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {
+    final dir = await _dataDir();
+    final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
+    final args = enabled
+        ? ['sysproxy', 'set', '-server', '127.0.0.1:$port', '-backup', backup]
+        : ['sysproxy', 'restore', '-backup', backup];
+    final r = await Process.run(_coreExe(), args);
+    if (r.exitCode != 0) {
+      throw Exception('sysproxy failed: ${r.stdout}${r.stderr}'.trim());
+    }
+  }
+
+  /// Crash recovery (SPEC §6.2): a backup left behind means the last run did
+  /// not restore the system proxy.
+  @override
+  Future<void> restoreStaleSystemProxy() => setSystemProxy(false);
+
+  @override
+  void dispose() {
+    _proc?.kill();
+    _status.close();
+  }
+}
+
+/// Runs `mimox-core call` with request / response files (also used by tests).
+Future<Map<String, Object?>> desktopCall(String coreExe, Map<String, Object?> request) async {
+  final dir = await Directory.systemTemp.createTemp('mimox-call');
+  try {
+    final sep = Platform.pathSeparator;
+    final inF = File('${dir.path}${sep}in.json');
+    final outF = File('${dir.path}${sep}out.json');
+    await inF.writeAsString(jsonEncode(request));
+    final r = await Process.run(coreExe, ['call', '-in', inF.path, '-out', outF.path]);
+    if (!await outF.exists()) return {'error': '${r.stdout}${r.stderr}'.trim()};
+    return decodeCallResponse(await outF.readAsString());
+  } finally {
+    await dir.delete(recursive: true);
+  }
+}

@@ -1,0 +1,438 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'mimo_dropdown.dart';
+import '../app/app_state.dart';
+import '../app/providers.dart';
+import '../core_bridge/mihomo_api.dart';
+import '../data/custom_repo.dart';
+import '../data/db.dart';
+import '../domain/clash_profile.dart';
+import '../domain/member_ref.dart';
+import 'common.dart';
+import '../l10n/l10n.dart';
+
+/// SPEC §2.5: effective rules (F-RUL-1), user rules (F-RUL-3), unreachable
+/// rules (F-RUL-5), rule providers (F-RUL-6).
+class RulesPage extends ConsumerStatefulWidget {
+  const RulesPage({super.key});
+  @override
+  ConsumerState<RulesPage> createState() => _RulesPageState();
+}
+
+class _RulesPageState extends ConsumerState<RulesPage> {
+  List<Rule>? _mine;
+  List<String>? _effective;
+  List<RuleProviderInfo>? _providers;
+  String _q = '';
+  String? _error;
+  final _updating = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final s = ref.read(appStateProvider);
+    final p = s.active;
+    if (p == null) return;
+    final mine = await s.repo.userRules(p.id);
+    List<String>? eff;
+    String? err;
+    // The generated config is the source of truth for order; the core only
+    // reports parsed rules (and hides sub-rules), so prefer the config.
+    final out = await s.preview();
+    if (out?.gen?.yaml != null) {
+      eff = [
+        for (final r
+            in (tryLoadYamlMap(out!.gen!.yaml!)?['rules'] as List? ?? const []))
+          '$r',
+      ];
+    }
+    if (out != null && !out.ok) err = tr('{0}：{1}', [out.layer, out.error]);
+    List<RuleProviderInfo>? providers;
+    try {
+      providers = await s.api?.ruleProviders();
+    } catch (_) {}
+    if (mounted) {
+      setState(() {
+        _mine = mine;
+        _effective = eff;
+        _providers = providers;
+        _error = err;
+      });
+    }
+  }
+
+  Future<void> _change(Future<void> Function() body) async {
+    await ref.read(appStateProvider).change(body);
+    await _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(appStateProvider);
+    return DefaultTabController(
+      length: 3,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(tr('规则')),
+          bottom: TabBar(
+            tabs: [
+              Tab(text: tr('我的规则')),
+              Tab(text: tr('生效规则')),
+              Tab(text: tr('规则集')),
+            ],
+          ),
+        ),
+        floatingActionButton: FloatingActionButton(
+          tooltip: tr('添加规则'),
+          onPressed: () async {
+            if (await showRuleDialog(context, s) != null) await _load();
+          },
+          child: const Icon(Icons.add),
+        ),
+        body: TabBarView(
+          children: [_mineTab(s), _effectiveTab(), _providersTab(s)],
+        ),
+      ),
+    );
+  }
+
+  Widget _mineTab(AppState s) {
+    final mine = _mine;
+    if (mine == null) return const Center(child: CircularProgressIndicator());
+    if (mine.isEmpty) {
+      return Empty(
+        Icons.rule,
+        tr('还没有自己的规则。\n自己的规则叠加在订阅规则上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。'),
+      );
+    }
+    return ReorderableListView.builder(
+      padding: const EdgeInsets.only(bottom: 88),
+      itemCount: mine.length,
+      onReorderItem: (from, to) {
+        final list = [...mine];
+        final it = list.removeAt(from);
+        list.insert(to, it);
+        setState(() => _mine = list);
+        _change(() => s.repo.reorderUserRules([for (final r in list) r.id]));
+      },
+      itemBuilder: (context, i) {
+        final r = mine[i];
+        return ListTile(
+          key: ValueKey(r.id),
+          title: Text(
+            r.raw,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+          ),
+          subtitle: Text(
+            [
+              r.position == 'prepend' ? tr('放在订阅规则之前') : tr('放在 MATCH 之前'),
+              r.profileId == null ? tr('全部配置') : tr('仅当前配置'),
+            ].join(' · '),
+          ),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Switch(
+                value: r.enabled,
+                onChanged: (v) =>
+                    _change(() => s.repo.updateUserRule(r.id, enabled: v)),
+              ),
+              IconButton(
+                tooltip: tr('删除'),
+                icon: const Icon(Icons.delete_outline),
+                onPressed: () => _change(() => s.repo.deleteUserRule(r.id)),
+              ),
+            ],
+          ),
+          onTap: () async {
+            if (await showRuleDialog(context, s, existing: r) != null) {
+              await _load();
+            }
+          },
+        );
+      },
+    );
+  }
+
+  Widget _effectiveTab() {
+    final eff = _effective;
+    if (eff == null) return Empty(Icons.rule, _error ?? tr('没有可用的配置'));
+    final terminal = eff.indexWhere(
+      (r) => r.toUpperCase().startsWith('MATCH,'),
+    );
+    final q = _q.toLowerCase();
+    final cs = Theme.of(context).colorScheme;
+    final shown = [
+      for (final (i, r) in eff.indexed)
+        if (q.isEmpty || r.toLowerCase().contains(q)) (i, r),
+    ];
+    return Column(
+      children: [
+        if (_error != null)
+          MaterialBanner(
+            content: Text(_error!),
+            actions: const [SizedBox.shrink()],
+          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+          child: TextField(
+            decoration: InputDecoration(
+              prefixIcon: const Icon(Icons.search),
+              hintText: tr('搜索 {0} 条规则', [eff.length]),
+              isDense: true,
+            ),
+            onChanged: (v) => setState(() => _q = v.trim()),
+          ),
+        ),
+        if (terminal >= 0 && terminal < eff.length - 1)
+          ListTile(
+            dense: true,
+            leading: Icon(Icons.warning_amber, color: cs.tertiary),
+            title: Text(
+              tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [eff.length - terminal - 1]),
+            ),
+          ),
+        Expanded(
+          child: ListView.builder(
+            itemCount: shown.length,
+            itemBuilder: (context, k) {
+              final (i, r) = shown[k];
+              final dead = terminal >= 0 && i > terminal;
+              return ListTile(
+                dense: true,
+                tileColor: dead
+                    ? cs.tertiaryContainer.withValues(alpha: 0.5)
+                    : null,
+                leading: Text(
+                  '${i + 1}',
+                  style: TextStyle(color: cs.outline, fontSize: 11),
+                ),
+                title: Text(
+                  r,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+                subtitle: dead ? Text(tr('不可达')) : null,
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _providersTab(AppState s) {
+    if (s.api == null) return Empty(Icons.link_off, tr('连接后显示规则集和更新时间'));
+    final list = _providers ?? const <RuleProviderInfo>[];
+    if (list.isEmpty) return Empty(Icons.folder_open, tr('当前配置没有规则集'));
+    return ListView(
+      children: [
+        for (final p in list)
+          ListTile(
+            title: Text(p.name),
+            subtitle: Text(
+              tr('{0} · {1} · {2} 条 · {3}', [
+                p.behavior,
+                p.vehicle,
+                p.count,
+                p.updatedAt == null
+                    ? tr('未更新')
+                    : fmtTime(p.updatedAt!.millisecondsSinceEpoch),
+              ]),
+            ),
+            trailing: _updating.contains(p.name)
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : IconButton(
+                    tooltip: tr('更新'),
+                    icon: const Icon(Icons.refresh),
+                    onPressed: p.vehicle.toLowerCase() == 'inline'
+                        ? null
+                        : () async {
+                            setState(() => _updating.add(p.name));
+                            try {
+                              await s.api?.updateRuleProvider(p.name);
+                            } catch (e) {
+                              if (mounted) snack(context, tr('更新失败：{0}', [e]));
+                            }
+                            _updating.remove(p.name);
+                            await _load();
+                          },
+                  ),
+          ),
+      ],
+    );
+  }
+}
+
+const ruleTypes = [
+  'DOMAIN-SUFFIX',
+  'DOMAIN',
+  'DOMAIN-KEYWORD',
+  'DOMAIN-REGEX',
+  'GEOSITE',
+  'IP-CIDR',
+  'IP-CIDR6',
+  'GEOIP',
+  'IP-ASN',
+  'SRC-IP-CIDR',
+  'DST-PORT',
+  'SRC-PORT',
+  'PROCESS-NAME',
+  'PROCESS-PATH',
+  'PACKAGE-NAME',
+  'NETWORK',
+  'RULE-SET',
+];
+const _ipTypes = {'IP-CIDR', 'IP-CIDR6', 'GEOIP', 'IP-ASN', 'RULE-SET'};
+
+/// Add or edit a user rule (F-RUL-3); [type] / [payload] prefill it (F-RUL-4).
+/// Returns the saved rule text, or null when cancelled.
+Future<String?> showRuleDialog(
+  BuildContext context,
+  AppState s, {
+  Rule? existing,
+  String? type,
+  String? payload,
+}) async {
+  final groups = [
+    for (final g
+        in (await s.preview())?.gen?.config['proxy-groups'] as List? ??
+            const [])
+      '${(g as Map)['name']}',
+  ];
+  final targets = [...groups, ...builtinOutbounds];
+  var t = type ?? 'DOMAIN-SUFFIX';
+  var p = payload ?? '';
+  var target = targets.firstOrNull ?? 'DIRECT';
+  var noResolve = false;
+  var position = 'append';
+  var global = false;
+  if (existing != null) {
+    final parts = existing.raw.split(',').map((e) => e.trim()).toList();
+    if (parts.length >= 3) {
+      t = parts[0];
+      p = parts[1];
+      target = parts[2];
+      noResolve = parts.skip(3).contains('no-resolve');
+    }
+    position = existing.position;
+    global = existing.profileId == null;
+  }
+  if (!targets.contains(target)) targets.insert(0, target);
+  if (!context.mounted) return null;
+  final payloadCtl = TextEditingController(text: p);
+  final result = await showDialog<String>(
+    context: context,
+    builder: (c) => StatefulBuilder(
+      builder: (c, set) => AlertDialog(
+        title: Text(existing == null ? tr('添加规则') : tr('编辑规则')),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MimoDropdownField<String>(
+                initialValue: ruleTypes.contains(t) ? t : null,
+                decoration: InputDecoration(labelText: tr('类型')),
+                items: [
+                  for (final x in ruleTypes)
+                    DropdownMenuItem(value: x, child: Text(x)),
+                ],
+                onChanged: (v) => set(() => t = v!),
+              ),
+              TextField(
+                controller: payloadCtl,
+                decoration: InputDecoration(
+                  labelText: tr('内容'),
+                  hintText: tr('例如 example.com'),
+                ),
+              ),
+              MimoDropdownField<String>(
+                initialValue: target,
+                decoration: InputDecoration(labelText: tr('走哪个策略组')),
+                items: [
+                  for (final x in targets)
+                    DropdownMenuItem(
+                      value: x,
+                      child: Text(x, overflow: TextOverflow.ellipsis),
+                    ),
+                ],
+                onChanged: (v) => set(() => target = v!),
+              ),
+              if (_ipTypes.contains(t))
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(tr('no-resolve（不为匹配而解析域名）')),
+                  value: noResolve,
+                  onChanged: (v) => set(() => noResolve = v!),
+                ),
+              MimoDropdownField<String>(
+                initialValue: position,
+                decoration: InputDecoration(labelText: tr('位置')),
+                items: [
+                  DropdownMenuItem(
+                    value: 'append',
+                    child: Text(tr('最后一条 MATCH 之前')),
+                  ),
+                  DropdownMenuItem(
+                    value: 'prepend',
+                    child: Text(tr('所有订阅规则之前')),
+                  ),
+                ],
+                onChanged: (v) => set(() => position = v!),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(tr('用于全部配置')),
+                value: global,
+                onChanged: (v) => set(() => global = v),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
+          FilledButton(
+            onPressed: () {
+              final v = payloadCtl.text.trim();
+              if (v.isEmpty || v.contains(',')) return;
+              Navigator.pop(
+                c,
+                [
+                  t,
+                  v,
+                  target,
+                  if (noResolve && _ipTypes.contains(t)) 'no-resolve',
+                ].join(','),
+              );
+            },
+            child: Text(tr('保存')),
+          ),
+        ],
+      ),
+    ),
+  );
+  if (result == null) return null;
+  final profileId = global ? null : s.active?.id;
+  await s.change(() async {
+    if (existing == null) {
+      await s.repo.addUserRule(profileId, result, position: position);
+    } else {
+      await s.repo.updateUserRule(existing.id, raw: result, position: position);
+      if ((existing.profileId == null) != global) {
+        await s.repo.deleteUserRule(existing.id);
+        await s.repo.addUserRule(profileId, result, position: position);
+      }
+    }
+  });
+  if (context.mounted && s.lastError != null) {
+    snack(context, tr('已保存，但生效失败：{0}', [s.lastError]));
+  }
+  return result;
+}

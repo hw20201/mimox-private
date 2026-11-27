@@ -1,0 +1,350 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../app/app_state.dart';
+import '../app/providers.dart';
+import '../data/db.dart';
+import '../domain/borrow.dart';
+import '../domain/generator.dart' show GenNode;
+import '../domain/member_ref.dart';
+import 'common.dart';
+import '../l10n/l10n.dart';
+
+/// SPEC §3.8.2: where a pure-node source (the library, a Base64
+/// subscription) gets its rules, and how each borrowed group is filled.
+class BorrowPage extends ConsumerStatefulWidget {
+  const BorrowPage({super.key, required this.profileId});
+  final int profileId;
+  @override
+  ConsumerState<BorrowPage> createState() => _BorrowPageState();
+}
+
+class _Data {
+  _Data(
+    this.lenders,
+    this.skel,
+    this.map,
+    this.effective,
+    this.main,
+    this.stripped,
+    this.nodes,
+  );
+  final List<Profile> lenders;
+  final LenderSkeleton? skel;
+  final Map<String, BorrowEntry> map;
+  final Map<String, BorrowMode> effective;
+  final String? main;
+  final List<String> stripped;
+  final List<Node> nodes;
+}
+
+Map<BorrowMode, String> get _modeLabel => {
+  BorrowMode.asIs: tr('原样保留'),
+  BorrowMode.allNodes: tr('我的全部节点'),
+  BorrowMode.followMain: tr('跟随主组'),
+  BorrowMode.pick: tr('指定节点'),
+};
+
+class _BorrowPageState extends ConsumerState<BorrowPage> {
+  late Future<_Data> _data;
+
+  @override
+  void initState() {
+    super.initState();
+    _data = _load();
+  }
+
+  Future<_Data> _load() async {
+    final s = ref.read(appStateProvider);
+    final repo = s.repo;
+    final p = s.profiles.firstWhere((x) => x.id == widget.profileId);
+    final lenders = await repo.lenders();
+    final self = await repo.libraryId() == widget.profileId;
+    final picked = self ? await repo.libraryPickIds() : const <int>[];
+    final nodes = self
+        // M3.4: the library is exactly its members.
+        ? [for (final id in picked) ?await repo.node(id)]
+        : await repo.nodesOf(widget.profileId);
+    final src = p.ruleSource ?? '';
+    if (!src.startsWith('borrow:')) {
+      return _Data(lenders, null, const {}, const {}, null, const [], nodes);
+    }
+    final lenderId = int.parse(src.substring(7));
+    if (!lenders.any((l) => l.id == lenderId)) {
+      return _Data(lenders, null, const {}, const {}, null, const [], nodes);
+    }
+    final skel = await repo.lenderSkeleton(lenderId);
+    final map = syncMap(skel, await repo.borrowMap(widget.profileId)).map;
+    final genNodes = [
+      for (final n in nodes)
+        GenNode(
+          id: n.id,
+          spec: const {},
+          displayName: n.remark ?? n.upstreamName,
+          stale: n.stale,
+        ),
+    ];
+    final out = borrow(skel, genNodes, map);
+    return _Data(
+      lenders,
+      skel,
+      map,
+      out.effective,
+      mainGroupOf(skel),
+      groupsWithNodeSelectors(skel.groups),
+      nodes,
+    );
+  }
+
+  Future<void> _run(Future<void> Function() f) async {
+    await f();
+    final s = ref.read(appStateProvider);
+    if (mounted && s.lastError != null) snack(context, s.lastError!);
+    setState(() => _data = _load());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(appStateProvider);
+    final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
+    if (p == null) return Scaffold(appBar: AppBar());
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(tr('{0} · 规则来源', [p.kind == 'library' ? '节点库' : p.name])),
+      ),
+      body: FutureBuilder<_Data>(
+        future: _data,
+        builder: (context, snap) {
+          final d = snap.data;
+          if (d == null) {
+            return snap.hasError
+                ? Center(child: Text('${snap.error}'))
+                : const Center(child: CircularProgressIndicator());
+          }
+          return ListView(
+            padding: const EdgeInsets.only(bottom: 32),
+            children: [
+              RadioGroup<String>(
+                groupValue: p.ruleSource ?? 'template:bypass_cn',
+                onChanged: (v) {
+                  if (v != null && !s.busy) {
+                    _run(() => s.setRuleSource(p.id, v));
+                  }
+                },
+                child: Column(
+                  children: [
+                    SectionTitle(tr('内置模板')),
+                    RadioListTile(
+                      value: 'template:bypass_cn',
+                      title: Text(tr('绕过大陆')),
+                      subtitle: Text(tr('国内直连，其余走「节点选择」')),
+                    ),
+                    RadioListTile(
+                      value: 'template:global',
+                      title: Text(tr('全局代理')),
+                      subtitle: Text(tr('全部走「节点选择」')),
+                    ),
+                    SectionTitle(tr('套用机场规则')),
+                    if (!d.lenders.any((l) => l.kind != 'local_yaml'))
+                      ListTile(
+                        leading: Icon(Icons.info_outline),
+                        title: Text(tr('还没有可借用的订阅')),
+                        subtitle: Text(
+                          tr('先添加一份带规则的 Clash 订阅（机场订阅），这里就能借用它的分流规则'),
+                        ),
+                      ),
+                    for (final l in d.lenders)
+                      if (l.kind != 'local_yaml')
+                        RadioListTile(
+                          value: 'borrow:${l.id}',
+                          title: Text(tr('借用：{0}', [l.name])),
+                          subtitle: Text(tr('用它的规则和策略组结构，里面只放你自己的节点')),
+                        ),
+                    SectionTitle(tr('我自己的规则')),
+                    for (final l in d.lenders)
+                      if (l.kind == 'local_yaml')
+                        RadioListTile(
+                          value: 'borrow:${l.id}',
+                          title: Text(l.name),
+                          subtitle: Text(tr('本地配置里的规则和策略组')),
+                        ),
+                    ListTile(
+                      leading: const Icon(Icons.lightbulb_outline),
+                      subtitle: Text(
+                        tr(
+                          '把你自己写的规则（整篇 Clash YAML）在「导入」里保存为本地配置，它就会出现在这里。「工具 → 规则 → 我的规则」在任何规则来源上都会叠加生效。',
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (d.skel != null) ..._mapSection(context, s, p, d),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  List<Widget> _mapSection(
+    BuildContext context,
+    AppState s,
+    Profile p,
+    _Data d,
+  ) {
+    final t = Theme.of(context);
+    return [
+      const Divider(height: 32),
+      SectionTitle(
+        tr('组映射（{0} 个组 · {1} 条规则）', [
+          d.skel!.groups.length,
+          d.skel!.rules.length,
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Text(
+          tr('主组：{0}。机场节点不会出现在你的配置里；每个组按下面的方式换成你的节点。{1}', [
+            d.main ?? '-',
+            d.nodes.isEmpty ? tr('\n⚠ 你还没有节点，连接会失败。') : '',
+          ]),
+          style: t.textTheme.bodySmall,
+        ),
+      ),
+      if (d.stripped.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: Text(
+            tr('「{0}」原本按名称或 provider 筛选机场节点，借用时去掉了筛选条件。', [
+              d.stripped.join(tr('」「')),
+            ]),
+            style: TextStyle(color: t.colorScheme.tertiary, fontSize: 12),
+          ),
+        ),
+      for (final g in d.skel!.groups)
+        _groupTile(
+          context,
+          s,
+          p,
+          d,
+          g.name,
+          g.spec['type'] as String? ?? '',
+          g.members,
+        ),
+    ];
+  }
+
+  Widget _groupTile(
+    BuildContext context,
+    AppState s,
+    Profile p,
+    _Data d,
+    String name,
+    String type,
+    List<MemberRef> members,
+  ) {
+    final entry = d.map[name];
+    final eff = d.effective[name] ?? BorrowMode.followMain;
+    final hadNodes = members.any((m) => m is NodeRef);
+    final picked = entry?.mode == BorrowMode.pick
+        ? [
+            for (final id in entry!.nodeIds)
+              d.nodes
+                  .where((n) => n.id == id)
+                  .firstOrNull
+                  ?.let((n) => n.remark ?? n.upstreamName),
+          ].whereType<String>()
+        : const <String>[];
+    return ListTile(
+      title: Row(
+        children: [
+          Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
+          const SizedBox(width: 6),
+          Tag(groupTypeLabel(type)),
+          if (name == d.main) ...[const SizedBox(width: 4), Tag(tr('主组'))],
+        ],
+      ),
+      subtitle: Text(
+        [
+          _modeLabel[eff]!,
+          if (eff == BorrowMode.pick) picked.join(tr('、')),
+          if (entry?.mode != eff) tr('（为避免循环改为「{0}」）', [_modeLabel[eff]]),
+          if (entry?.userSet ?? false) tr('手动设置') else tr('自动'),
+        ].where((e) => e.isNotEmpty).join(' · '),
+      ),
+      trailing: PopupMenuButton<String>(
+        enabled: !s.busy,
+        onSelected: (v) async {
+          if (v == 'auto') return _run(() => s.resetBorrowEntry(p.id, name));
+          final mode = BorrowMode.parse(v);
+          if (mode != BorrowMode.pick) {
+            return _run(() => s.setBorrowEntry(p.id, name, mode));
+          }
+          final ids = await _pickNodes(
+            context,
+            d.nodes,
+            entry?.nodeIds ?? const [],
+          );
+          if (ids != null) {
+            await _run(() => s.setBorrowEntry(p.id, name, mode, nodeIds: ids));
+          }
+        },
+        itemBuilder: (_) => [
+          for (final m in BorrowMode.values)
+            if (hadNodes || m == BorrowMode.asIs || m == BorrowMode.followMain)
+              PopupMenuItem(value: m.id, child: Text(_modeLabel[m]!)),
+          PopupMenuItem(value: 'auto', child: Text(tr('恢复自动'))),
+        ],
+      ),
+    );
+  }
+
+  Future<List<int>?> _pickNodes(
+    BuildContext context,
+    List<Node> nodes,
+    List<int> initial,
+  ) {
+    final sel = {...initial};
+    return showDialog<List<int>>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: Text(tr('选择节点')),
+          content: SizedBox(
+            width: 360,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final n in nodes)
+                  CheckboxListTile(
+                    value: sel.contains(n.id),
+                    title: Text(n.remark ?? n.upstreamName),
+                    subtitle: n.stale ? Text(tr('已移除')) : null,
+                    onChanged: (v) =>
+                        set(() => v! ? sel.add(n.id) : sel.remove(n.id)),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text(tr('取消')),
+            ),
+            FilledButton(
+              onPressed: sel.isEmpty
+                  ? null
+                  : () => Navigator.pop(c, sel.toList()),
+              child: Text(tr('确定')),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+extension _Let<T> on T {
+  R let<R>(R Function(T) f) => f(this);
+}
