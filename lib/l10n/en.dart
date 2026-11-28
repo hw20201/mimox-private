@@ -1176,4 +1176,6 @@ const en = <String, String>{
   // ---- 0.7.3: media card or plain
   '通知栏媒体卡片': 'Media card in the notification shade',
   '开：像音乐播放器一样固定在通知栏第一页，⏮ ⏭ 切换节点，中间的按钮连接 / 断开。关：只显示网速的普通通知': 'On: pinned to the first page of the shade like a music player, ⏮ ⏭ switch nodes, the middle button connects / disconnects. Off: a plain notification with the speed only',
+  // ---- 0.7.5: update script
+  '上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。': 'The last update did not finish ({0}). Try updating again, or download the installer from GitHub.',
 };

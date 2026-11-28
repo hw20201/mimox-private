@@ -31,6 +31,7 @@ import '../domain/overrides.dart';
 import 'auto_engine.dart';
 import 'backup.dart';
 import 'tun_ports.dart';
+import 'updater.dart' show lastWindowsUpdateFailure;
 import 'update_controller.dart';
 import 'config_applier.dart';
 import 'geodata.dart';
@@ -112,6 +113,17 @@ class AppState extends ChangeNotifier {
       await refreshProfiles();
     }
     _statusSub = core.status.listen(_onStatus);
+    // Windows: say so when the last in-app update did not go through (the
+    // old version is running again).
+    if (Platform.isWindows && !demoMode) {
+      unawaited(() async {
+        final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
+        final why = await lastWindowsUpdateFailure(dir);
+        if (why == null) return;
+        await Future<void>.delayed(const Duration(seconds: 3));
+        _notices.add(tr('上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。', [why]));
+      }());
+    }
     _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
     unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
   }

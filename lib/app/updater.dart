@@ -146,6 +146,60 @@ class AccumulatorSink<T> implements Sink<T> {
   void close() {}
 }
 
+/// The script that swaps the app folder after MimoX quits. It runs hidden
+/// with no console (Windows PowerShell 5.1): progress output must be off
+/// (drawing a progress bar there fails, and before 0.7.5 that ended the
+/// script before anything was copied), the zip is unpacked with .NET, the
+/// helpers still running from the folder (core, Xray) are stopped, every
+/// step goes to mimox-update.log next to the zip, and MimoX is started again
+/// whatever happened (the new version, or the old one after a failure).
+const windowsUpdateScript = r'''
+param([string]$Zip, [string]$Dest, [int]$AppPid, [string]$Exe)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$log = Join-Path (Split-Path -Parent $Zip) 'mimox-update.log'
+function Log([string]$m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) }
+Set-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update ' + $Zip + ' -> ' + $Dest)
+try {
+  try { Wait-Process -Id $AppPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
+  # Paths compared in one form (8.3 short names), whichever form each came in.
+  $fso = New-Object -ComObject Scripting.FileSystemObject
+  $prefix = $fso.GetFolder($Dest).ShortPath.TrimEnd('\') + '\'
+  foreach ($p in Get-CimInstance Win32_Process) {
+    if (-not $p.ExecutablePath) { continue }
+    try { $exe = $fso.GetFile($p.ExecutablePath).ShortPath } catch { continue }
+    if ($exe.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      Log ('stopping ' + $p.Name + ' ' + $p.ProcessId)
+      Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+    }
+  }
+  Start-Sleep -Milliseconds 800
+  $tmp = Join-Path $env:TEMP ('mimox-update-' + [guid]::NewGuid())
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $tmp)
+  Log ('unpacked ' + (Get-ChildItem -LiteralPath $tmp -Recurse -File).Count + ' files')
+  robocopy $tmp $Dest /E /R:10 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+  $rc = $LASTEXITCODE
+  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($rc -ge 8) { throw ('copying into ' + $Dest + ' failed (robocopy ' + $rc + ')') }
+  Log 'OK'
+} catch {
+  Log ('FAILED: ' + $_.Exception.Message)
+}
+Start-Process -FilePath $Exe
+''';
+
+/// The result of the last update attempt (Windows), read once at start:
+/// null when there was none or it worked, else why it failed.
+Future<String?> lastWindowsUpdateFailure(Directory updatesDir) async {
+  final log = File('${updatesDir.path}${Platform.pathSeparator}mimox-update.log');
+  if (!await log.exists()) return null;
+  final lines = await log.readAsLines();
+  await log.delete();
+  final failed = lines.where((l) => l.contains('FAILED: ')).firstOrNull;
+  return failed?.substring(failed.indexOf('FAILED: ') + 8);
+}
+
 /// Windows: after the app quits, a script unpacks [zip] over the install
 /// folder and starts MimoX again. Returns an error, or null when the script
 /// is running (the caller then quits).
@@ -161,18 +215,7 @@ Future<String?> startWindowsUpdate(File zip) async {
     return 'not writable: $dest';
   }
   final script = File('${zip.parent.path}${Platform.pathSeparator}mimox-update.ps1');
-  await script.writeAsString(r'''
-param([string]$Zip, [string]$Dest, [int]$AppPid, [string]$Exe)
-$ErrorActionPreference = 'Stop'
-try { Wait-Process -Id $AppPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 800
-$tmp = Join-Path $env:TEMP ('mimox-update-' + [guid]::NewGuid())
-Expand-Archive -LiteralPath $Zip -DestinationPath $tmp -Force
-robocopy $tmp $Dest /E /R:5 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-if ($LASTEXITCODE -ge 8) { exit 1 }
-Remove-Item -Recurse -Force $tmp
-Start-Process -FilePath $Exe
-''');
+  await script.writeAsString(windowsUpdateScript);
   await Process.start(
     'powershell',
     ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path,
