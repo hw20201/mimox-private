@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"time"
 )
 
 // Request is one command on the pipe (one JSON line). The command set is a
-// whitelist: status, start, rules, stop (TUN, M5); proxify, proxify_stop
+// whitelist: status, conns, start, rules, stop (TUN, M5); proxify, proxify_stop
 // (process proxy without TUN, M6a).
 type Request struct {
 	Cmd   string      `json:"cmd"`
@@ -31,6 +32,14 @@ type Response struct {
 	// Process proxy (M6a): running, and its counters (§6.5.9).
 	Proxify bool             `json:"proxify,omitempty"`
 	Stats   map[string]int64 `json:"stats,omitempty"`
+	// The TUN runs as the process proxy (TunRequest.Only).
+	Only bool `json:"only,omitempty"`
+	// Conns: the TUN's connections with their programs ("conns").
+	Conns []Conn `json:"conns,omitempty"`
+	// Engine of the running process proxy ("ndis").
+	Engine string `json:"engine,omitempty"`
+	// Ndis: the Windows Packet Filter driver answers (status; version 4).
+	Ndis bool `json:"ndis,omitempty"`
 }
 
 // Proxifier runs the process proxy without TUN (M6a, core/proxifier on
@@ -51,7 +60,7 @@ type Engine interface {
 }
 
 // Version of the pipe protocol / service.
-const Version = "1"
+const Version = "4"
 
 // Handler holds the service state.
 type Handler struct {
@@ -61,7 +70,18 @@ type Handler struct {
 	// Dial checks that the user core still listens (watchdog). Tests
 	// replace it.
 	Dial func(port int) error
+	// Snapshot lists running processes for rules with Children (nil: not
+	// available, those rules match only the program itself).
+	Snapshot func() ([]Proc, error)
+	// ChildEvery: how often the process list is read (default 700 ms).
+	ChildEvery time.Duration
+	// Conns lists the TUN's connections (nil: none to show).
+	Conns func() []Conn
+	// NdisReady says whether the Windows Packet Filter driver is installed
+	// and answers (nil: never).
+	NdisReady func() bool
 
+	kids *childWatcher
 	mu      sync.Mutex
 	req     *TunRequest
 	preq    *TunRequest // running process proxy
@@ -85,10 +105,18 @@ func (h *Handler) Handle(r Request) Response {
 		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version, Proxify: h.preq != nil}
 		if h.req != nil {
 			out.Rules = len(h.req.Rules)
+			out.Only = h.req.Only
 		}
 		if h.preq != nil {
 			out.Rules = len(h.preq.Rules)
 			out.Stats = h.Proxy.Stats()
+			out.Engine = h.preq.Engine
+			if out.Engine == "" {
+				out.Engine = "ndis"
+			}
+		}
+		if r.Cmd == "status" && h.NdisReady != nil {
+			out.Ndis = h.NdisReady()
 		}
 		if err != nil {
 			out.Error = err.Error()
@@ -98,6 +126,12 @@ func (h *Handler) Handle(r Request) Response {
 	switch r.Cmd {
 	case "status":
 		return resp(nil)
+	case "conns":
+		out := resp(nil)
+		if h.req != nil && h.Conns != nil {
+			out.Conns = h.Conns()
+		}
+		return out
 	case "start":
 		if r.Tun == nil {
 			return resp(errors.New("start: no tun"))
@@ -121,6 +155,7 @@ func (h *Handler) Handle(r Request) Response {
 		h.req = &t
 		h.stopped = ""
 		h.watch(t.CorePort)
+		h.watchChildren()
 		return resp(nil)
 	case "rules":
 		if h.req == nil {
@@ -136,6 +171,7 @@ func (h *Handler) Handle(r Request) Response {
 			return resp(err)
 		}
 		h.req = &next
+		h.watchChildren()
 		return resp(nil)
 	case "stop":
 		h.stopLocked("")
@@ -154,7 +190,7 @@ func (h *Handler) Handle(r Request) Response {
 			return resp(err)
 		}
 		t := *r.Tun
-		same := h.preq != nil && h.preq.CorePort == t.CorePort && h.preq.User == t.User && h.preq.Pass == t.Pass
+		same := h.preq != nil && h.preq.CorePort == t.CorePort && h.preq.User == t.User && h.preq.Pass == t.Pass && h.preq.Engine == t.Engine
 		switch {
 		case same:
 			h.Proxy.SetRules(t.Rules)
@@ -170,6 +206,7 @@ func (h *Handler) Handle(r Request) Response {
 		h.preq = &t
 		h.stopped = ""
 		h.watch(t.CorePort)
+		h.watchChildren()
 		return resp(nil)
 	case "proxify_stop":
 		h.stopLocked("")
@@ -179,6 +216,8 @@ func (h *Handler) Handle(r Request) Response {
 }
 
 func (h *Handler) stopLocked(why string) {
+	h.kids.Stop()
+	h.kids = nil
 	if h.stopDog != nil {
 		close(h.stopDog)
 		h.stopDog = nil
@@ -192,6 +231,62 @@ func (h *Handler) stopLocked(why string) {
 	h.req = nil
 	h.preq = nil
 	h.stopped = why
+}
+
+// watchChildren follows the programs that rules with Children start
+// (SPEC §6.5.4): when they change, the TUN config is rebuilt with their
+// paths after the rule (a reload keeps the TUN and its connections).
+func (h *Handler) watchChildren() {
+	h.kids.Stop()
+	h.kids = nil
+	req, proxify := h.req, false
+	if req == nil && h.preq != nil {
+		// The process proxy: the children become path rules of their own.
+		req, proxify = h.preq, true
+	}
+	if req == nil || h.Snapshot == nil || !slices.ContainsFunc(req.Rules, func(r Rule) bool { return r.Children }) {
+		return
+	}
+	every := h.ChildEvery
+	if every <= 0 {
+		every = 700 * time.Millisecond
+	}
+	h.kids = startChildWatcher(h.Snapshot, slices.Clone(req.Rules), every, func(kids map[int][]string) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if proxify {
+			if h.preq != req {
+				return
+			}
+			h.Proxy.SetRules(WithKids(req.Rules, kids))
+			return
+		}
+		if h.req != req {
+			return // stopped or replaced meanwhile
+		}
+		next := *req
+		next.Rules = slices.Clone(req.Rules)
+		for i := range next.Rules {
+			next.Rules[i].Kids = kids[i]
+		}
+		if cfg, err := BuildTunConfig(next); err == nil {
+			h.Engine.Reload(cfg)
+		}
+	})
+}
+
+// WithKids lists the rules with each one's child programs right after it,
+// as path rules going the same way (the process proxy has no config to
+// reload).
+func WithKids(rules []Rule, kids map[int][]string) []Rule {
+	out := make([]Rule, 0, len(rules))
+	for i, r := range rules {
+		out = append(out, r)
+		for _, k := range kids[i] {
+			out = append(out, Rule{Kind: "path", Pattern: k, Action: r.Action, Port: r.Port})
+		}
+	}
+	return out
 }
 
 // watch stops the TUN when the user core has not answered for a while:

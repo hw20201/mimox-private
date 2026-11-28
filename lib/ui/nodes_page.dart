@@ -9,6 +9,7 @@ import 'node_builder_page.dart';
 import 'node_page.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// The nodes of one profile (library or subscription): search, stale
 /// clean-up (F-PRX-11) and resolving "待确认" nodes (SPEC §3.5).
@@ -78,7 +79,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                   label: Text(tr('新建节点')),
                 )
               : null,
-          body: ListView(
+          body: AdaptiveListView(
             padding: const EdgeInsets.only(bottom: 96),
             children: [
               Padding(

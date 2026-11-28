@@ -7,6 +7,7 @@ import '../app/providers.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../data/subscription_fetcher.dart';
+import 'adaptive.dart';
 import 'borrow_page.dart';
 import 'composition_page.dart';
 import 'local_profile_page.dart';
@@ -81,6 +82,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: Stack(
+        fit: StackFit.expand,
         children: [
           FutureBuilder<_Info>(
             future: _info,
@@ -90,7 +92,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
               final own = lib == null
                   ? const <Node>[]
                   : info?.byProfile[lib.id] ?? const <Node>[];
-              return ListView(
+              return _TwoPane(
                 padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
                 children: [
                   _Section(
@@ -132,6 +134,9 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                               onDrag: (d) => setState(() => _dragging = d),
                             ),
                           ),
+                  // Wide: the library and own nodes on the left, the
+                  // subscriptions on the right.
+                  const _PaneBreak(),
                   _Section(tr('订阅'), hint: tr('机场订阅和本地 Clash 配置，点卡片切换')),
                   if (subs.isEmpty)
                     Panel(
@@ -186,20 +191,6 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                           _DropPill(hover: cand.isNotEmpty),
                     ),
                   ),
-                ),
-              ),
-            ),
-          ),
-          Positioned.fill(
-            child: IgnorePointer(
-              ignoring: !_dial,
-              child: AnimatedOpacity(
-                opacity: _dial ? 1 : 0,
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeOut,
-                child: GestureDetector(
-                  onTap: () => setState(() => _dial = false),
-                  child: Container(color: Colors.black.withValues(alpha: 0.35)),
                 ),
               ),
             ),
@@ -354,6 +345,50 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
 /// The import button and its menu. Opening, the entries rise out of the
 /// button one after another (nearest first), growing and fading in;
 /// closing plays it backwards.
+/// Where [_TwoPane] splits its children.
+class _PaneBreak extends StatelessWidget {
+  const _PaneBreak();
+  @override
+  Widget build(BuildContext context) => const SizedBox.shrink();
+}
+
+/// One list when narrow; two columns side by side when wide (landscape,
+/// tablets, desktop), split at the [_PaneBreak].
+class _TwoPane extends StatelessWidget {
+  const _TwoPane({required this.padding, required this.children});
+  final EdgeInsets padding;
+  final List<Widget> children;
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, c) {
+      final at = children.indexWhere((w) => w is _PaneBreak);
+      final two = twoColumns(c.maxWidth) && at >= 0;
+      return LayoutSwitchFade(layout: two, child: _layout(two, at, c));
+    });
+  }
+
+  Widget _layout(bool two, int at, BoxConstraints c) {
+    {
+      if (!two) {
+        return ListView(padding: padding, children: children);
+      }
+      final extra = ((c.maxWidth - 1400) / 2).clamp(0.0, double.infinity);
+      Widget col(List<Widget> w) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: w);
+      return SingleChildScrollView(
+        padding: padding.copyWith(left: padding.left + extra, right: padding.right + extra),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: col(children.sublist(0, at))),
+            const SizedBox(width: 20),
+            Expanded(child: col(children.sublist(at + 1))),
+          ],
+        ),
+      );
+    }
+  }
+}
+
 class _ImportDial extends StatefulWidget {
   const _ImportDial({
     required this.open,
@@ -377,10 +412,34 @@ class _ImportDialState extends State<_ImportDial>
     value: widget.open ? 1 : 0,
   );
 
+  /// Open, the menu and its scrim are drawn in the window's overlay, so the
+  /// whole window dims (header and navigation too), with the button and
+  /// its entries above the scrim.
+  final _portal = OverlayPortalController();
+  final _anchor = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    _c.addStatusListener((st) {
+      if (st == AnimationStatus.dismissed && _portal.isShowing && mounted) {
+        setState(_portal.hide);
+      }
+    });
+    if (widget.open) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? setState(_portal.show) : null);
+  }
+
   @override
   void didUpdateWidget(_ImportDial old) {
     super.didUpdateWidget(old);
-    if (widget.open != old.open) widget.open ? _c.forward() : _c.reverse();
+    if (widget.open != old.open) {
+      if (widget.open) {
+        _portal.show();
+        _c.forward();
+      } else {
+        _c.reverse();
+      }
+    }
   }
 
   @override
@@ -413,11 +472,72 @@ class _ImportDialState extends State<_ImportDial>
       (ImportStart.manual, Icons.edit_note_rounded, tr('手动输入')),
       (ImportStart.form, Icons.tune_rounded, tr('填写节点参数')),
     ];
+    return LayoutBuilder(
+      builder: (context, c) => OverlayPortal(
+        controller: _portal,
+        overlayChildBuilder: (_) => _overlay(context, m, items, c.maxHeight),
+        child: Opacity(
+          opacity: _portal.isShowing ? 0 : 1,
+          child: KeyedSubtree(key: _anchor, child: _button()),
+        ),
+      ),
+    );
+  }
+
+  Widget _button() => AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) => FloatingActionButton.extended(
+          heroTag: null,
+          onPressed: widget.busy ? null : widget.onToggle,
+          icon: Transform.rotate(
+            angle: Curves.easeOutCubic.transform(_c.value) * 0.785398,
+            child: const Icon(Icons.add),
+          ),
+          label: AnimatedSwitcher(
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            duration: const Duration(milliseconds: 180),
+            child: Text(
+              widget.open ? tr('关闭') : tr('导入'),
+              key: ValueKey(widget.open),
+            ),
+          ),
+        ),
+      );
+
+  Widget _overlay(BuildContext context, Mimo m, List<(ImportStart, IconData, String)> items, double height) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, _) {
+        final box = _anchor.currentContext?.findRenderObject() as RenderBox?;
+        final ov = Overlay.of(context).context.findRenderObject() as RenderBox?;
+        if (box == null || ov == null || !box.attached || !box.hasSize) return const SizedBox.shrink();
+        final br = box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: ov);
+        return Stack(children: [
+          Positioned.fill(
+            child: GestureDetector(
+              onTap: widget.open ? widget.onToggle : null,
+              child: ColoredBox(color: Colors.black.withValues(alpha: 0.4 * Curves.easeOut.transform(_c.value))),
+            ),
+          ),
+          Positioned(
+            right: ov.size.width - br.dx,
+            bottom: ov.size.height - br.dy,
+            child: _build(context, m, items, height),
+          ),
+        ]);
+      },
+    );
+  }
+
+  Widget _build(BuildContext context, Mimo m, List<(ImportStart, IconData, String)> items, double height) {
     const step = 50.0; // one entry's height with its gap
-    // A phone on its side has no room for six entries above the button: the
-    // entries then form columns side by side, each rising from the button.
-    final mq = MediaQuery.of(context);
-    final room = mq.size.height - mq.padding.vertical - 56 - 40;
+    // A short page (a phone on its side) has no room for six entries above
+    // the button: they then form columns side by side, each rising from the
+    // button. Measured in the space the page gives the button — the screen
+    // height let the column outgrow the page and push the button out of
+    // sight.
+    final room = height - 56 - 24;
     final perColumn = (room / step).floor().clamp(1, items.length);
     final fromButton = items.reversed.toList(); // nearest first
     final columns = <List<(int, int, (ImportStart, IconData, String))>>[];
@@ -465,7 +585,7 @@ class _ImportDialState extends State<_ImportDial>
                     ),
                     const SizedBox(width: 10),
                     FloatingActionButton.small(
-                      heroTag: 'import-$src',
+                      heroTag: null,
                       backgroundColor: m.panel,
                       foregroundColor: Theme.of(context).colorScheme.primary,
                       onPressed: () => widget.onPick(src),
@@ -502,23 +622,7 @@ class _ImportDialState extends State<_ImportDial>
                   ),
               ],
             ),
-          FloatingActionButton.extended(
-            heroTag: 'import',
-            onPressed: widget.busy ? null : widget.onToggle,
-            icon: Transform.rotate(
-              angle: Curves.easeOutCubic.transform(_c.value) * 0.785398,
-              child: const Icon(Icons.add),
-            ),
-            label: AnimatedSwitcher(
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeInCubic,
-              duration: const Duration(milliseconds: 180),
-              child: Text(
-                widget.open ? tr('关闭') : tr('导入'),
-                key: ValueKey(widget.open),
-              ),
-            ),
-          ),
+          _button(),
         ],
       ),
     );

@@ -1,0 +1,30 @@
+// MimoX setup / uninstall: icon, manifest, version info. Compiled by
+// tools/build_installer.ps1 (rc.exe + cvtres.exe) into rsrc_windows_amd64.syso.
+#pragma code_page(65001)
+#include "version.h"
+1 ICON "../../../windows/runner/resources/app_icon.ico"
+1 24 "setup.manifest"
+
+1 VERSIONINFO
+FILEVERSION VER_MAJOR,VER_MINOR,VER_PATCH,0
+PRODUCTVERSION VER_MAJOR,VER_MINOR,VER_PATCH,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404b0"
+    BEGIN
+      VALUE "CompanyName", "seweratian"
+      VALUE "FileDescription", "MimoX 安装程序"
+      VALUE "ProductName", "MimoX"
+      VALUE "ProductVersion", VER_STRING
+      VALUE "FileVersion", VER_STRING
+      VALUE "LegalCopyright", "GPL-3.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x804, 1200
+  END
+END

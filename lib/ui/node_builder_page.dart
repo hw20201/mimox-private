@@ -11,6 +11,7 @@ import 'common.dart';
 import 'mimo_dropdown.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'adaptive.dart';
 
 /// F-PRX-7: fill in a node by hand. The choices offered follow what each
 /// core supports (lib/domain/node_builder.dart); the last section picks the
@@ -477,7 +478,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     final nets = netsOf(d.proto);
     return Scaffold(
       appBar: AppBar(title: Text(tr('填写节点参数'))),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.only(top: 8, bottom: 16),
         children: [
           _group(tr('协议'), [

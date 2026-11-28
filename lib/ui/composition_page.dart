@@ -7,6 +7,7 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// F-PRO-9 + SPEC §3.4: nodes added to this profile's groups from the node
 /// library or from other subscriptions. Same reference mechanism; the node
@@ -105,7 +106,7 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
               Icons.call_merge,
               tr('可以把节点库或其他订阅里的节点加入这个配置的策略组。\n它们仍然跟随各自的来源更新。'),
             )
-          : ListView(
+          : AdaptiveListView(
               padding: const EdgeInsets.only(bottom: 88),
               children: [
                 for (final (a, n) in rows)

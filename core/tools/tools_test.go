@@ -3,6 +3,8 @@ package tools
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -101,5 +103,26 @@ func TestSealRoundTrip(t *testing.T) {
 	s[13] ^= 1 // header (memory parameter) is authenticated
 	if _, err := Open(s, "口令 pass"); err == nil {
 		t.Fatal("tampered header accepted")
+	}
+}
+
+// A proxy that cannot be built, and one that answers nothing, both -1.
+func TestDelaysFailures(t *testing.T) {
+	r := Call(Request{Method: "delay", URL: "http://127.0.0.1:1/", TimeoutMs: 1500, Proxies: []map[string]any{
+		{"name": "bad", "type": "nope"},
+		{"name": "dead", "type": "socks5", "server": "127.0.0.1", "port": 1},
+	}})
+	if r.Error != "" || r.Delays["bad"] != -1 || r.Delays["dead"] != -1 || len(r.Delays) != 2 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A working proxy (a direct one, to a local server) gets its delay.
+func TestDelaysOK(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	defer srv.Close()
+	r := Call(Request{Method: "delay", URL: srv.URL, TimeoutMs: 3000, Proxies: []map[string]any{{"name": "d", "type": "direct"}}})
+	if r.Error != "" || r.Delays["d"] <= 0 {
+		t.Fatalf("%+v", r)
 	}
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:ui' show AppExitResponse;
 
 import 'package:dynamic_color/dynamic_color.dart';
@@ -6,10 +7,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'app/app_state.dart';
+import 'app/demo.dart';
 import 'app/desktop_shell.dart';
 import 'app/providers.dart';
+import 'app/settings.dart';
 import 'l10n/l10n.dart';
+import 'ui/compact_home.dart';
+import 'ui/desktop_frame.dart';
 import 'ui/shell.dart';
 import 'ui/palettes.dart';
 import 'ui/theme.dart';
@@ -24,7 +31,14 @@ DesktopShell? desktopShell;
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  demoMode = args.contains('--demo');
+  if (demoMode) {
+    // Settings in memory only: the user's settings file is never written.
+    // ignore: invalid_use_of_visible_for_testing_member
+    SharedPreferences.setMockInitialValues(demoPrefs);
+  }
   final state = await AppState.open();
+  if (demoMode) unawaited(seedDemo(state));
   _exitListener = AppLifecycleListener(onExitRequested: () async {
     await state.shutdown();
     return AppExitResponse.exit;
@@ -39,6 +53,8 @@ Future<void> main(List<String> args) async {
     overrides: [appStateProvider.overrideWith((ref) => state)],
     child: const MimoXApp(),
   ));
+  final tour = args.indexOf('--tour');
+  if (demoMode && tour >= 0 && tour + 1 < args.length) unawaited(runTour(state, args[tour + 1]));
 }
 
 class MimoXApp extends ConsumerWidget {
@@ -54,8 +70,11 @@ class MimoXApp extends ConsumerWidget {
     L10n.english = lang == 'en';
     return DynamicColorBuilder(builder: (light, dark) {
       // "动态取色" only swaps the accent; the rest of the palette stays MimoX.
-      final accent = s.dynamicColor ? light?.primary : null;
+      // Android only (Material You); desktop keeps the MimoX palette.
+      final dynamic = s.dynamicColor && Platform.isAndroid;
+      final accent = dynamic ? light?.primary : null;
       final palette = paletteById(s.palette);
+      final earth = s.uiMode == UiMode.earth;
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
         child: MaterialApp(
@@ -64,9 +83,19 @@ class MimoXApp extends ConsumerWidget {
           title: 'MimoX',
           locale: Locale(lang),
           debugShowCheckedModeBanner: false,
-          themeMode: s.themeMode,
+          // Earth mode: every page in the globe's space colours (dark), so
+          // the pages behind it match; standard and advanced follow the
+          // chosen theme.
+          themeMode: earth ? ThemeMode.dark : s.themeMode,
           theme: buildMimoTheme(Brightness.light, accent: accent, palette: palette),
-          darkTheme: buildMimoTheme(Brightness.dark, accent: s.dynamicColor ? dark?.primary : null, palette: palette),
+          darkTheme: buildMimoTheme(Brightness.dark, accent: dynamic ? dark?.primary : null, palette: palette, space: earth),
+          // Windows: MimoX's own title bar over the pages.
+          // Small windows: the compact panel over every page.
+          builder: (context, child) => RepaintBoundary(
+            key: demoBoundary,
+            child: DesktopFrame(child: CompactSwitch(child: child ?? const SizedBox.shrink())),
+          ),
+          navigatorKey: demoNavigator,
           home: const HomeShell(),
         ),
       );

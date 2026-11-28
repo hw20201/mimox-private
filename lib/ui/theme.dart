@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:material_ui/material_ui.dart';
 
 import 'palettes.dart';
@@ -81,11 +83,26 @@ const double kRadiusSmall = 14;
 
 /// Builds the light or dark theme. [accent] replaces the violet primary
 /// (wallpaper colour when "动态取色" is on).
-ThemeData buildMimoTheme(Brightness b, {Color? accent, Palette? palette}) {
+/// The colours of space (the earth page): in Earth mode every page uses
+/// them, so leaving the globe for a setting or a list does not jump to a
+/// different-looking app.
+const spaceShade = Shade(
+  bg: Color(0xFF05070D),
+  panel: Color(0xFF0D1018),
+  panelHigh: Color(0xFF151925),
+  border: Color(0xFF222737),
+  text: Color(0xFFE8EBF5),
+  muted: Color(0xFF8A90A8),
+);
+
+/// [space]: dark, in the earth page's colours (Earth mode), whatever the
+/// palette's own dark shade.
+ThemeData buildMimoTheme(Brightness b, {Color? accent, Palette? palette, bool space = false}) {
   final pal = palette ?? Mimo.current;
   Mimo.current = pal;
+  if (space) b = Brightness.dark;
   final dark = b == Brightness.dark;
-  final sh = dark ? pal.dark : pal.light;
+  final sh = space ? spaceShade : (dark ? pal.dark : pal.light);
   final primary = accent ?? pal.primary;
   final bg = sh.bg;
   final panel = sh.panel;
@@ -151,8 +168,26 @@ ThemeData buildMimoTheme(Brightness b, {Color? accent, Palette? palette}) {
   final round = RoundedRectangleBorder(
     borderRadius: BorderRadius.circular(kRadiusSmall),
   );
-  final t = ThemeData(useMaterial3: true, colorScheme: cs, brightness: b);
+  final t = ThemeData(
+    useMaterial3: true,
+    colorScheme: cs,
+    brightness: b,
+    // Windows: Microsoft YaHei for the whole UI. The default (Segoe UI with
+    // the system's CJK fallback) draws a number of Chinese characters with
+    // the wrong glyph forms.
+    fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
+    fontFamilyFallback: Platform.isWindows ? const ['Microsoft YaHei', 'Segoe UI', 'Segoe UI Emoji'] : null,
+  );
   return t.copyWith(
+    // Every pushed page: the same rise-and-fade on all platforms (the
+    // platform defaults are barely visible on desktop).
+    pageTransitionsTheme: const PageTransitionsTheme(builders: {
+      TargetPlatform.android: MimoPageTransitions(),
+      TargetPlatform.windows: MimoPageTransitions(),
+      TargetPlatform.linux: MimoPageTransitions(),
+      TargetPlatform.macOS: MimoPageTransitions(),
+      TargetPlatform.iOS: MimoPageTransitions(),
+    }),
     extensions: [mimo],
     scaffoldBackgroundColor: bg,
     canvasColor: bg,
@@ -317,4 +352,48 @@ ThemeData buildMimoTheme(Brightness b, {Color? accent, Palette? palette}) {
       linearTrackColor: Colors.transparent,
     ),
   );
+}
+
+
+/// A new page rises a little and fades in over the old one, which dims and
+/// sinks back slightly; popping plays it backwards.
+class MimoPageTransitions extends PageTransitionsBuilder {
+  const MimoPageTransitions();
+
+  @override
+  Duration get transitionDuration => const Duration(milliseconds: 340);
+
+  @override
+  Widget buildTransitions<T>(
+    PageRoute<T> route,
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    final inT = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    final outT = CurvedAnimation(parent: secondaryAnimation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+    return AnimatedBuilder(
+      animation: Listenable.merge([inT, outT]),
+      child: child,
+      builder: (context, child) {
+        final a = inT.value, b = outT.value;
+        return Opacity(
+          opacity: a.clamp(0.0, 1.0),
+          child: Transform.translate(
+            offset: Offset(0, 36 * (1 - a)),
+            child: Transform.scale(
+              scale: (0.97 + 0.03 * a) * (1 - 0.02 * b),
+              child: b <= 0
+                  ? child
+                  : ColorFiltered(
+                      colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.18 * b), BlendMode.srcATop),
+                      child: child,
+                    ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }

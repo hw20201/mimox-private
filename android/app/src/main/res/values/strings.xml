@@ -3,4 +3,15 @@
     <string name="core_channel">Connection status</string>
     <string name="core_connecting">Connecting…</string>
     <string name="core_disconnect">Disconnect</string>
+    <string name="tile_label">MimoX</string>
+    <string name="tile_on">Connected</string>
+    <string name="tile_off">Off</string>
+    <string name="core_connect">Connect</string>
+    <string name="core_hide">Hide</string>
+    <string name="core_on_title">MimoX · Connected</string>
+    <string name="core_off_title">MimoX · Off</string>
+    <string name="core_off_text">Tap Connect to use the last profile</string>
+    <string name="core_prev">Previous node</string>
+    <string name="core_next">Next node</string>
+    <string name="core_channel_plain">Connection speed</string>
 </resources>

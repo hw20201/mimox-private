@@ -7,8 +7,10 @@ import '../data/db.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'mimo_dropdown.dart';
+import 'takeover.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'adaptive.dart';
 
 /// 设置 → TUN 与按程序分流 (M5, SPEC §6.5.6 / §6.5.7): the desktop TUN through
 /// the restricted service, and the per-program policy groups it applies.
@@ -25,27 +27,13 @@ String _kindLabel(String k) => switch (k) {
       _ => tr('程序名'),
     };
 
-String _actionLabel(ProxifierRule r) => switch (r.action) {
-      'force_group' => tr('策略组「{0}」', [r.targetGroup ?? '?']),
-      'direct' => tr('直连'),
-      'reject' => tr('拒绝'),
-      _ => tr('按配置规则'),
-    };
-
 class _TunPageState extends ConsumerState<TunPage> {
-  List<ProxifierRule> _rules = const [];
   bool _busy = false;
 
   @override
   void initState() {
     super.initState();
-    _load();
     ref.read(appStateProvider).refreshTunStatus();
-  }
-
-  Future<void> _load() async {
-    final r = await ref.read(appStateProvider).processRules.all();
-    if (mounted) setState(() => _rules = r);
   }
 
   Future<void> _run(Future<String?> Function() f, String ok) async {
@@ -57,38 +45,72 @@ class _TunPageState extends ConsumerState<TunPage> {
     if (mounted) snack(context, err ?? ok);
   }
 
-  Future<void> _edit([ProxifierRule? r]) async {
-    final changed = await push<bool>(context, _RuleEditor(rule: r));
-    if (changed == true) {
-      await ref.read(appStateProvider).processRulesChanged();
-      await _load();
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
     final m = Mimo.of(context);
-    final t = Theme.of(context);
     final st = s.tunStatus;
+    final capture = takeoverCapture(s);
     final statusText = !st.installed
         ? tr('服务没有安装')
+        : st.running && st.only
+            ? tr('进程代理运行中 · {0} 条程序规则', [st.rules])
         : st.running
             ? tr('TUN 运行中 · {0} 条程序规则', [st.rules])
             : st.proxify
-                ? tr('进程代理运行中（不开 TUN）· {0} 条程序规则', [st.rules])
-                : tr('服务已安装，TUN 没有运行');
+                ? tr('进程代理运行中 · {0} 条程序规则', [st.rules])
+                : tr('服务已安装，没有在接管');
+    Text note(String t) => Text(t, style: TextStyle(color: m.muted, fontSize: 12.5));
     return Scaffold(
-      appBar: AppBar(title: Text(tr('TUN 与按程序分流'))),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => _edit(),
-        icon: const Icon(Icons.add_rounded),
-        label: Text(tr('添加程序规则')),
-      ),
-      body: ListView(padding: const EdgeInsets.only(top: 8, bottom: 96), children: [
-        SettingsGroup(title: tr('TUN 服务'), children: [
+      appBar: AppBar(title: Text(tr('进程代理与 TUN'))),
+      body: AdaptiveListView(padding: const EdgeInsets.only(top: 8, bottom: 24), children: [
+        SettingsGroup(title: tr('系统代理'), children: [
+          SwitchListTile(
+            secondary: const IconBadge(Icons.settings_ethernet_rounded),
+            title: Text(tr('系统代理')),
+            subtitle: Text(tr('浏览器等遵循 Windows 代理设置的程序走 MimoX；断开或退出时恢复')),
+            value: s.settings.systemProxy,
+            onChanged: s.busy ? null : (_) => toggleTakeover(context, s, 'sys'),
+          ),
+        ]),
+        RadioGroup<String>(
+          groupValue: capture,
+          onChanged: (v) {
+            if (v == null || v == capture || s.busy) return;
+            v == 'off' ? s.setDesktopCapture('off') : toggleTakeover(context, s, v);
+          },
+          child: SettingsGroup(title: tr('进程代理或 TUN（二选一）'), children: [
+            RadioListTile(value: 'off', title: Text(tr('都不用')), subtitle: Text(tr('只有系统代理和本地端口'))),
+            RadioListTile(
+              value: 'proc',
+              title: Text(tr('进程代理')),
+              subtitle: Text(tr('只有下面选中的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连')),
+            ),
+            RadioListTile(
+              value: 'tun',
+              title: const Text('TUN'),
+              subtitle: Text(tr('所有程序都经过 MimoX（虚拟网卡）；下面的程序按指定的方式走')),
+            ),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+          child: note(tr('两者都在网络层抓包，同时只能运行一个。系统代理可以和任意一个一起用。')),
+        ),
+        SettingsGroup(title: tr('程序'), children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+            child: note(programRulesHint(s)),
+          ),
+          ProgramRulesPanel(s: s),
+        ]),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
+          child: note(tr('MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。指定的策略组属于当前配置，切换配置后如果没有同名组，规则会标红。')),
+        ),
+        SettingsGroup(title: tr('服务'), children: [
           ListTile(
-            leading: IconBadge(Icons.shield_outlined, color: st.running ? m.good : (st.installed ? null : m.muted)),
+            leading: IconBadge(Icons.shield_outlined, color: st.running || st.proxify ? m.good : (st.installed ? null : m.muted)),
             title: Text(statusText),
             subtitle: Text(
               st.stopped != null
@@ -96,6 +118,14 @@ class _TunPageState extends ConsumerState<TunPage> {
                   : tr('一个只做 TUN 的 Windows 服务，只接受你这个账户的固定几条命令；订阅、脚本和规则都留在普通权限的内核里'),
             ),
           ),
+          if (st.outdated)
+            ListTile(
+              leading: const SizedBox(width: 36, child: Icon(Icons.system_update_alt_rounded)),
+              title: Text(tr('更新服务')),
+              subtitle: Text(tr('已安装的服务是旧版本；需要一次管理员授权')),
+              enabled: !_busy,
+              onTap: () => _run(s.tunService.install, tr('服务已更新')),
+            ),
           if (!st.installed)
             ListTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.download_rounded)),
@@ -104,43 +134,47 @@ class _TunPageState extends ConsumerState<TunPage> {
               enabled: !_busy,
               onTap: () => _run(s.tunService.install, tr('服务已安装')),
             )
-          else
+          else ...[
+            ListTile(
+              leading: const SizedBox(width: 36, child: Icon(Icons.memory_rounded)),
+              title: Text(tr('进程代理驱动（Windows Packet Filter）')),
+              subtitle: Text(st.ndis ? tr('已安装，进程代理可以使用') : tr('没有安装或没有运行：点这里下载并安装')),
+              trailing: st.ndis ? null : const Icon(Icons.download_rounded),
+              enabled: !s.busy && !st.ndis,
+              onTap: () async {
+                if (await ensureNdis(context, s) && mounted) setState(() {});
+              },
+            ),
+            if (st.ndis)
+              ListTile(
+                leading: const SizedBox(width: 36, child: Icon(Icons.delete_outline_rounded)),
+                title: Text(tr('卸载 Windows Packet Filter')),
+                subtitle: Text(tr('进程代理会停用；需要管理员授权，网络会断开一两秒')),
+                enabled: !_busy,
+                onTap: () async {
+                  if (!await confirm(
+                    context,
+                    tr('卸载 Windows Packet Filter？'),
+                    tr('进程代理会停用，卸载时网卡会重新连接一两秒。以后再开进程代理时可以重新安装。'),
+                    danger: true,
+                  )) {
+                    return;
+                  }
+                  if (takeoverCapture(s) == 'proc') await s.setDesktopCapture('off');
+                  await _run(s.tunService.uninstallNdis, tr('Windows Packet Filter 已卸载'));
+                },
+              ),
             ListTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.delete_outline_rounded)),
               title: Text(tr('卸载服务')),
               enabled: !_busy,
               onTap: () async {
                 if (!await confirm(context, tr('卸载 TUN 服务？'), tr('TUN 会停止，需要管理员授权。'), danger: true)) return;
-                await s.setDesktopTun(false);
+                await s.setDesktopCapture('off');
                 await _run(s.tunService.uninstall, tr('服务已卸载'));
               },
             ),
-          SwitchListTile(
-            value: s.settings.desktopTun,
-            title: Text(tr('使用 TUN')),
-            subtitle: Text(s.settings.desktopTun
-                ? tr('连接时所有程序都经过 TUN，下面的程序规则生效')
-                : tr('关闭时只用系统代理 / 本地端口，程序规则不生效')),
-            onChanged: !st.installed || _busy
-                ? null
-                : (v) async {
-                    setState(() => _busy = true);
-                    await s.setDesktopTun(v);
-                    if (mounted) setState(() => _busy = false);
-                  },
-          ),
-          SwitchListTile(
-            value: s.settings.desktopProxify,
-            title: Text(tr('进程代理（不开 TUN，M6a 预览）')),
-            subtitle: Text(tr('只接管下面规则里的程序，系统路由不变；需要服务目录里有 WinDivert（见 docs/M6a.md）')),
-            onChanged: !st.installed || _busy
-                ? null
-                : (v) async {
-                    setState(() => _busy = true);
-                    await s.setDesktopProxify(v);
-                    if (mounted) setState(() => _busy = false);
-                  },
-          ),
+          ],
           if (st.proxify)
             ListTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.query_stats_rounded)),
@@ -150,7 +184,7 @@ class _TunPageState extends ConsumerState<TunPage> {
             ),
           ListTile(
             leading: const SizedBox(width: 36, child: Icon(Icons.layers_outlined)),
-            title: Text(tr('协议栈')),
+            title: Text(tr('TUN 协议栈')),
             trailing: SizedBox(
               width: 150,
               child: MimoDropdownField<String>(
@@ -166,55 +200,20 @@ class _TunPageState extends ConsumerState<TunPage> {
             ),
           ),
         ]),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
-          child: Text(
-            s.settings.desktopProxify && !s.settings.desktopTun
-                ? tr('不开 TUN 的进程代理：只有下面规则匹配到的程序被接管（从上到下），其余程序和系统路由都不变。')
-                : tr('TUN 模式下的进程规则：程序的流量先按这里匹配（从上到下），没有匹配到的按当前配置的规则走。MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。'),
-            style: TextStyle(color: m.muted, fontSize: 12.5),
-          ),
-        ),
-        SettingsGroup(title: tr('程序规则'), children: [
-          if (_rules.isEmpty)
-            ListTile(
-              leading: IconBadge(Icons.apps_rounded, color: m.muted),
-              title: Text(tr('还没有程序规则')),
-              subtitle: Text(tr('例如让某个游戏总是走「游戏」策略组，让更新程序直连')),
-            ),
-          for (final r in _rules)
-            ListTile(
-              leading: IconBadge(Icons.apps_rounded, color: s.tunProblems.containsKey(r.id) ? t.colorScheme.error : null),
-              title: Text(r.pattern, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(
-                s.tunProblems[r.id] ?? '${_kindLabel(r.matchKind)} · ${_actionLabel(r)}',
-                style: s.tunProblems.containsKey(r.id) ? TextStyle(color: t.colorScheme.error) : null,
-              ),
-              trailing: Switch(
-                value: r.enabled,
-                onChanged: (v) async {
-                  await s.processRules.update(r.id, enabled: v);
-                  await s.processRulesChanged();
-                  await _load();
-                },
-              ),
-              onTap: () => _edit(r),
-            ),
-        ]),
       ]),
     );
   }
 }
 
 /// Adds or edits one program rule.
-class _RuleEditor extends ConsumerStatefulWidget {
-  const _RuleEditor({this.rule});
+class ProgramRuleEditor extends ConsumerStatefulWidget {
+  const ProgramRuleEditor({super.key, this.rule});
   final ProxifierRule? rule;
   @override
-  ConsumerState<_RuleEditor> createState() => _RuleEditorState();
+  ConsumerState<ProgramRuleEditor> createState() => _RuleEditorState();
 }
 
-class _RuleEditorState extends ConsumerState<_RuleEditor> {
+class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
   late String _kind = widget.rule?.matchKind ?? 'exe_name';
   late final _pattern = TextEditingController(text: widget.rule?.pattern ?? '');
   late String _action = widget.rule?.action ?? 'force_group';
@@ -306,7 +305,7 @@ class _RuleEditorState extends ConsumerState<_RuleEditor> {
             ),
         ],
       ),
-      body: ListView(padding: const EdgeInsets.only(top: 8, bottom: 16), children: [
+      body: AdaptiveListView(padding: const EdgeInsets.only(top: 8, bottom: 16), children: [
         SettingsGroup(title: tr('程序'), children: [
           ListTile(
             leading: const SizedBox(width: 36, child: Icon(Icons.list_alt_rounded)),

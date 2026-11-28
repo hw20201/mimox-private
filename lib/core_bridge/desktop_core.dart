@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../app/demo.dart';
 import 'core_controller.dart';
 import 'mihomo_api.dart';
 
@@ -31,7 +32,8 @@ class DesktopCore extends CoreController {
   static Future<Directory> dataDir() => _dataDir();
 
   static Future<Directory> _dataDir() async {
-    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    // The demo keeps its core files apart from the user's own MimoX.
+    final base = demoMode ? '${Directory.systemTemp.path}${Platform.pathSeparator}mimox-demo-core' : (Platform.environment['APPDATA'] ?? Directory.systemTemp.path);
     final d = Directory('$base${Platform.pathSeparator}MimoX');
     await d.create(recursive: true);
     return d;
@@ -167,6 +169,7 @@ class DesktopCore extends CoreController {
 
   @override
   Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {
+    if (demoMode) return; // the demo never touches the system proxy
     final dir = await _dataDir();
     final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
     final args = enabled

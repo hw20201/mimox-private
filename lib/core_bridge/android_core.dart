@@ -35,6 +35,9 @@ class AndroidCore extends CoreController {
       'appMode': req.appMode.name.toUpperCase(),
       'apps': req.apps,
       'mtu': req.mtu,
+      'allowBypass': req.allowBypass,
+      'bypassLan': req.bypassLan,
+      'httpPort': req.httpProxyPort,
     });
     return ok ?? false;
   }
@@ -72,6 +75,45 @@ class AndroidCore extends CoreController {
 
   @override
   bool get supportsPerApp => true;
+
+  /// The notification card's ◀ ▶ cycle through [nodes] of [group] (null:
+  /// no buttons). Read by the VPN process, so it works with the app closed.
+  Future<void> setCard(String? group, List<String> nodes) =>
+      _method.invokeMethod('setCard', {'group': group, 'nodes': nodes}).catchError((_) => null);
+
+  /// The notification as a media card (default: pinned to the first page
+  /// of the shade, ⏮ ⏭ switch nodes, the middle button connects /
+  /// disconnects), or the plain one that shows only the speed.
+  Future<bool> mediaCard() async => await _method.invokeMethod<bool>('mediaCard') ?? true;
+  Future<void> setMediaCard(bool on) => _method.invokeMethod('setMediaCard', {'on': on});
+
+  /// 开机自动连接 (a flag the boot receiver reads).
+  Future<bool> bootConnect() async => await _method.invokeMethod<bool>('bootConnect') ?? false;
+  Future<void> setBootConnect(bool on) => _method.invokeMethod('setBootConnect', {'on': on});
+
+  /// Asks Android 13+ to add the quick settings tile: "added", "already",
+  /// "declined" or "manual" (older Android, or a vendor system that ignores
+  /// the request).
+  Future<String> requestTile() async => await _method.invokeMethod<String>('requestTile') ?? 'manual';
+
+  /// Whether the tile was added (the tile says so once it shows), the
+  /// vendor family (xiaomi | oppo | vivo | huawei | samsung | other) and the SDK.
+  Future<({bool added, String brand, int sdk})> tileInfo() async {
+    final m = await _method.invokeMapMethod<String, Object?>('tileInfo') ?? const {};
+    return (added: m['added'] == true, brand: (m['brand'] as String?) ?? 'other', sdk: (m['sdk'] as int?) ?? 0);
+  }
+
+  /// The vendor's auto-start page (or the app's settings page).
+  Future<bool> openAutostart() async => await _method.invokeMethod<bool>('openAutostart') ?? false;
+
+  /// The system VPN settings (always-on VPN, block connections without VPN).
+  Future<void> openVpnSettings() => _method.invokeMethod('vpnSettings');
+
+  final _icons = <String, Future<Uint8List?>>{};
+
+  /// An app's icon (PNG), cached.
+  Future<Uint8List?> appIcon(String package) =>
+      _icons[package] ??= _method.invokeMethod<Uint8List>('appIcon', {'package': package}).catchError((_) => null);
 
   @override
   Future<List<InstalledApp>> listApps() async {

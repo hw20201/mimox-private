@@ -21,6 +21,7 @@ class ProcessRulesRepo {
             targetProfileId: r.targetProfileId,
             targetGroup: r.targetGroup,
             enabled: r.enabled,
+            children: r.children,
           ),
       ];
 
@@ -31,6 +32,7 @@ class ProcessRulesRepo {
     required String action,
     int? targetProfileId,
     String? targetGroup,
+    bool children = false,
   }) async {
     final last = await (db.select(db.proxifierRules)
           ..orderBy([(r) => OrderingTerm.desc(r.sortOrder)])
@@ -43,11 +45,12 @@ class ProcessRulesRepo {
           action: action,
           targetProfileId: Value(targetProfileId),
           targetGroup: Value(targetGroup),
+          children: Value(children),
           sortOrder: Value((last?.sortOrder ?? 0) + 1),
         ));
   }
 
-  Future<void> update(int id, {String? matchKind, String? pattern, String? action, int? targetProfileId, String? targetGroup, bool? enabled}) =>
+  Future<void> update(int id, {String? matchKind, String? pattern, String? action, int? targetProfileId, String? targetGroup, bool? enabled, bool? children}) =>
       (db.update(db.proxifierRules)..where((r) => r.id.equals(id))).write(ProxifierRulesCompanion(
         matchKind: matchKind == null ? const Value.absent() : Value(matchKind),
         pattern: pattern == null ? const Value.absent() : Value(pattern),
@@ -55,6 +58,7 @@ class ProcessRulesRepo {
         targetProfileId: action == null ? const Value.absent() : Value(targetProfileId),
         targetGroup: action == null ? const Value.absent() : Value(targetGroup),
         enabled: enabled == null ? const Value.absent() : Value(enabled),
+        children: children == null ? const Value.absent() : Value(children),
       ));
 
   Future<void> delete(int id) => (db.delete(db.proxifierRules)..where((r) => r.id.equals(id))).go();

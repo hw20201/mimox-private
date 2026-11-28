@@ -15,6 +15,7 @@ import 'common.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// SPEC §4.1 / F-IMP-8: paste or scan → recognise → preview → confirm.
 /// Nothing is downloaded before the user confirms.
@@ -263,7 +264,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     }
     return Scaffold(
       appBar: AppBar(title: Text(_title)),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.only(top: 8, bottom: 16),
         children: [
           // Where the content came from.

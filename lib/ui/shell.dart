@@ -5,11 +5,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_state.dart';
+import '../app/demo.dart';
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../core_bridge/core_controller.dart';
 import '../app/updater.dart' show Release;
 import 'common.dart';
+import 'desktop_frame.dart';
+import 'takeover.dart';
+import '../core_bridge/tun_service.dart';
 import 'update_ui.dart';
 import 'connections_page.dart';
 import 'dashboard_page.dart';
@@ -28,12 +32,11 @@ import '../l10n/l10n.dart';
 bool isWideLayout(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= 900;
 
-/// A phone on its side: too short for a bottom tab bar and stacked panels.
-/// The shell uses a slim rail and the earth page puts its panel beside the
-/// globe.
+/// A phone on its side, or a mid-sized window: too short or too wide for a
+/// bottom tab bar. The shell uses a slim rail instead.
 bool isLandscapePhone(BuildContext context) {
   final sz = MediaQuery.sizeOf(context);
-  return !isWideLayout(context) && sz.width > sz.height;
+  return !isWideLayout(context) && (sz.width > sz.height || sz.width >= 560);
 }
 
 class _Dest {
@@ -71,6 +74,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   /// A newer release found after connecting.
   StreamSubscription<Release>? _updates;
 
+  /// The takeover needs the service or the driver: offer it now.
+  StreamSubscription<String>? _needs;
+  bool _offering = false;
+
   @override
   void initState() {
     super.initState();
@@ -81,13 +88,31 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     _updates = s.updates.prompts.listen((r) {
       if (mounted) showUpdateDialog(context, s, r);
     });
+    demoTab.addListener(_demoTab);
+    _needs = s.takeoverNeeds.listen((need) async {
+      if (!mounted || _offering) return;
+      _offering = true;
+      try {
+        final ok = need == 'ndis' ? await ensureNdis(context, s) : await ensureService(context, s);
+        if (ok) await s.reapply();
+      } finally {
+        _offering = false;
+      }
+    });
   }
 
   @override
   void dispose() {
     _notices?.cancel();
     _updates?.cancel();
+    _needs?.cancel();
+    demoTab.removeListener(_demoTab);
     super.dispose();
+  }
+
+  void _demoTab() {
+    final id = demoTab.value;
+    if (id != null && mounted) setState(() => _tab = id);
   }
 
   /// +1 when the new tab is right of the old one, -1 when left: pages slide
@@ -194,6 +219,12 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     // The globe runs edge to edge under the status bar, with dark chrome.
     final earth = mode == UiMode.earth;
     final immersive = d.id == 'home' && earth;
+    // Windows: the title bar buttons over the globe are drawn light (only
+    // while no other page is pushed on top).
+    final overDark = immersive && (ModalRoute.of(context)?.isCurrent ?? true);
+    if (DesktopFrame.enabled && captionOverDark.value != overDark) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => captionOverDark.value = overDark);
+    }
 
     // Each page carries its own safe area and theme, so a page that is
     // fading out keeps its look and layout instead of jumping.
@@ -218,9 +249,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
       final imm = x.id == 'home' && earth;
       p = wide || rail
-          ? SafeArea(left: false, top: !(imm && rail), child: p)
+          // The globe runs under the status bar / title bar in every layout
+          // (it insets its own panels).
+          ? SafeArea(left: false, top: !imm, child: p)
           : SafeArea(top: !imm, bottom: false, child: p);
-      return imm ? Theme(data: buildMimoTheme(Brightness.dark), child: p) : p;
+      return imm ? Theme(data: buildMimoTheme(Brightness.dark, space: true), child: p) : p;
     }
 
     final body = Stack(
@@ -229,6 +262,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           child: _TabStack(
             current: d.id,
             dir: _dir,
+            // The navigation runs top to bottom beside the pages: they move
+            // up and down with it; under a bottom tab bar, sideways.
+            vertical: wide || rail,
             // Rail or tab bar shows the same pages: no new generation, so the
             // earth page (and its globe) lives through a rotation.
             generation: '$mode/$wide',
@@ -250,7 +286,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     Widget themed(Widget w) => AnimatedTheme(
       duration: const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
-      data: immersive ? buildMimoTheme(Brightness.dark) : Theme.of(context),
+      data: immersive ? buildMimoTheme(Brightness.dark, space: true) : Theme.of(context),
       child: w,
     );
 
@@ -261,27 +297,43 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       Scaffold(
         body: Row(
           children: [
-            if (wide)
-              _Sidebar(
+            // Sidebar, rail or nothing: the slot's width glides between them
+            // while one fades into the other, so the pages beside resize
+            // smoothly instead of jumping.
+            _NavSlot(
+              key: const ValueKey('nav'),
+              mode: wide ? 2 : (rail ? 1 : 0),
+              sidebar: () => _Sidebar(
                 key: const ValueKey('nav-sidebar'),
                 s: s,
                 dests: dests,
                 index: index,
                 onSelect: go,
               ),
-            if (rail)
-              _Rail(
+              rail: () => _Rail(
                 key: const ValueKey('nav-rail'),
+                s: s,
                 dests: dests,
                 index: index,
                 onSelect: go,
               ),
+            ),
             Expanded(key: const ValueKey('pages'), child: body),
           ],
         ),
-        bottomNavigationBar: wide || rail
-            ? null
-            : _TabBar(dests: dests, index: index, onSelect: go),
+        bottomNavigationBar: AnimatedSwitcher(
+          duration: const Duration(milliseconds: 380),
+          switchInCurve: Curves.easeOutCubic,
+          switchOutCurve: Curves.easeInCubic,
+          transitionBuilder: (c, a) => SizeTransition(
+            sizeFactor: a,
+            alignment: Alignment.topCenter,
+            child: FadeTransition(opacity: a, child: c),
+          ),
+          child: wide || rail
+              ? const SizedBox(key: ValueKey('no-tabs'), width: double.infinity)
+              : _TabBar(key: const ValueKey('tabs'), dests: dests, index: index, onSelect: go),
+        ),
       ),
     );
   }
@@ -298,12 +350,16 @@ class _TabStack extends StatefulWidget {
   const _TabStack({
     required this.current,
     required this.dir,
+    this.vertical = false,
     required this.generation,
     required this.order,
     required this.build,
   });
   final String current;
   final int dir;
+
+  /// Moves along y (beside a vertical navigation) instead of x.
+  final bool vertical;
 
   /// Changes when the set of pages changes (UI mode, wide/narrow): the kept
   /// pages are dropped then.
@@ -348,6 +404,7 @@ class _TabStackState extends State<_TabStack>
   }
 
   static const _shift = 28.0;
+  static const _shiftY = 36.0;
 
   @override
   Widget build(BuildContext context) {
@@ -379,9 +436,10 @@ class _TabStackState extends State<_TabStack>
                   opacity: e.key == widget.current
                       ? (animating ? inT : 1)
                       : 1 - outT,
-                  dx: e.key == widget.current
-                      ? (animating ? (1 - inT) * _shift * widget.dir : 0)
-                      : -outT * _shift * 0.6 * widget.dir,
+                  shift: e.key == widget.current
+                      ? (animating ? (1 - inT) * (widget.vertical ? _shiftY : _shift) * widget.dir : 0)
+                      : -outT * (widget.vertical ? _shiftY : _shift) * 0.6 * widget.dir,
+                  vertical: widget.vertical,
                   scale: e.key == widget.current && animating
                       ? 0.97 + 0.03 * inT
                       : 1,
@@ -398,7 +456,8 @@ class _TabStackState extends State<_TabStack>
     required bool current,
     required bool leaving,
     required double opacity,
-    required double dx,
+    required double shift,
+    bool vertical = false,
     double scale = 1,
   }) {
     final shown = current || leaving;
@@ -412,7 +471,7 @@ class _TabStackState extends State<_TabStack>
             opacity: shown ? opacity.clamp(0.0, 1.0) : 0,
             child: Transform(
               alignment: Alignment.center,
-              transform: Matrix4.translationValues(dx, 0, 0)
+              transform: Matrix4.translationValues(vertical ? 0 : shift, vertical ? shift : 0, 0)
                 ..scaleByDouble(scale, scale, 1, 1),
               child: RepaintBoundary(child: page),
             ),
@@ -424,6 +483,76 @@ class _TabStackState extends State<_TabStack>
 }
 
 // ---------------------------------------------------------------- desktop
+
+/// The navigation beside the pages: 0 none (tab bar below), 1 rail, 2
+/// sidebar. Its width animates between them; the old navigation fades out
+/// at its own width (clipped) while the new one fades in.
+class _NavSlot extends StatefulWidget {
+  const _NavSlot({super.key, required this.mode, required this.sidebar, required this.rail});
+  final int mode;
+  final Widget Function() sidebar, rail;
+  @override
+  State<_NavSlot> createState() => _NavSlotState();
+}
+
+class _NavSlotState extends State<_NavSlot> {
+  static const _d = Duration(milliseconds: 420);
+  static const _widths = [0.0, 72.0, 236.0];
+  late var _shown = {widget.mode};
+  Timer? _prune;
+
+  @override
+  void didUpdateWidget(_NavSlot old) {
+    super.didUpdateWidget(old);
+    if (old.mode != widget.mode) {
+      _shown.add(widget.mode);
+      _prune?.cancel();
+      _prune = Timer(_d, () {
+        if (mounted) setState(() => _shown = {widget.mode});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _prune?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget layer(int mode, Widget Function() build) {
+      final on = widget.mode == mode;
+      return Positioned(
+        left: 0,
+        top: 0,
+        bottom: 0,
+        width: _widths[mode],
+        child: IgnorePointer(
+          ignoring: !on,
+          child: AnimatedOpacity(
+            duration: on ? _d : _d * 0.6,
+            curve: on ? const Interval(0.3, 1, curve: Curves.easeOut) : Curves.easeIn,
+            opacity: on ? 1 : 0,
+            child: build(),
+          ),
+        ),
+      );
+    }
+
+    return AnimatedContainer(
+      duration: _d,
+      curve: Curves.easeInOutCubic,
+      width: _widths[widget.mode],
+      child: ClipRect(
+        child: Stack(clipBehavior: Clip.none, children: [
+          if (_shown.contains(2)) layer(2, widget.sidebar),
+          if (_shown.contains(1)) layer(1, widget.rail),
+        ]),
+      ),
+    );
+  }
+}
 
 class _Sidebar extends StatelessWidget {
   const _Sidebar({
@@ -479,16 +608,49 @@ class _Sidebar extends StatelessWidget {
               ),
             ),
             Expanded(
-              child: ListView(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                children: [
-                  for (var i = 0; i < dests.length; i++)
-                    _NavItem(
-                      d: dests[i],
-                      selected: i == index,
-                      onTap: () => onSelect(i),
+                child: Stack(
+                  children: [
+                    // One highlight that glides to the selected entry.
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 380),
+                      curve: Curves.easeInOutCubic,
+                      top: index * _NavItem.step + 2,
+                      left: 0,
+                      right: 0,
+                      height: _NavItem.height,
+                      child: IgnorePointer(
+                        child: Container(
+                          decoration: BoxDecoration(
+                            gradient: m.accentSoft,
+                            borderRadius: BorderRadius.circular(kRadiusSmall),
+                          ),
+                          alignment: Alignment.centerLeft,
+                          padding: const EdgeInsets.only(left: 12),
+                          child: Container(
+                            width: 3,
+                            height: 18,
+                            decoration: BoxDecoration(
+                              gradient: m.accent,
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                        ),
+                      ),
                     ),
-                ],
+                    Column(
+                      children: [
+                        for (var i = 0; i < dests.length; i++)
+                          _NavItem(
+                            d: dests[i],
+                            selected: i == index,
+                            onTap: () => onSelect(i),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
             Padding(
@@ -511,6 +673,10 @@ class _NavItem extends StatefulWidget {
   final _Dest d;
   final bool selected;
   final VoidCallback onTap;
+
+  static const height = 44.0;
+  static const step = height + 4;
+
   @override
   State<_NavItem> createState() => _NavItemState();
 }
@@ -532,39 +698,30 @@ class _NavItemState extends State<_NavItem> {
           child: AnimatedContainer(
             curve: Curves.easeOutCubic,
             duration: const Duration(milliseconds: 160),
-            height: 44,
+            height: _NavItem.height,
             padding: const EdgeInsets.symmetric(horizontal: 12),
+            // The selected look is the sliding highlight behind; only hover here.
             decoration: BoxDecoration(
-              gradient: sel ? m.accentSoft : null,
-              color: sel ? null : (_hover ? m.panelHigh : Colors.transparent),
+              color: !sel && _hover ? m.panelHigh : Colors.transparent,
               borderRadius: BorderRadius.circular(kRadiusSmall),
             ),
             child: Row(
               children: [
-                AnimatedContainer(
-                  curve: Curves.easeOutCubic,
-                  duration: const Duration(milliseconds: 160),
-                  width: 3,
-                  height: sel ? 18 : 0,
-                  margin: const EdgeInsets.only(right: 10),
-                  decoration: BoxDecoration(
-                    gradient: m.accent,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
+                const SizedBox(width: 13),
                 Icon(
                   sel ? widget.d.selected : widget.d.icon,
                   size: 20,
                   color: sel ? cs.primary : m.muted,
                 ),
                 const SizedBox(width: 12),
-                Text(
-                  widget.d.label,
+                AnimatedDefaultTextStyle(
+                  duration: const Duration(milliseconds: 200),
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
                     color: sel ? cs.onSurface : m.muted,
                   ),
+                  child: Text(widget.d.label),
                 ),
               ],
             ),
@@ -575,6 +732,49 @@ class _NavItemState extends State<_NavItem> {
   }
 }
 
+/// A small round connect / disconnect button (sidebar card and rail).
+class _MiniPower extends StatelessWidget {
+  const _MiniPower({required this.s, this.size = 34});
+  final AppState s;
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    final m = Mimo.of(context);
+    final on = s.running;
+    final busy = s.busy || s.status.state == CoreState.starting || s.status.state == CoreState.stopping;
+    return Tooltip(
+      message: on ? tr('断开') : tr('连接'),
+      child: GestureDetector(
+        onTap: busy ? null : (on ? s.disconnect : s.connect),
+        child: MouseRegion(
+          cursor: busy ? SystemMouseCursors.basic : SystemMouseCursors.click,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              gradient: on ? m.accent : null,
+              color: on ? null : m.panelHigh,
+              border: Border.all(color: on ? Colors.transparent : m.border),
+              boxShadow: on ? [BoxShadow(color: m.glow.withValues(alpha: 0.45), blurRadius: 12)] : null,
+            ),
+            child: busy
+                ? Padding(
+                    padding: EdgeInsets.all(size * 0.28),
+                    child: CircularProgressIndicator(strokeWidth: 2, color: on ? Colors.white : m.muted),
+                  )
+                : Icon(Icons.power_settings_new_rounded, size: size * 0.5, color: on ? Colors.white : m.muted),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The sidebar's live card: state and a connect button, the exit in use,
+/// what is taken over (desktop), the speeds and their last minute.
 class _StatusCard extends StatelessWidget {
   const _StatusCard({required this.s});
   final AppState s;
@@ -582,12 +782,21 @@ class _StatusCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final on = s.running;
-    final busy =
-        s.busy ||
-        s.status.state == CoreState.starting ||
-        s.status.state == CoreState.stopping;
+    final g = s.primaryGroup;
+    final chain = g == null ? const <String>[] : s.chainOf(g.name);
+    final exit = chain.isEmpty ? null : chain.last;
+    final st = s.settings;
+    final capture = takeoverCapture(s);
+    final modes = [
+      if (TunService.supported) ...[
+        ('sys', tr('系统代理'), st.systemProxy, s.systemProxyActive),
+        ('proc', tr('进程'), capture == 'proc', s.tunStatus.proxify || (s.tunStatus.running && s.tunStatus.only)),
+        ('tun', 'TUN', capture == 'tun', s.tunStatus.running && !s.tunStatus.only),
+      ],
+    ];
+    TextStyle num = const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]);
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
       decoration: BoxDecoration(
         gradient: on ? m.accentSoft : null,
         color: on ? null : m.panelHigh,
@@ -602,47 +811,95 @@ class _StatusCard extends StatelessWidget {
               StatusDot(on: on),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  on ? tr('已连接') : tr('未连接'),
-                  style: const TextStyle(fontWeight: FontWeight.w700),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(on ? tr('已连接') : tr('未连接'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                    Text(
+                      exit ?? s.activeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: m.muted),
+                    ),
+                  ],
                 ),
               ),
-              SizedBox(
-                height: 28,
-                child: Switch(
-                  value: on,
-                  onChanged: busy
-                      ? null
-                      : (_) => on ? s.disconnect() : s.connect(),
-                ),
-              ),
+              _MiniPower(s: s),
             ],
           ),
+          if (modes.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            // What is taken over; tap one to switch it (same as on the home
+            // page). 系统代理 stands apart; 进程 and TUN share one track, only
+            // one of them lit.
+            Builder(builder: (context) {
+              final cs = Theme.of(context).colorScheme;
+              Widget pill((String, String, bool, bool) x, {BorderRadius? radius, bool framed = true}) {
+                final (id, label, want, active) = x;
+                return GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: s.busy ? null : () => toggleTakeover(context, s, id),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    height: framed ? 24 : 22,
+                    alignment: Alignment.center,
+                    // Running: filled. Chosen, not running yet: outlined.
+                    decoration: BoxDecoration(
+                      gradient: want && active ? m.accent : null,
+                      color: want && active ? null : (want ? cs.primary.withValues(alpha: 0.08) : Colors.transparent),
+                      borderRadius: radius ?? BorderRadius.circular(8),
+                      border: want && !active
+                          ? Border.all(color: cs.primary, width: 1.2)
+                          : framed
+                              ? Border.all(color: want ? Colors.transparent : m.border)
+                              : null,
+                    ),
+                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                      Flexible(
+                        child: Text(label,
+                            maxLines: 1,
+                            overflow: TextOverflow.fade,
+                            softWrap: false,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: want ? (active ? Colors.white : cs.primary) : m.muted,
+                            )),
+                      ),
+                    ]),
+                  ),
+                );
+              }
+
+              return Row(children: [
+                Expanded(child: pill(modes[0])),
+                const SizedBox(width: 8),
+                Expanded(
+                  flex: 2,
+                  child: Container(
+                    height: 24,
+                    padding: const EdgeInsets.all(1),
+                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: m.border)),
+                    child: Row(children: [
+                      Expanded(child: pill(modes[1], framed: false, radius: BorderRadius.circular(7))),
+                      Expanded(child: pill(modes[2], framed: false, radius: BorderRadius.circular(7))),
+                    ]),
+                  ),
+                ),
+              ]);
+            }),
+          ],
           const SizedBox(height: 10),
+          RateChart(s.trafficHistory, height: 34, showGrid: false),
+          const SizedBox(height: 6),
           Row(
             children: [
               Icon(Icons.arrow_upward_rounded, size: 14, color: Mimo.cyan),
               const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  fmtRate(s.traffic.up),
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
+              Expanded(child: Text(fmtRate(s.traffic.up), style: num)),
               Icon(Icons.arrow_downward_rounded, size: 14, color: Mimo.violet),
               const SizedBox(width: 4),
-              Expanded(
-                child: Text(
-                  fmtRate(s.traffic.down),
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              ),
+              Expanded(child: Text(fmtRate(s.traffic.down), style: num)),
             ],
           ),
         ],
@@ -657,6 +914,7 @@ class _StatusCard extends StatelessWidget {
 /// with its label.
 class _TabBar extends StatelessWidget {
   const _TabBar({
+    super.key,
     required this.dests,
     required this.index,
     required this.onSelect,
@@ -668,37 +926,43 @@ class _TabBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
+    // A tiny window (the mini Earth home): icons only, a thinner bar.
+    final sz = MediaQuery.sizeOf(context);
+    final tiny = sz.width < 300 || sz.height < 480;
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+        padding: tiny ? const EdgeInsets.fromLTRB(8, 2, 8, 6) : const EdgeInsets.fromLTRB(14, 4, 14, 10),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(26),
+          borderRadius: BorderRadius.circular(tiny ? 20 : 26),
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: Container(
-              height: 64,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              height: tiny ? 48 : 64,
               padding: const EdgeInsets.symmetric(horizontal: 6),
               decoration: BoxDecoration(
                 color: m.panel.withValues(alpha: 0.86),
-                borderRadius: BorderRadius.circular(26),
+                borderRadius: BorderRadius.circular(tiny ? 20 : 26),
                 border: Border.all(color: m.border),
               ),
               // The selected tab takes two shares of the width; the widths
               // animate, so the capsule glides to the new tab.
               child: LayoutBuilder(
                 builder: (context, c) {
-                  final unit = c.maxWidth / (dests.length + 1);
+                  final unit = c.maxWidth / (dests.length + (tiny ? 0 : 1));
                   return Row(
                     children: [
                       for (var i = 0; i < dests.length; i++)
                         AnimatedContainer(
                           duration: const Duration(milliseconds: 320),
                           curve: Curves.easeOutCubic,
-                          width: i == index ? unit * 2 : unit,
+                          width: i == index && !tiny ? unit * 2 : unit,
                           child: _TabItem(
                             d: dests[i],
                             selected: i == index,
+                            compact: tiny,
                             onTap: () => onSelect(i),
                           ),
                         ),
@@ -714,18 +978,25 @@ class _TabBar extends StatelessWidget {
   }
 }
 
-/// Landscape phone: the tab bar stood on its side, icons only, so the pages
-/// keep their full height.
+/// Landscape phone and narrow desktop windows: the tab bar stood on its
+/// side, icons only, so the pages keep their full height. One highlight
+/// glides between the entries; the connect button stays at the bottom, so
+/// it is reachable on every page however small the window.
 class _Rail extends StatelessWidget {
   const _Rail({
     super.key,
+    required this.s,
     required this.dests,
     required this.index,
     required this.onSelect,
   });
+  final AppState s;
   final List<_Dest> dests;
   final int index;
   final ValueChanged<int> onSelect;
+
+  static const _item = 46.0;
+  static const _step = _item + 8;
 
   @override
   Widget build(BuildContext context) {
@@ -747,34 +1018,69 @@ class _Rail extends StatelessWidget {
                 border: Border.all(color: m.border),
               ),
               child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  for (var i = 0; i < dests.length; i++)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Tooltip(
-                        message: dests[i].label,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () => onSelect(i),
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOutCubic,
-                            width: 46,
-                            height: 46,
-                            decoration: BoxDecoration(
-                              gradient: i == index ? m.accent : null,
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                            child: Icon(
-                              i == index ? dests[i].selected : dests[i].icon,
-                              size: 22,
-                              color: i == index ? Colors.white : m.muted,
-                            ),
+                  Expanded(
+                    child: Center(
+                      child: SingleChildScrollView(
+                        child: SizedBox(
+                          height: dests.length * _step,
+                          width: _item,
+                          child: Stack(
+                            children: [
+                              AnimatedPositioned(
+                                duration: const Duration(milliseconds: 380),
+                                curve: Curves.easeInOutCubic,
+                                top: index * _step + 4,
+                                left: 0,
+                                width: _item,
+                                height: _item,
+                                child: IgnorePointer(
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      gradient: m.accent,
+                                      borderRadius: BorderRadius.circular(16),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Column(
+                                children: [
+                                  for (var i = 0; i < dests.length; i++)
+                                    Padding(
+                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      child: Tooltip(
+                                        message: dests[i].label,
+                                        child: GestureDetector(
+                                          behavior: HitTestBehavior.opaque,
+                                          onTap: () => onSelect(i),
+                                          child: SizedBox(
+                                            width: _item,
+                                            height: _item,
+                                            child: TweenAnimationBuilder<double>(
+                                              tween: Tween(end: i == index ? 1 : 0),
+                                              duration: const Duration(milliseconds: 300),
+                                              curve: Curves.easeOutCubic,
+                                              builder: (context, t, _) => Icon(
+                                                i == index ? dests[i].selected : dests[i].icon,
+                                                size: 22,
+                                                color: Color.lerp(m.muted, Colors.white, t),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
                           ),
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(height: 6),
+                  _MiniPower(s: s, size: 42),
+                  const SizedBox(height: 4),
                 ],
               ),
             ),
@@ -790,9 +1096,13 @@ class _TabItem extends StatelessWidget {
     required this.d,
     required this.selected,
     required this.onTap,
+    this.compact = false,
   });
   final _Dest d;
   final bool selected;
+
+  /// Icon only (tiny windows).
+  final bool compact;
   final VoidCallback onTap;
   @override
   Widget build(BuildContext context) {
@@ -804,8 +1114,8 @@ class _TabItem extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
-          height: 44,
-          padding: EdgeInsets.symmetric(horizontal: selected ? 14 : 0),
+          height: compact ? 36 : 44,
+          padding: EdgeInsets.symmetric(horizontal: selected ? (compact ? 9 : 14) : 0),
           decoration: BoxDecoration(
             gradient: selected ? m.accent : null,
             borderRadius: BorderRadius.circular(18),
@@ -835,11 +1145,11 @@ class _TabItem extends StatelessWidget {
                     duration: const Duration(milliseconds: 320),
                     curve: Curves.easeOutCubic,
                     alignment: Alignment.centerLeft,
-                    widthFactor: selected ? 1 : 0,
+                    widthFactor: selected && !compact ? 1 : 0,
                     child: AnimatedOpacity(
                       curve: Curves.easeOutCubic,
                       duration: const Duration(milliseconds: 220),
-                      opacity: selected ? 1 : 0,
+                      opacity: selected && !compact ? 1 : 0,
                       child: Padding(
                         padding: const EdgeInsets.only(left: 6),
                         child: Text(

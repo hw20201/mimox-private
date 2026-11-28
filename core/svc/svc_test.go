@@ -97,13 +97,15 @@ type fakeEngine struct {
 	mu                    sync.Mutex
 	starts, reloads, stop int
 	fail                  error
+	last                  string
 }
 
 func (e *fakeEngine) Start([]byte) error { e.mu.Lock(); defer e.mu.Unlock(); e.starts++; return e.fail }
-func (e *fakeEngine) Reload([]byte) error {
+func (e *fakeEngine) Reload(b []byte) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.reloads++
+	e.last = string(b)
 	return e.fail
 }
 func (e *fakeEngine) Stop() { e.mu.Lock(); defer e.mu.Unlock(); e.stop++ }
@@ -247,4 +249,56 @@ func TestHandlerProxify(t *testing.T) {
 	if r := (&Handler{Engine: &fakeEngine{}}).Handle(Request{Cmd: "proxify", Tun: &req}); r.OK {
 		t.Fatal("proxify without a Proxifier")
 	}
+}
+
+// The process proxy on the TUN: programs without a rule go DIRECT.
+func TestBuildTunConfigOnly(t *testing.T) {
+	r := TunRequest{CorePort: 40000, User: "user12345", Pass: "pass12345", Only: true,
+		Rules: []Rule{{Kind: "path-wildcard", Pattern: `C:\Games\X\*`, Action: "core"}}}
+	b, err := BuildTunConfig(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Rules []string `yaml:"rules"`
+	}
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(cfg.Rules); cfg.Rules[n-1] != "MATCH,DIRECT" || cfg.Rules[n-2] != `PROCESS-PATH-WILDCARD,C:\Games\X\*,core` {
+		t.Fatalf("rules %v", cfg.Rules)
+	}
+	if _, err := executor.ParseWithBytes(b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Process proxy engine (protocol 4): "" and "ndis" are the same engine
+// (the field changing restarts it), others are refused, status says whether the NDIS driver answers.
+func TestHandlerProxifyEngine(t *testing.T) {
+	px := &fakeProxy{}
+	ndis := false
+	h := &Handler{Engine: &fakeEngine{}, Proxy: px, Dial: func(int) error { return nil }, NdisReady: func() bool { return ndis }}
+	req := okReq()
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req}); !r.OK || r.Engine != "ndis" {
+		t.Fatalf("default engine %+v", r)
+	}
+	req2 := req
+	req2.Engine = "ndis"
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req2}); !r.OK || r.Engine != "ndis" || px.starts != 2 || px.stops != 1 {
+		t.Fatalf("explicit engine %+v %+v", r, px)
+	}
+	bad := req
+	bad.Engine = "windivert" // removed in 0.6.8
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &bad}); r.OK {
+		t.Fatal("unknown engine accepted")
+	}
+	if r := h.Handle(Request{Cmd: "status"}); r.Ndis || r.Version != "4" {
+		t.Fatalf("status %+v", r)
+	}
+	ndis = true
+	if r := h.Handle(Request{Cmd: "status"}); !r.Ndis {
+		t.Fatal("ndis not reported")
+	}
+	h.Handle(Request{Cmd: "proxify_stop"})
 }

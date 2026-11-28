@@ -8,6 +8,10 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:drift/native.dart';
+
+import '../core_bridge/android_core.dart';
+import 'demo.dart';
 import '../core_bridge/core_controller.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../core_bridge/tun_service.dart';
@@ -39,8 +43,10 @@ class AppState extends ChangeNotifier {
   AppState._(this.db, this.repo, this.core, this.applier, this.settings, this.dataDir);
 
   static Future<AppState> open() async {
-    final dir = await getApplicationSupportDirectory();
-    final db = AppDb(driftDatabase(name: 'mimox'));
+    // --demo (app/demo.dart): a temporary folder and an in-memory database,
+    // never the user's own.
+    final dir = demoMode ? await Directory.systemTemp.createTemp('mimox-demo') : await getApplicationSupportDirectory();
+    final db = AppDb(demoMode ? NativeDatabase.memory() : driftDatabase(name: 'mimox'));
     final core = CoreController.create();
     final repo = ProfileRepo(db, dir, validator: core.validate);
     final settings = AppSettings(await SharedPreferences.getInstance());
@@ -124,6 +130,13 @@ class AppState extends ChangeNotifier {
   void _onStatus(CoreStatus s) {
     status = s;
     if (s.state == CoreState.error && s.error != null) lastError = s.error;
+    if (s.state == CoreState.running && api == null && !busy) {
+      // Started without this UI: the quick settings tile, at boot, or the
+      // UI process was restarted while the VPN kept running. Re-apply the
+      // same config (a hot reload) to get the node mapping and attach.
+      connectedSince ??= DateTime.now();
+      unawaited(reapply());
+    }
     if (s.state != CoreState.running) {
       _detach();
       // The core died or stopped: never leave the system pointing at it.
@@ -200,14 +213,24 @@ class AppState extends ChangeNotifier {
       return;
     }
     if (start) await prefetchRuleSets(this);
-    // Desktop TUN (M5): the core listens for the TUN service.
+    // Desktop TUN (M5) / process proxy (M6): the core listens for the
+    // service. The program rules apply in both: the process proxy takes
+    // over only their programs, the TUN routes their programs by them.
     final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
     final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
     final out = await applier.apply(
       p.id,
       managed: settings.managed,
       startRequest: start
-          ? (yaml) => StartRequest(configYaml: yaml, appMode: settings.appMode, apps: settings.apps, mtu: settings.tunMtu)
+          ? (yaml) => StartRequest(
+                configYaml: yaml,
+                appMode: settings.appMode,
+                apps: settings.apps,
+                mtu: settings.tunMtu,
+                allowBypass: settings.vpnAllowBypass,
+                bypassLan: settings.vpnBypassLan,
+                httpProxyPort: settings.vpnHttpProxy ? settings.mixedPort : 0,
+              )
           : null,
       extraListeners: plan?.listeners ?? const [],
     );
@@ -244,6 +267,10 @@ class AppState extends ChangeNotifier {
   final _tunPorts = TunPorts();
   TunStatus tunStatus = TunStatus.notInstalled;
 
+  /// The service's listener ports → the policy group each forces (to name
+  /// the target of a program's connection).
+  Map<int, String> tunPortGroups = const {};
+
   /// Rules whose forced group is not available, by rule id (SPEC §6.5.5:
   /// their programs are rejected until the user picks again).
   Map<int, String> tunProblems = const {};
@@ -251,7 +278,8 @@ class AppState extends ChangeNotifier {
   bool get _tunWanted => TunService.supported && (settings.desktopTun || settings.desktopProxify);
 
   Future<void> refreshTunStatus() async {
-    if (!TunService.supported) return;
+    // The demo never talks to the user's MimoX service.
+    if (!TunService.supported || demoMode) return;
     try {
       tunStatus = await tunService.status();
     } catch (e) {
@@ -262,7 +290,7 @@ class AppState extends ChangeNotifier {
 
   /// Starts, updates or stops the service's TUN to match the settings.
   Future<void> _syncTun(int profileId, TunPlan? plan, List<ProcessRule> rules) async {
-    if (!TunService.supported) return;
+    if (!TunService.supported || demoMode) return;
     if (plan == null) {
       await _stopTun();
       return;
@@ -272,21 +300,31 @@ class AppState extends ChangeNotifier {
         if (g is Map) '${g['name']}',
     };
     final mapped = svcRules(rules, profileId: profileId, groups: groups, groupPorts: plan.groupPorts);
+    tunPortGroups = {for (final e in plan.groupPorts.entries) e.value: e.key};
     tunProblems = mapped.problems;
+    if (_svcEngine == 'proxify' && !await TunService.ndisInstalled()) {
+      lastError = tr('进程代理需要 Windows Packet Filter 驱动');
+      _takeoverNeeds.add('ndis');
+      notifyListeners();
+      return;
+    }
     try {
       tunStatus = await tunService.start(
         corePort: plan.corePort,
         user: plan.user,
         pass: plan.pass,
-        rules: [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port)],
+        rules: [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)],
         stack: settings.desktopTunStack,
         ipv6: settings.ipv6,
-        proxify: !settings.desktopTun && settings.desktopProxify,
+        proxify: _svcEngine == 'proxify',
       );
       if (!tunStatus.installed) {
-        lastError = tr('TUN 服务没有安装：在「设置 → TUN 与按程序分流」里安装');
+        lastError = tr('服务没有安装：选 TUN 或进程代理时会提示安装');
+        _takeoverNeeds.add('service');
       } else if (tunStatus.error != null) {
         lastError = tr('TUN：{0}', [tunStatus.error]);
+      } else if (tunStatus.outdated) {
+        lastError = tr('MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务');
       }
     } catch (e) {
       lastError = tr('TUN：{0}', ['$e']);
@@ -295,29 +333,45 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _stopTun() async {
+    if (demoMode) return;
     if (!TunService.supported || !(tunStatus.running || tunStatus.proxify)) return;
     try {
       tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
     } catch (_) {}
   }
 
-  /// Turns the process proxy without TUN on or off (M6a preview).
-  Future<void> setDesktopProxify(bool on) async {
-    await _stopTun();
-    settings.desktopProxify = on;
-    if (on) settings.desktopTun = false;
+  /// What the service runs for the current choices: the TUN (with the
+  /// program rules when 进程代理 is also on), the process proxy alone, or
+  /// nothing. The two capture the same packets, so the service runs one.
+  String get _svcEngine => !TunService.supported
+      ? 'none'
+      : settings.desktopTun
+          ? 'tun'
+          : settings.desktopProxify
+              ? 'proxify'
+              : 'none';
+
+  Future<void> _setTakeover(void Function() change) async {
+    final before = _svcEngine;
+    change();
+    // Switching between TUN and process proxy: stop the old one first.
+    if (before != _svcEngine) await _stopTun();
     await reapply();
     await refreshTunStatus();
   }
 
-  /// Turns the desktop TUN on or off (applies right away when connected).
-  Future<void> setDesktopTun(bool on) async {
-    await _stopTun();
-    settings.desktopTun = on;
-    if (on) settings.desktopProxify = false;
-    await reapply();
-    await refreshTunStatus();
-  }
+  /// 进程代理: only the programs in the rules are taken over. It and the
+  /// TUN capture the same packets, so turning one on turns the other off.
+  Future<void> setDesktopProxify(bool on) => setDesktopCapture(on ? 'proc' : 'off');
+
+  /// TUN: every program goes through MimoX (applies right away when connected).
+  Future<void> setDesktopTun(bool on) => setDesktopCapture(on ? 'tun' : 'off');
+
+  /// 'off', 'proc' or 'tun': the one engine the service runs.
+  Future<void> setDesktopCapture(String mode) => _setTakeover(() {
+        settings.desktopTun = mode == 'tun';
+        settings.desktopProxify = mode == 'proc';
+      });
 
   /// After the per-program rules changed.
   Future<void> processRulesChanged() async {
@@ -384,6 +438,16 @@ class AppState extends ChangeNotifier {
     unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
   }
 
+  /// A display setting changed (no reload needed): redraw the pages.
+  void displayChanged() => notifyListeners();
+
+  /// After a node's favourite / hidden flag changed: the 代理 page reads them
+  /// from [nodeByName].
+  Future<void> reloadNodeIndex() async {
+    await _loadNodeIndex();
+    notifyListeners();
+  }
+
   Future<void> _loadNodeIndex() async {
     final g = gen;
     if (g == null) return;
@@ -399,7 +463,24 @@ class AppState extends ChangeNotifier {
     final (g, d) = await a.proxies();
     groups = g;
     delays = {...delays, ...d};
+    _syncCard();
     notifyListeners();
+  }
+
+  String? _cardSent;
+
+  /// Android: the notification card switches nodes in the exit group (its
+  /// own node members, not sub-groups or DIRECT / REJECT).
+  void _syncCard() {
+    final c = core;
+    if (c is! AndroidCore) return;
+    final g = primaryGroup;
+    final names = {for (final x in groups) x.name};
+    final nodes = g == null ? const <String>[] : [for (final m in g.members) if (!names.contains(m) && !builtinOutbounds.contains(m)) m];
+    final key = g == null || nodes.isEmpty ? '' : '${g.name}\n${nodes.join('\n')}';
+    if (key == _cardSent) return;
+    _cardSent = key;
+    c.setCard(key.isEmpty ? null : g!.name, nodes);
   }
 
   /// SPEC §3.6: select through the API and remember the choice by node id.
@@ -457,6 +538,10 @@ class AppState extends ChangeNotifier {
       if (y == null) return;
       final sels = await repo.selections(p.id);
       final proxyNames = [for (final x in (y['proxies'] as List? ?? const [])) if (x is Map) '${x['name']}'];
+      _offlineProxies = {
+        for (final x in (y['proxies'] as List? ?? const []))
+          if (x is Map) '${x['name']}': Map<String, Object?>.from(x),
+      };
       final out2 = <ProxyGroup>[];
       for (final x in (y['proxy-groups'] as List? ?? const [])) {
         if (x is! Map) continue;
@@ -500,10 +585,65 @@ class AppState extends ChangeNotifier {
     await refreshGroups();
   }
 
+  /// Specs of the current profile's proxies, by name, for testing while
+  /// disconnected (from the config built for the offline groups).
+  Map<String, Map<String, Object?>> _offlineProxies = const {};
+
+  /// Tests proxies without connecting: the core builds each one on its
+  /// own and fetches the test URL through it. Xray nodes (they need the
+  /// running plugin) and chains are left untested.
+  Future<void> _testOffline(Iterable<String> names) async {
+    if (_offlineProxies.isEmpty) await loadOfflineGroups();
+    final specs = <Map<String, Object?>>[];
+    for (final n in names.toSet()) {
+      final p = _offlineProxies[n];
+      if (p == null || p['dialer-proxy'] != null) continue;
+      // The Xray plugin's local socks entry: only alive while connected.
+      if (p['type'] == 'socks5' && (p['server'] == '127.0.0.1' || p['server'] == 'localhost')) continue;
+      specs.add(p);
+    }
+    if (specs.isEmpty) return;
+    final ids = [for (final p in specs) '${p['name']}'];
+    testing.addAll(ids);
+    notifyListeners();
+    try {
+      final r = await core.call({
+        'method': 'delay',
+        'proxies': specs,
+        'url': settings.testUrl,
+        'timeoutMs': settings.testTimeoutMs,
+        'concurrency': settings.testConcurrency.clamp(1, 64),
+      });
+      final d = r['delays'];
+      if (d is Map) {
+        for (final n in ids) {
+          delays[n] = (d[n] as num?)?.toInt() ?? -1;
+        }
+      } else if (r['error'] != null) {
+        lastError = tr('测速失败：{0}', [r['error']]);
+      }
+    } catch (e) {
+      lastError = tr('测速失败：{0}', ['$e']);
+    } finally {
+      testing.removeAll(ids);
+      notifyListeners();
+    }
+  }
+
   /// F-PRX-3: tests a group (all members at once) or a single proxy.
   Future<void> testGroup(ProxyGroup g) async {
     final a = api;
-    if (a == null) return;
+    if (a == null) {
+      testing.add(g.name);
+      notifyListeners();
+      try {
+        await _testOffline(g.members);
+      } finally {
+        testing.remove(g.name);
+        notifyListeners();
+      }
+      return;
+    }
     testing.add(g.name);
     notifyListeners();
     try {
@@ -521,7 +661,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> testOne(String proxy) async {
     final a = api;
-    if (a == null) return;
+    if (a == null) return _testOffline([proxy]);
     testing.add(proxy);
     notifyListeners();
     try {
@@ -538,6 +678,12 @@ class AppState extends ChangeNotifier {
 
   /// Short messages for the user, shown as a snack bar by the home shell.
   final _notices = StreamController<String>.broadcast();
+
+  /// The chosen takeover cannot start: 'service' (not installed) or 'ndis'
+  /// (the process proxy's driver is missing). The shell offers to install
+  /// it right away, instead of the connection failing quietly.
+  final _takeoverNeeds = StreamController<String>.broadcast();
+  Stream<String> get takeoverNeeds => _takeoverNeeds.stream;
   Stream<String> get notices => _notices.stream;
 
   bool _autoEngineBusy = false;
@@ -679,6 +825,7 @@ class AppState extends ChangeNotifier {
 
   /// Tests a set of proxies a few at a time.
   Future<void> testMany(List<String> names) async {
+    if (api == null) return _testOffline(names);
     final k = settings.testConcurrency.clamp(1, 64);
     for (var i = 0; i < names.length; i += k) {
       await Future.wait([for (final n in names.skip(i).take(k)) testOne(n)]);

@@ -10,6 +10,7 @@ import '../domain/generator.dart' show defaultDns;
 import '../domain/yaml_writer.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// F-SET-2 (P1) DNS editing and F-SET-3 sniffer / TUN stack / MTU.
 class DnsTunPage extends ConsumerStatefulWidget {
@@ -58,7 +59,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
     final st = ref.watch(settingsProvider);
     return Scaffold(
       appBar: AppBar(title: Text(tr('DNS 与 TUN'))),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
           const SectionTitle('DNS'),

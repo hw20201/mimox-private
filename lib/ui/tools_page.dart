@@ -16,6 +16,8 @@ import 'rules_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
+import 'android_vpn.dart';
 
 /// SPEC §7 工具 (standard mode and up).
 class ToolsPage extends ConsumerWidget {
@@ -34,7 +36,7 @@ class ToolsPage extends ConsumerWidget {
           trailing: const Icon(Icons.chevron_right_rounded),
           onTap: () => push(context, page),
         );
-    return ListView(
+    return AdaptiveListView(
       padding: const EdgeInsets.only(top: 8, bottom: 24),
       children: [
         SettingsGroup(
@@ -113,142 +115,6 @@ class ToolsPage extends ConsumerWidget {
           ],
         ),
       ],
-    );
-  }
-}
-
-// ================================================================ per-app (F-RUN-4)
-
-class PerAppPage extends ConsumerStatefulWidget {
-  const PerAppPage({super.key});
-  @override
-  ConsumerState<PerAppPage> createState() => _PerAppPageState();
-}
-
-class _PerAppPageState extends ConsumerState<PerAppPage> {
-  late AppMode _mode;
-  late Set<String> _sel;
-  List<InstalledApp>? _apps;
-  String _q = '';
-  bool _system = false;
-
-  @override
-  void initState() {
-    super.initState();
-    final st = ref.read(settingsProvider);
-    _mode = st.appMode;
-    _sel = {...st.apps};
-    ref.read(appStateProvider).core.listApps().then((a) {
-      if (mounted) {
-        setState(() => _apps = a..sort((x, y) => x.label.compareTo(y.label)));
-      }
-    });
-  }
-
-  Future<void> _save() async {
-    if (_mode == AppMode.allow && _sel.isEmpty) {
-      snack(context, tr('白名单至少要选一个应用'));
-      return;
-    }
-    final s = ref.read(appStateProvider);
-    s.settings
-      ..appMode = _mode
-      ..apps = _sel.toList();
-    if (s.running &&
-        await confirm(
-          context,
-          tr('重新连接？'),
-          tr('分应用设置要重建 VPN 才生效，会断开几秒。'),
-          ok: tr('重新连接'),
-        )) {
-      await s.disconnect();
-      await s.connect();
-    }
-    if (mounted) Navigator.pop(context);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final q = _q.toLowerCase();
-    final apps =
-        [
-          for (final a in _apps ?? const <InstalledApp>[])
-            if ((_system || !a.system || _sel.contains(a.package)) &&
-                (q.isEmpty ||
-                    a.label.toLowerCase().contains(q) ||
-                    a.package.contains(q)))
-              a,
-        ]..sort(
-          (a, b) =>
-              (_sel.contains(b.package) ? 1 : 0) -
-              (_sel.contains(a.package) ? 1 : 0),
-        );
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('分应用代理')),
-        actions: [TextButton(onPressed: _save, child: Text(tr('保存')))],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: SegmentedButton<AppMode>(
-              segments: [
-                ButtonSegment(value: AppMode.all, label: Text(tr('全部'))),
-                ButtonSegment(value: AppMode.deny, label: Text(tr('黑名单'))),
-                ButtonSegment(value: AppMode.allow, label: Text(tr('白名单'))),
-              ],
-              selected: {_mode},
-              onSelectionChanged: (v) => setState(() => _mode = v.single),
-            ),
-          ),
-          if (_mode != AppMode.all) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      decoration: InputDecoration(
-                        prefixIcon: Icon(Icons.search),
-                        hintText: tr('搜索应用'),
-                        isDense: true,
-                      ),
-                      onChanged: (v) => setState(() => _q = v.trim()),
-                    ),
-                  ),
-                  FilterChip(
-                    label: Text(tr('系统应用')),
-                    selected: _system,
-                    onSelected: (v) => setState(() => _system = v),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: _apps == null
-                  ? const Center(child: CircularProgressIndicator())
-                  : ListView.builder(
-                      itemCount: apps.length,
-                      itemBuilder: (context, i) => CheckboxListTile(
-                        value: _sel.contains(apps[i].package),
-                        title: Text(apps[i].label),
-                        subtitle: Text(
-                          apps[i].package,
-                          style: const TextStyle(fontSize: 11),
-                        ),
-                        onChanged: (v) => setState(
-                          () => v!
-                              ? _sel.add(apps[i].package)
-                              : _sel.remove(apps[i].package),
-                        ),
-                      ),
-                    ),
-            ),
-          ] else
-            Expanded(child: Empty(Icons.apps, tr('所有应用都走代理（MimoX 自身除外）'))),
-        ],
-      ),
     );
   }
 }

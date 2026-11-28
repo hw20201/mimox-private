@@ -44,16 +44,21 @@ class ProcessRule {
     this.targetProfileId,
     this.targetGroup,
     this.enabled = true,
+    this.children = false,
   });
   final int id;
   final String matchKind, pattern, action;
   final int? targetProfileId;
   final String? targetGroup;
   final bool enabled;
+
+  /// Programs this one starts (and theirs) follow the same rule (SPEC
+  /// §6.5.4): a launcher starting the game from another folder.
+  final bool children;
 }
 
 /// A rule for the service (core/svc Rule).
-typedef SvcRule = ({String kind, String pattern, String action, int? port});
+typedef SvcRule = ({String kind, String pattern, String action, int? port, bool children});
 
 String svcKind(String matchKind) => switch (matchKind) {
       'exe_path' => 'path',
@@ -85,11 +90,11 @@ Set<String> forcedGroups(List<ProcessRule> rules, int profileId) => {
     final kind = svcKind(r.matchKind);
     switch (r.action) {
       case 'follow_rules':
-        out.add((kind: kind, pattern: r.pattern, action: 'core', port: null));
+        out.add((kind: kind, pattern: r.pattern, action: 'core', port: null, children: r.children));
       case 'direct':
-        out.add((kind: kind, pattern: r.pattern, action: 'direct', port: null));
+        out.add((kind: kind, pattern: r.pattern, action: 'direct', port: null, children: r.children));
       case 'reject':
-        out.add((kind: kind, pattern: r.pattern, action: 'reject', port: null));
+        out.add((kind: kind, pattern: r.pattern, action: 'reject', port: null, children: r.children));
       case 'force_group':
         final g = r.targetGroup;
         final port = g == null ? null : groupPorts[g];
@@ -101,8 +106,8 @@ Set<String> forcedGroups(List<ProcessRule> rules, int profileId) => {
           problems[r.id] = tr('策略组「{0}」没有可用的本地端口', [g]);
         }
         out.add(problems.containsKey(r.id)
-            ? (kind: kind, pattern: r.pattern, action: 'reject', port: null)
-            : (kind: kind, pattern: r.pattern, action: 'listener', port: port));
+            ? (kind: kind, pattern: r.pattern, action: 'reject', port: null, children: r.children)
+            : (kind: kind, pattern: r.pattern, action: 'listener', port: port, children: r.children));
     }
   }
   return (rules: out, problems: problems);

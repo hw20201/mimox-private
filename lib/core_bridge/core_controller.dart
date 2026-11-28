@@ -19,8 +19,21 @@ class CoreStatus {
 enum AppMode { all, deny, allow }
 
 class StartRequest {
-  const StartRequest({required this.configYaml, this.appMode = AppMode.all, this.apps = const [], this.mtu = 9000});
+  const StartRequest({
+    required this.configYaml,
+    this.appMode = AppMode.all,
+    this.apps = const [],
+    this.mtu = 9000,
+    this.allowBypass = false,
+    this.bypassLan = false,
+    this.httpProxyPort = 0,
+  });
   final int mtu;
+
+  /// Android VPN options (设置 → VPN): apps may bind around the VPN; private
+  /// ranges stay outside it; the VPN carries an HTTP proxy (0 = none).
+  final bool allowBypass, bypassLan;
+  final int httpProxyPort;
   final String configYaml;
   final AppMode appMode;
   final List<String> apps;

@@ -1,6 +1,7 @@
 // The 0.5-compatible APIs of tray_manager / window_manager (legacy.dart):
 // a supported bridge; moving to their native API is a later clean-up.
 // ignore_for_file: deprecated_member_use
+import '../ui/compact_home.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -29,6 +30,12 @@ class DesktopShell with TrayListener, WindowListener {
     windowManager.addListener(this);
     // The close button is ours: hide to the tray, or quit cleanly.
     await windowManager.setPreventClose(true);
+    // The pages draw their own title bar (ui/desktop_frame.dart), so the
+    // window has no light strip above a dark page.
+    await windowManager.setTitleBarStyle(TitleBarStyle.hidden);
+    // Below the pages' smallest size the compact panel takes over
+    // (ui/compact_home.dart); the window never gets smaller than it.
+    await windowManager.setMinimumSize(compactMinSize);
     trayManager.addListener(this);
     await trayManager.setIcon('assets/icon/tray.ico');
     await trayManager.setToolTip('MimoX');

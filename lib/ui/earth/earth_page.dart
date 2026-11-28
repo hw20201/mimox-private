@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,11 +14,14 @@ import '../../domain/geo_region.dart';
 import '../../domain/mmdb.dart';
 import '../../l10n/l10n.dart';
 import '../common.dart';
-import '../profiles_page.dart';
 import '../shell.dart';
 import '../theme.dart';
+import '../takeover.dart';
+import '../../core_bridge/tun_service.dart';
 import '../widgets.dart';
 import 'flip.dart';
+import '../segments.dart';
+import '../profile_picker.dart';
 import 'globe.dart';
 
 /// Earth mode home (replaces the old simple mode): the nodes of the default
@@ -92,8 +97,67 @@ class _EarthPageState extends ConsumerState<EarthPage> {
   ({double lat, double lon})? _focus;
   String? _lastLeaf;
   final _globeKey = GlobalKey();
-  bool? _lastWide;
+  final _pageKey = GlobalKey();
+  String? _lastWide;
   int _layoutSwitches = 0;
+
+  /// The stacked bottom panel, measured after each frame: deciding whether
+  /// the globe gets more room side by side needs its real height.
+  final _panelKey = GlobalKey();
+  double _panelH = 300;
+
+  /// Side by side because the window is too short for the stacked globe
+  /// (kept with some slack, so it does not flap at the boundary).
+  bool _roomWide = false;
+
+  /// Stacked and short: the stats strip folds away so the globe keeps a
+  /// usable size (with slack, so it does not flap).
+  bool _tight = false;
+
+  /// How much the home shows (stacked): [_Density.full], a [_Density.compact]
+  /// panel once the full one would squeeze the globe, and [_Density.mini] -
+  /// only the switch, the node and the speed - when even that does not fit.
+  _Density _density = _Density.full;
+
+  /// Panel heights last measured in each density (the decisions need the
+  /// height of the one not shown).
+  /// First guesses until measured: the desktop panel has the takeover row.
+  double _fullPanelH = TunService.supported ? 400 : 280;
+  double _compactPanelH = TunService.supported ? 230 : 190;
+
+  void _measurePanel() {
+    final h = _panelKey.currentContext?.size?.height;
+    if (h == null || h <= 0) return;
+    if (_density == _Density.full) _fullPanelH = h;
+    if (_density == _Density.compact) _compactPanelH = h;
+    if ((h - _panelH).abs() > 4) setState(() => _panelH = h);
+  }
+
+  /// With slack both ways, so a window resized slowly does not flap.
+  _Density _pickDensity(Size page, Size screen) {
+    if (page.isEmpty) return _density;
+    final landscape = screen.width > screen.height;
+    // Mini: a sliver of a window. A landscape phone keeps the side panel.
+    final tinyIn = page.width < 250 || (!landscape && page.height < 400);
+    final tinyOut = page.width > 280 && (landscape || page.height > 440);
+    // What the globe gets above each panel (stats strip folded).
+    final want = math.min(page.width - 48, 260.0) * 0.75;
+    final fullRoom = page.height - 72 - _fullPanelH;
+    final compactRoom = page.height - 72 - _compactPanelH;
+    final miniFromCompact = !landscape && compactRoom < 110;
+    final compactBack = landscape || compactRoom > 150;
+    switch (_density) {
+      case _Density.mini:
+        if (!tinyOut || !compactBack) return _Density.mini;
+        return fullRoom > want + 40 ? _Density.full : _Density.compact;
+      case _Density.compact:
+        if (tinyIn || miniFromCompact) return _Density.mini;
+        return fullRoom > want + 40 ? _Density.full : _Density.compact;
+      case _Density.full:
+        if (tinyIn || miniFromCompact) return _Density.mini;
+        return fullRoom < want ? _Density.compact : _Density.full;
+    }
+  }
 
   @override
   void initState() {
@@ -136,7 +200,9 @@ class _EarthPageState extends ConsumerState<EarthPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) => _build(context, c.biggest));
+
+  Widget _build(BuildContext context, Size page) {
     final s = ref.watch(appStateProvider);
     final g = s.primaryGroup;
     final leaves = g == null ? const <String>[] : s.leavesOf(g.name);
@@ -167,17 +233,49 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     // Globe on the left, controls on the right: desktop, tablets, and any
     // phone on its side (stacked, the globe would get no height at all).
     final size = MediaQuery.sizeOf(context);
-    final wide =
-        isWideLayout(context) || isLandscapePhone(context) || size.width >= 720;
     final short = size.height < 560;
     final panelWidth = size.width >= 1000
         ? 360.0
         : (size.width * 0.42).clamp(280.0, 360.0);
+    // A near-square window: stacked, the panel would leave the globe a
+    // sliver; side by side it gets the whole height. Whichever gives the
+    // bigger globe wins (with slack either way, so it does not flap).
+    final stackedRoomy = size.width >= 520;
+    final stackedStats = !stackedRoomy || size.height >= 760;
+    final topH = 72.0 + (stackedStats ? 96 : 0);
+    final stackedD = math.min(page.width - 32, page.height - topH - _fullPanelH);
+    final sideD = math.min(page.width - panelWidth, page.height);
+    if (!page.isEmpty && page.width - panelWidth >= 200) {
+      _roomWide = _roomWide ? sideD > stackedD * 0.9 : sideD > stackedD * 1.15;
+    } else {
+      _roomWide = false;
+    }
+    var wide = isWideLayout(context) || size.width > size.height || _roomWide;
+    // Narrow enough for the stacked layout to need it (or a sliver of a
+    // window either way): a lighter panel, or just the essentials.
+    _density = _pickDensity(page, size);
+    if (_density == _Density.mini) wide = false;
+    if (wide && _density == _Density.compact) _density = _Density.full;
+    final dense = _density == _Density.compact;
+    // A portrait window or tablet: stacked, but the panel floats at a
+    // readable width instead of stretching, and the globe gets the height.
+    final roomy = !wide && stackedRoomy;
+    // Stacked: what the globe would get with the strip. Too little, and the
+    // strip folds away; still too little, and the globe reaches in behind
+    // the panel's top (below) instead of shrinking to a dot.
+    final globeMin = math.min(page.width - 48, 220.0);
+    final withStrip = page.height - 72 - 96 - _panelH;
+    _tight = _tight ? withStrip < globeMin + 24 : withStrip < globeMin;
+    final stats = (!roomy || size.height >= 760) && !_tight;
+    if (!wide && _density != _Density.mini) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => mounted ? _measurePanel() : null);
+    }
     // Same globe in both layouts (GlobalKey): turning the phone keeps it and
     // glides it to its new place.
     final globe = FlipOnLayout(
       key: _globeKey,
       layout: wide,
+      anchor: _pageKey,
       builder: (context, overlay) => Globe(
         pins: pins,
         home: _home,
@@ -187,24 +285,28 @@ class _EarthPageState extends ConsumerState<EarthPage> {
         onPinTap: (id) => _openRegion(s, regions.firstWhere((r) => r.id == id)),
       ),
     );
-    if (_lastWide != null && _lastWide != wide) _layoutSwitches++;
-    _lastWide = wide;
+    // Panels re-enter on any arrangement change (side by side, stacked,
+    // floating card).
+    final arrangement = '$wide/$roomy/${_density.name}';
+    if (_lastWide != null && _lastWide != arrangement) _layoutSwitches++;
+    _lastWide = arrangement;
     // Panels of the new layout fade and slide in while the globe moves.
     Widget panel(Widget w, {Offset from = const Offset(0, 24)}) => _FadeIn(
-      key: ValueKey('$wide/$_layoutSwitches'),
+      key: ValueKey('$arrangement/$_layoutSwitches'),
       animate: _layoutSwitches > 0,
       from: from,
       child: w,
     );
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
+      key: _pageKey,
       // Light status bar icons over space.
       value: SystemUiOverlayStyle.light.copyWith(
         statusBarColor: Colors.transparent,
       ),
       child: Theme(
         // Space is always dark, whatever the app theme.
-        data: buildMimoTheme(Brightness.dark),
+        data: buildMimoTheme(Brightness.dark, space: true),
         child: Builder(
           builder: (context) {
             final bg = Container(
@@ -217,6 +319,29 @@ class _EarthPageState extends ConsumerState<EarthPage> {
               ),
               child: const StarField(),
             );
+            if (_density == _Density.mini) {
+              return Stack(
+                children: [
+                  Positioned.fill(child: bg),
+                  Positioned.fill(
+                    child: panel(
+                      _MiniHome(
+                        s: s,
+                        leaf: leaf,
+                        region: selRegion,
+                        onNode: regions.isEmpty
+                            ? null
+                            : () => _openRegion(
+                                s,
+                                regions.firstWhere((r) => selRegion != null && r.id == selRegion.code, orElse: () => regions.first),
+                              ),
+                      ),
+                      from: const Offset(0, 16),
+                    ),
+                  ),
+                ],
+              );
+            }
             if (wide) {
               return Row(
                 children: [
@@ -273,21 +398,78 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                         from: const Offset(0, -16),
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                      child: panel(
-                        _StatsStrip(s: s),
-                        from: const Offset(0, -16),
+                    // Folds away (and back) when the window gets too short,
+                    // the globe gliding into the room it leaves.
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 380),
+                      switchInCurve: Curves.easeInOutCubic,
+                      switchOutCurve: Curves.easeInOutCubic,
+                      transitionBuilder: (c, a) => SizeTransition(
+                        sizeFactor: a,
+                        alignment: Alignment.topCenter,
+                        child: FadeTransition(opacity: a, child: c),
+                      ),
+                      child: stats
+                            ? Padding(
+                                key: const ValueKey('stats'),
+                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(maxWidth: 640),
+                                    child: panel(
+                                      _StatsStrip(s: s),
+                                      from: const Offset(0, -16),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : const SizedBox(key: ValueKey('no-stats'), width: double.infinity),
+                    ),
+                    Expanded(
+                      child: LayoutBuilder(
+                        builder: (context, k) {
+                          final h = k.maxHeight;
+                          final min = math.min(k.maxWidth - 48, 220.0);
+                          // At least 55 % of the globe stays above the panel.
+                          final d = h >= min ? h : math.min(min, h / 0.55);
+                          return OverflowBox(
+                            alignment: Alignment.topCenter,
+                            minHeight: d,
+                            maxHeight: d,
+                            child: globe,
+                          );
+                        },
                       ),
                     ),
-                    Expanded(child: globe),
                     panel(
-                      _BottomPanel(
-                        s: s,
-                        regions: regions,
-                        leaf: leaf,
-                        best: (n) => _best(s, n),
-                        onRegion: (r) => _openRegion(s, r),
+                      KeyedSubtree(
+                        key: _panelKey,
+                        child: roomy
+                          ? Padding(
+                              padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.paddingOf(context).bottom),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 580),
+                                  child: _BottomPanel(
+                                    s: s,
+                                    regions: regions,
+                                    leaf: leaf,
+                                    best: (n) => _best(s, n),
+                                    onRegion: (r) => _openRegion(s, r),
+                                    floating: true,
+                                    dense: dense,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : _BottomPanel(
+                              s: s,
+                              regions: regions,
+                              leaf: leaf,
+                              best: (n) => _best(s, n),
+                              onRegion: (r) => _openRegion(s, r),
+                              dense: dense,
+                            ),
                       ),
                     ),
                   ],
@@ -387,9 +569,9 @@ class _TopBar extends StatelessWidget {
           shape: StadiumBorder(
             side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
           ),
-          child: InkWell(
+          child: Builder(builder: (context) => InkWell(
             customBorder: const StadiumBorder(),
-            onTap: () => push(context, const ProfilesPageRoute()),
+            onTap: () => showProfilePicker(context),
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
               child: Row(
@@ -416,7 +598,7 @@ class _TopBar extends StatelessWidget {
                 ],
               ),
             ),
-          ),
+          )),
         ),
       ],
     );
@@ -432,6 +614,8 @@ class _BottomPanel extends StatelessWidget {
     required this.leaf,
     required this.best,
     required this.onRegion,
+    this.floating = false,
+    this.dense = false,
   });
   final AppState s;
   final List<RegionNodes> regions;
@@ -439,35 +623,99 @@ class _BottomPanel extends StatelessWidget {
   final int? Function(List<String>) best;
   final ValueChanged<RegionNodes> onRegion;
 
+  /// Short windows: thinner rows, icons for the takeover, no captions, a
+  /// smaller orb - the globe keeps its size instead.
+  final bool dense;
+
+  /// A card floating over space (portrait windows, tablets): rounded all
+  /// round, the orb beside the controls so the globe keeps the height.
+  final bool floating;
+
   @override
   Widget build(BuildContext context) {
+    final radius = floating ? BorderRadius.circular(28) : const BorderRadius.vertical(top: Radius.circular(28));
+    final edge = BorderSide(color: Colors.white.withValues(alpha: 0.10));
+    final controls = [
+      _EarthMode(s: s),
+      if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
+    ];
+    if (dense) {
+      return ClipRRect(
+        borderRadius: radius,
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0C0E15).withValues(alpha: 0.78),
+              borderRadius: radius,
+              border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: _CurrentNode(s: s, leaf: leaf, dense: true)),
+                    const SizedBox(width: 10),
+                    _Orb(s: s, size: 58),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                _EarthMode(s: s, dense: true),
+                if (TunService.supported) ...[const SizedBox(height: 8), TakeoverModes(s: s, dense: true)],
+                const SizedBox(height: 8),
+                _RegionChips(s: s, regions: regions, best: best, onRegion: onRegion, height: 32),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      borderRadius: radius,
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
         child: Container(
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
           decoration: BoxDecoration(
             color: const Color(0xFF0C0E15).withValues(alpha: 0.78),
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-            border: Border(
-              top: BorderSide(color: Colors.white.withValues(alpha: 0.10)),
-            ),
+            borderRadius: radius,
+            border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: _CurrentNode(s: s, leaf: leaf),
-                  ),
-                  const SizedBox(width: 12),
-                  _Orb(s: s, size: 84),
-                ],
-              ),
-              const SizedBox(height: 12),
-              _EarthMode(s: s),
+              if (floating)
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _CurrentNode(s: s, leaf: leaf),
+                          const SizedBox(height: 12),
+                          ...controls,
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 18),
+                    _Orb(s: s, size: 96),
+                  ],
+                )
+              else ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: _CurrentNode(s: s, leaf: leaf),
+                    ),
+                    const SizedBox(width: 12),
+                    _Orb(s: s, size: 84),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                ...controls,
+              ],
               const SizedBox(height: 12),
               _RegionChips(
                 s: s,
@@ -503,13 +751,36 @@ class _Orb extends StatelessWidget {
 }
 
 class _CurrentNode extends StatelessWidget {
-  const _CurrentNode({required this.s, required this.leaf});
+  const _CurrentNode({required this.s, required this.leaf, this.dense = false});
   final AppState s;
   final String? leaf;
+
+  /// One line: badge, name, delay (the compact panel).
+  final bool dense;
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final r = leaf == null ? null : nodeRegion(s, leaf!);
+    if (dense) {
+      return Row(
+        children: [
+          _CodeBadge(r?.code ?? '··', size: 34),
+          const SizedBox(width: 10),
+          Flexible(
+            child: Text(
+              leaf ?? (s.running ? '-' : tr('连接后显示')),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (leaf != null) ...[
+            const SizedBox(width: 8),
+            DelayPill(s.delays[leaf], testing: s.testing.contains(leaf), onTap: () => s.testOne(leaf!)),
+          ],
+        ],
+      );
+    }
     return Row(
       children: [
         _CodeBadge(r?.code ?? '··'),
@@ -596,11 +867,13 @@ class _RegionChips extends StatelessWidget {
     required this.regions,
     required this.best,
     required this.onRegion,
+    this.height = 40,
   });
   final AppState s;
   final List<RegionNodes> regions;
   final int? Function(List<String>) best;
   final ValueChanged<RegionNodes> onRegion;
+  final double height;
 
   @override
   Widget build(BuildContext context) {
@@ -608,7 +881,7 @@ class _RegionChips extends StatelessWidget {
     // Same height with and without chips, so connecting does not resize the
     // panel and shrink the globe.
     return SizedBox(
-      height: 40,
+      height: height,
       child: AnimatedSwitcher(
         switchInCurve: Curves.easeOutCubic,
         switchOutCurve: Curves.easeInCubic,
@@ -734,6 +1007,7 @@ class _SidePanel extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
                       _EarthMode(s: s),
+                      if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
                     ],
                   )
                 : Column(
@@ -743,6 +1017,7 @@ class _SidePanel extends StatelessWidget {
                       _CurrentNode(s: s, leaf: leaf),
                       const SizedBox(height: 16),
                       _EarthMode(s: s),
+                      if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
                     ],
                   ),
           ),
@@ -960,64 +1235,23 @@ class _RegionSheet extends ConsumerWidget {
 
 /// Rule / global / direct, as glass pills (docs/M3.2.md R3).
 class _EarthMode extends StatelessWidget {
-  const _EarthMode({required this.s});
+  const _EarthMode({required this.s, this.dense = false});
   final AppState s;
+  final bool dense;
   @override
   Widget build(BuildContext context) {
-    final m = Mimo.of(context);
     final cur = s.settings.runMode;
-    final items = [
-      ('rule', tr('规则'), Icons.alt_route_rounded),
-      ('global', tr('全局'), Icons.public_rounded),
-      ('direct', tr('直连'), Icons.east_rounded),
-    ];
-    return Container(
-      height: 40,
-      padding: const EdgeInsets.all(3),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (id, label, icon) in items)
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: s.busy || id == cur ? null : () => s.setRunMode(id),
-                child: AnimatedContainer(
-                  curve: Curves.easeOutCubic,
-                  duration: const Duration(milliseconds: 200),
-                  decoration: BoxDecoration(
-                    gradient: id == cur ? m.accent : null,
-                    borderRadius: BorderRadius.circular(11),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        icon,
-                        size: 15,
-                        color: id == cur ? Colors.white : m.muted,
-                      ),
-                      const SizedBox(width: 5),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: id == cur ? Colors.white : m.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+    return SlidingSegments<String>(
+      onDark: true,
+      height: dense ? 36 : 40,
+      radius: dense ? 12 : 14,
+      segments: [
+          Segment('rule', tr('规则'), icon: Icons.alt_route_rounded),
+          Segment('global', tr('全局'), icon: Icons.public_rounded),
+          Segment('direct', tr('直连'), icon: Icons.east_rounded),
         ],
-      ),
+      selected: cur,
+      onChanged: s.busy ? null : (id) => id == cur ? null : s.setRunMode(id),
     );
   }
 }
@@ -1170,6 +1404,126 @@ class _StatsCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+enum _Density { full, compact, mini }
+
+/// A sliver of a window: just the switch, the current node and the speed,
+/// centred over space. Grow the window and the globe comes back.
+class _MiniHome extends StatelessWidget {
+  const _MiniHome({required this.s, required this.leaf, required this.region, required this.onNode});
+  final AppState s;
+  final String? leaf;
+  final Region? region;
+  final VoidCallback? onNode;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = Mimo.of(context);
+    final pad = MediaQuery.paddingOf(context);
+    return LayoutBuilder(
+      builder: (context, c) {
+        final orb = math.min(c.maxWidth * 0.5, c.maxHeight * 0.32).clamp(56.0, 120.0);
+        Widget rate(IconData i, Color col, int v) => Flexible(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(i, size: 13, color: col),
+              const SizedBox(width: 3),
+              Flexible(
+                child: Text(
+                  fmtRate(v),
+                  maxLines: 1,
+                  overflow: TextOverflow.fade,
+                  softWrap: false,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        return Center(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(12, pad.top + 12, 12, 12),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 320),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      StatusDot(on: s.running),
+                      const SizedBox(width: 6),
+                      Text(
+                        s.running ? tr('已连接') : tr('未连接'),
+                        style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Center(child: _Orb(s: s, size: orb)),
+                  const SizedBox(height: 12),
+                  // The node: tap to pick another in its region.
+                  Material(
+                    color: Colors.white.withValues(alpha: 0.07),
+                    shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: 0.12))),
+                    child: InkWell(
+                      customBorder: const StadiumBorder(),
+                      onTap: onNode,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(5, 5, 10, 5),
+                        child: Row(
+                          children: [
+                            _CodeBadge(region?.code ?? '··', size: 26),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                leaf ?? (s.running ? '-' : tr('连接后显示')),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            if (onNode != null) Icon(Icons.unfold_more_rounded, size: 16, color: m.muted),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  // Speed, one strip.
+                  Container(
+                    height: 30,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.07),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        rate(Icons.arrow_upward_rounded, Mimo.cyan, s.traffic.up),
+                        const SizedBox(width: 8),
+                        rate(Icons.arrow_downward_rounded, Mimo.violet, s.traffic.down),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

@@ -9,6 +9,7 @@ import '../domain/generator.dart' show GenNode;
 import '../domain/member_ref.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// SPEC §3.8.2: where a pure-node source (the library, a Base64
 /// subscription) gets its rules, and how each borrowed group is filled.
@@ -121,7 +122,7 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                 ? Center(child: Text('${snap.error}'))
                 : const Center(child: CircularProgressIndicator());
           }
-          return ListView(
+          return AdaptiveListView(
             padding: const EdgeInsets.only(bottom: 32),
             children: [
               RadioGroup<String>(

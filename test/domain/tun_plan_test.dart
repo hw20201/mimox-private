@@ -57,4 +57,14 @@ void main() {
     expect(withListeners(base, const []), base);
     if (hasCore) expect(await TestCore().validate(yaml), isNull);
   });
+
+  test('include-children travels with the rule to the service', () {
+    final m = svcRules(
+      const [ProcessRule(id: 1, matchKind: 'exe_name', pattern: 'Launcher.exe', action: 'direct', children: true)],
+      profileId: 1,
+      groups: const {},
+      groupPorts: const {},
+    );
+    expect(m.rules.single.children, isTrue);
+  });
 }

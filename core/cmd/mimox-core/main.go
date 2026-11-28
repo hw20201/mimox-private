@@ -8,7 +8,8 @@
 //	mimox-core sysproxy restore -backup FILE
 //	mimox-core sysproxy get
 //	mimox-core svc '<json>'   one command to mimox-svc (TUN service, M5)
-//	mimox-core procs          running programs as JSON (process picker)
+//	mimox-core procs [-icons] running programs as JSON (process picker)
+//	mimox-core apps           installed programs and games as JSON (app picker)
 //	mimox-core whoami         the current user's SID
 //
 // `run` prints one line `READY <controller-addr>` on stdout once mihomo is up,
@@ -66,7 +67,9 @@ func main() {
 	case "svc":
 		err = cmdSvc(os.Args[2:])
 	case "procs":
-		err = cmdProcs()
+		err = cmdProcs(os.Args[2:])
+	case "apps":
+		err = cmdApps()
 	case "whoami":
 		err = cmdWhoami()
 	default:
@@ -79,7 +82,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: mimox-core run|validate|call|version|sysproxy|svc|procs|whoami ...")
+	fmt.Fprintln(os.Stderr, "usage: mimox-core run|validate|call|version|sysproxy|svc|procs|apps|whoami ...")
 	os.Exit(2)
 }
 

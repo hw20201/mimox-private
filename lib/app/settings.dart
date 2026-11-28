@@ -48,7 +48,7 @@ class AppSettings extends ChangeNotifier {
   set palette(String v) => _set('ui.palette', v);
   bool get dynamicColor => _get('ui.dynamicColor', false);
   set dynamicColor(bool v) => _set('ui.dynamicColor', v);
-  UiMode get uiMode => switch (_get('ui.mode', UiMode.standard.name)) {
+  UiMode get uiMode => switch (_get('ui.mode', UiMode.earth.name)) {
         'simple' || 'earth' => UiMode.earth,
         'advanced' => UiMode.advanced,
         _ => UiMode.standard,
@@ -147,6 +147,15 @@ class AppSettings extends ChangeNotifier {
       {for (final e in m.entries) e.key: e.value is Map ? _deepCopy(Map<String, Object?>.from(e.value as Map)) : e.value};
 
   // ---- delay test concurrency (高级设置 → 测速)
+  /// 代理 page (F-PRX-6): node order ('default' | 'delay' | 'name'), and
+  /// whether timed-out / hidden nodes are shown.
+  String get proxySort => _get('proxies.sort', 'default');
+  set proxySort(String v) => _set('proxies.sort', v);
+  bool get proxyHideTimeout => _get('proxies.hideTimeout', false);
+  set proxyHideTimeout(bool v) => _set('proxies.hideTimeout', v);
+  bool get proxyShowHidden => _get('proxies.showHidden', false);
+  set proxyShowHidden(bool v) => _set('proxies.showHidden', v);
+
   int get testConcurrency => _get('test.concurrency', 8);
   set testConcurrency(int v) => _set('test.concurrency', v);
 
@@ -159,11 +168,13 @@ class AppSettings extends ChangeNotifier {
   bool get desktopTun => _get('desktop.tun', false);
   set desktopTun(bool v) => _set('desktop.tun', v);
 
-  /// The process proxy without TUN (M6a preview, WinDivert): the program
-  /// rules apply with the system's own routing left alone. Exclusive with
+  /// The process proxy (Windows Packet Filter, M6c): only the programs in
+  /// the rules go through MimoX, with no virtual adapter. Exclusive with
   /// [desktopTun].
-  bool get desktopProxify => _get('desktop.proxify', false);
+  bool get desktopProxify => !desktopTun && _get('desktop.proxify', false);
   set desktopProxify(bool v) => _set('desktop.proxify', v);
+
+
 
   /// mixed / gvisor / system.
   String get desktopTunStack => _get('desktop.tunStack', 'mixed');
@@ -221,6 +232,20 @@ class AppSettings extends ChangeNotifier {
   set appMode(AppMode v) => _set('m0.appMode', v.name);
   List<String> get apps => _p.getStringList('m0.apps') ?? const [];
   set apps(List<String> v) => _set('m0.apps', v);
+
+  // ---- Android VPN options (v2rayNG / NekoBox-style); apply on the next connect
+  /// Apps may bind their own sockets around the VPN (VpnService allowBypass).
+  bool get vpnAllowBypass => _get('vpn.allowBypass', false);
+  set vpnAllowBypass(bool v) => _set('vpn.allowBypass', v);
+
+  /// Private / LAN ranges stay outside the VPN (printers, NAS, casting).
+  bool get vpnBypassLan => _get('vpn.bypassLan', false);
+  set vpnBypassLan(bool v) => _set('vpn.bypassLan', v);
+
+  /// The VPN carries an HTTP proxy to MimoX's port (Android 10+), for apps
+  /// that read the system proxy.
+  bool get vpnHttpProxy => _get('vpn.httpProxy', false);
+  set vpnHttpProxy(bool v) => _set('vpn.httpProxy', v);
 
   // ---- subscriptions (F-PRO-2)
   bool get autoUpdate => _get('sub.autoUpdate', true);

@@ -8,6 +8,7 @@ import 'common.dart';
 import 'dns_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'adaptive.dart';
 
 enum _K { flag, choice, number, text, list }
 
@@ -421,7 +422,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
           ),
         ],
       ),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.only(top: 8, bottom: 32),
         children: [
           Padding(

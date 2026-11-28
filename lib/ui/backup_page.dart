@@ -7,6 +7,7 @@ import '../app/backup.dart';
 import '../app/providers.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// F-SET-8: encrypted backup and restore onto a fresh install.
 class BackupPage extends ConsumerStatefulWidget {
@@ -169,7 +170,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: Text(tr('备份与恢复'))),
-      body: ListView(
+      body: AdaptiveListView(
         children: [
           if (_busy) const LinearProgressIndicator(),
           ListTile(

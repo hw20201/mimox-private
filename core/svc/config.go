@@ -43,6 +43,12 @@ type Rule struct {
 	// listener bound to one policy group, see Port), "direct", "reject".
 	Action string `json:"action"`
 	Port   int    `json:"port,omitempty"`
+	// Children: programs this one starts, and theirs, follow the same rule
+	// (SPEC §6.5.4). The service watches the process tree and adds their
+	// paths (Kids) after the rule.
+	Children bool `json:"children,omitempty"`
+	// Kids are filled by the service, never taken from the app.
+	Kids []string `json:"-"`
 }
 
 // TunRequest is everything the app may choose about the TUN.
@@ -56,6 +62,13 @@ type TunRequest struct {
 	Stack string `json:"stack,omitempty"`
 	MTU   int    `json:"mtu,omitempty"`
 	IPv6  bool   `json:"ipv6,omitempty"`
+	// Only: the process proxy on the TUN — programs without a rule go
+	// DIRECT instead of to the user core (no driver besides the TUN's).
+	Only bool `json:"only,omitempty"`
+	// Engine of the process proxy without TUN ("proxify"): "ndis" (Windows
+	// Packet Filter, installed by the user; the only one since 0.6.8 — ""
+	// means it too).
+	Engine string `json:"engine,omitempty"`
 }
 
 var (
@@ -79,6 +92,11 @@ func (r *TunRequest) Validate() error {
 	case "", "mixed", "gvisor", "system":
 	default:
 		return fmt.Errorf("stack %q", r.Stack)
+	}
+	switch r.Engine {
+	case "", "ndis":
+	default:
+		return fmt.Errorf("engine %q", r.Engine)
 	}
 	if r.MTU != 0 && (r.MTU < 1280 || r.MTU > 9000) {
 		return fmt.Errorf("mtu %d", r.MTU)
@@ -148,8 +166,17 @@ func BuildTunConfig(r TunRequest) ([]byte, error) {
 			}
 		}
 		rules = append(rules, ruleType(x.Kind)+","+strings.TrimSpace(x.Pattern)+","+target)
+		for _, k := range x.Kids {
+			if k != "" && len(k) <= 1024 && !patternBad.MatchString(k) {
+				rules = append(rules, "PROCESS-PATH,"+k+","+target)
+			}
+		}
 	}
-	rules = append(rules, "MATCH,core")
+	if r.Only {
+		rules = append(rules, "MATCH,DIRECT")
+	} else {
+		rules = append(rules, "MATCH,core")
+	}
 
 	stack := r.Stack
 	if stack == "" {

@@ -9,6 +9,7 @@ import '../domain/member_ref.dart';
 import '../domain/share_link.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
 /// TLS and advanced are folded. "YAML" edits the node map directly.
@@ -505,7 +506,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
           ),
         ],
       ),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 96),
         children: [
           if (_error != null)

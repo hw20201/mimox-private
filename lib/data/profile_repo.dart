@@ -756,6 +756,10 @@ class ProfileRepo {
   Future<void> setRemark(int id, String? remark) => (db.update(db.nodes)..where((n) => n.id.equals(id)))
       .write(NodesCompanion(remark: Value(remark == null || remark.trim().isEmpty ? null : remark.trim())));
 
+  /// Hidden from the 代理 page's node lists (F-PRX-6); still in the config.
+  Future<void> setHidden(int id, bool v) =>
+      (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(hidden: Value(v)));
+
   Future<void> setFavorite(int id, bool v) =>
       (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(favorite: Value(v)));
 

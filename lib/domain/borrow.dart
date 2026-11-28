@@ -204,7 +204,16 @@ BorrowOutput borrow(LenderSkeleton l, List<GenNode> myNodes, Map<String, BorrowE
         if (auto) {
           spec = {for (final e in spec.entries) if (!_autoKeys.contains(e.key)) e.key: e.value, 'type': 'select'};
         }
-        members = [GroupRef(main!), for (final m in kept) if (m != GroupRef(main)) m];
+        // The main group comes first, so the group follows the user's
+        // choice — unless the lender made a built-in outbound (DIRECT,
+        // REJECT) the default on purpose, as for 国内网站: that stays the
+        // default and the main group is the next choice. (Before 0.6.8 the
+        // main group always came first, which sent domestic traffic such as
+        // WeChat abroad.)
+        final first = g.members.isEmpty ? null : g.members.first;
+        members = first is BuiltinRef
+            ? [first, GroupRef(main!), for (final m in kept) if (m != first && m != GroupRef(main)) m]
+            : [GroupRef(main!), for (final m in kept) if (m != GroupRef(main)) m];
       case BorrowMode.allNodes:
       case BorrowMode.pick:
         // Nodes go where the airport's nodes were (after sub-groups like 自动选择).

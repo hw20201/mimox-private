@@ -9,6 +9,7 @@ import '../domain/overrides.dart';
 import 'common.dart';
 import 'tools_page.dart' show maskSecrets;
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 String overrideKindLabel(OverrideKind k) => switch (k) {
   OverrideKind.visual => tr('可视化'),
@@ -318,7 +319,7 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
           TextButton(onPressed: _busy ? null : _save, child: Text(tr('保存'))),
         ],
       ),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.all(16),
         children: [
           TextField(

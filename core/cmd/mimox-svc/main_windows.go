@@ -2,7 +2,7 @@
 // (SPEC §6.5.6, M5). It only runs a TUN in front of the user's own core;
 // see package svc.
 //
-//	mimox-svc install -user SID   (elevated) copy to Program Files, register, start
+//	mimox-svc install -user SID  (elevated) copy to Program Files, register, start
 //	mimox-svc uninstall           (elevated) stop, unregister, remove the copy
 //	mimox-svc service -user SID   what Windows runs
 //	mimox-svc debug   -user SID   the same in a console (development)
@@ -60,15 +60,23 @@ func usage() {
 }
 
 func userFlag(args []string) (string, error) {
+	sid, _, err := installFlags(args)
+	return sid, err
+}
+
+// installFlags: -user SID. (-divert, from the WinDivert engine removed in
+// 0.6.8, is still accepted and ignored, so an older app can reinstall.)
+func installFlags(args []string) (string, string, error) {
 	fs := flag.NewFlagSet("svc", flag.ContinueOnError)
 	user := fs.String("user", "", "SID of the user allowed to use the pipe")
+	divert := fs.String("divert", "", "ignored")
 	if err := fs.Parse(args); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if _, err := windows.StringToSid(*user); err != nil || !strings.HasPrefix(*user, "S-1-5-21-") {
-		return "", fmt.Errorf("-user must be a user SID (S-1-5-21-…), got %q", *user)
+		return "", "", fmt.Errorf("-user must be a user SID (S-1-5-21-…), got %q", *user)
 	}
-	return *user, nil
+	return *user, *divert, nil
 }
 
 // installDir is writable only by administrators: a SYSTEM service must not
@@ -111,7 +119,7 @@ func copyFile(src, dst string) error {
 }
 
 func install(args []string) error {
-	sid, err := userFlag(args)
+	sid, _, err := installFlags(args)
 	if err != nil {
 		return err
 	}
@@ -138,14 +146,9 @@ func install(args []string) error {
 	if err := copyFile(self, exe); err != nil {
 		return fmt.Errorf("copy to %s: %w", exe, err)
 	}
-	// The process proxy (M6) loads WinDivert from the service's folder.
+	// WinDivert (the old process proxy engine) is gone: drop its files.
 	for _, f := range []string{"WinDivert.dll", "WinDivert64.sys"} {
-		src := filepath.Join(filepath.Dir(self), f)
-		if _, err := os.Stat(src); err == nil {
-			if err := copyFile(src, filepath.Join(installDir(), f)); err != nil {
-				return fmt.Errorf("copy %s: %w", f, err)
-			}
-		}
+		os.Remove(filepath.Join(installDir(), f))
 	}
 	s, err := m.CreateService(serviceName, exe, mgr.Config{
 		DisplayName:  "MimoX TUN service",
@@ -217,8 +220,9 @@ func (realEngine) Start(cfg []byte) error {
 func (realEngine) Reload(cfg []byte) error { return engine.Reload(cfg) }
 func (realEngine) Stop()                   { engine.Stop() }
 
-// realProxy is the process proxy without TUN (M6a, core/proxifier).
-type realProxy struct{ e *proxifier.Engine }
+// realProxy is the process proxy without TUN on Windows Packet Filter
+// (core/proxifier, M6c).
+type realProxy struct{ e proxifier.Runner }
 
 func pxRules(rs []msvc.Rule) []proxifier.Rule {
 	out := make([]proxifier.Rule, 0, len(rs))
@@ -229,7 +233,8 @@ func pxRules(rs []msvc.Rule) []proxifier.Rule {
 }
 
 func (p *realProxy) Start(r msvc.TunRequest) error {
-	e, err := proxifier.Start(proxifier.Config{CorePort: r.CorePort, User: r.User, Pass: r.Pass, Rules: pxRules(r.Rules)})
+	cfg := proxifier.Config{CorePort: r.CorePort, User: r.User, Pass: r.Pass, Rules: pxRules(r.Rules)}
+	e, err := proxifier.StartNdis(cfg)
 	if err != nil {
 		return err
 	}
@@ -264,7 +269,7 @@ func listen(sid string) (*msvc.Handler, func() error, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("pipe: %w", err)
 	}
-	h := &msvc.Handler{Engine: realEngine{}, Proxy: &realProxy{}}
+	h := &msvc.Handler{Engine: realEngine{}, Proxy: &realProxy{}, Snapshot: msvc.WindowsSnapshot, Conns: msvc.MihomoConns, NdisReady: ndisReady}
 	go h.Serve(l)
 	return h, func() error {
 		h.Handle(msvc.Request{Cmd: "stop"})
@@ -314,4 +319,10 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 		}
 	}
 	return false, 0
+}
+
+// ndisReady: the Windows Packet Filter driver is installed and answers.
+func ndisReady() bool {
+	_, err := proxifier.NdisVersion()
+	return err == nil
 }

@@ -22,6 +22,7 @@ class ProxiesPage extends ConsumerStatefulWidget {
 class _ProxiesPageState extends ConsumerState<ProxiesPage> {
   final _open = <String>{};
   bool _seeded = false;
+  String _q = '';
 
   @override
   Widget build(BuildContext context) {
@@ -51,26 +52,121 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
       _open.add(s.primaryGroup?.name ?? groups.first.name);
     }
 
+    final view = _MemberView(s, _q.toLowerCase());
     return RefreshIndicator(
       onRefresh: s.refreshGroups,
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-        itemCount: groups.length,
-        itemBuilder: (context, i) => Padding(
+        itemCount: groups.length + 1,
+        itemBuilder: (context, i) => i == 0
+            ? Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: _Toolbar(s: s, onQuery: (v) => setState(() => _q = v.trim())),
+              )
+            : Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: _GroupCard(
             s: s,
-            g: groups[i],
-            open: _open.contains(groups[i].name),
+            view: view,
+            g: groups[i - 1],
+            open: _open.contains(groups[i - 1].name) || _q.isNotEmpty,
             onToggle: () => setState(
-              () => _open.contains(groups[i].name)
-                  ? _open.remove(groups[i].name)
-                  : _open.add(groups[i].name),
+              () => _open.contains(groups[i - 1].name)
+                  ? _open.remove(groups[i - 1].name)
+                  : _open.add(groups[i - 1].name),
             ),
           ),
         ),
       ),
     );
+  }
+}
+
+/// Which members a group card lists, in what order (F-PRX-6): search,
+/// sort by delay or name, timed-out and hidden nodes left out. The chosen
+/// member is always listed.
+class _MemberView {
+  _MemberView(this.s, this.q);
+  final AppState s;
+  final String q;
+
+  List<String> of(ProxyGroup g) {
+    final st = s.settings;
+    final out = [
+      for (final m in g.members)
+        if (m == g.now ||
+            ((q.isEmpty || m.toLowerCase().contains(q) || (s.nodeByName[m]?.remark?.toLowerCase().contains(q) ?? false)) &&
+                (st.proxyShowHidden || !(s.nodeByName[m]?.hidden ?? false)) &&
+                (!st.proxyHideTimeout || (s.delays[m] ?? 0) >= 0)))
+          m,
+    ];
+    final pos = {for (final (i, m) in g.members.indexed) m: i};
+    int fav(String m) => (s.nodeByName[m]?.favorite ?? false) ? 0 : 1;
+    int d(String m) {
+      final v = s.delays[m];
+      return v == null ? 1 << 29 : (v < 0 ? 1 << 30 : v);
+    }
+    switch (st.proxySort) {
+      case 'delay':
+        out.sort((a, b) => d(a) != d(b) ? d(a).compareTo(d(b)) : pos[a]!.compareTo(pos[b]!));
+      case 'name':
+        out.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+      default:
+        // Favourites first, otherwise the config's order.
+        out.sort((a, b) => fav(a) != fav(b) ? fav(a).compareTo(fav(b)) : pos[a]!.compareTo(pos[b]!));
+    }
+    return out;
+  }
+}
+
+/// Search, sort and what to leave out, above the groups.
+class _Toolbar extends StatelessWidget {
+  const _Toolbar({required this.s, required this.onQuery});
+  final AppState s;
+  final ValueChanged<String> onQuery;
+  @override
+  Widget build(BuildContext context) {
+    final st = s.settings;
+    final m = Mimo.of(context);
+    final cs = Theme.of(context).colorScheme;
+    final sorts = {'default': tr('默认顺序'), 'delay': tr('按延迟'), 'name': tr('按名称')};
+    return Row(children: [
+      Expanded(
+        child: TextField(
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.search_rounded),
+            hintText: tr('搜索节点'),
+            isDense: true,
+          ),
+          onChanged: onQuery,
+        ),
+      ),
+      const SizedBox(width: 6),
+      PopupMenuButton<String>(
+        tooltip: tr('排序和筛选'),
+        icon: Icon(
+          Icons.filter_list_rounded,
+          color: st.proxySort != 'default' || st.proxyHideTimeout || st.proxyShowHidden ? cs.primary : m.muted,
+        ),
+        onSelected: (v) {
+          switch (v) {
+            case 'timeout':
+              st.proxyHideTimeout = !st.proxyHideTimeout;
+            case 'hidden':
+              st.proxyShowHidden = !st.proxyShowHidden;
+            default:
+              st.proxySort = v;
+          }
+          s.displayChanged();
+        },
+        itemBuilder: (_) => [
+          for (final e in sorts.entries) CheckedPopupMenuItem(value: e.key, checked: st.proxySort == e.key, child: Text(e.value)),
+          const PopupMenuDivider(),
+          CheckedPopupMenuItem(value: 'timeout', checked: st.proxyHideTimeout, child: Text(tr('不显示超时的节点'))),
+          CheckedPopupMenuItem(value: 'hidden', checked: st.proxyShowHidden, child: Text(tr('显示已隐藏的节点'))),
+        ],
+      ),
+    ]);
   }
 }
 
@@ -86,11 +182,13 @@ IconData _groupIcon(String type) => switch (type) {
 class _GroupCard extends StatelessWidget {
   const _GroupCard({
     required this.s,
+    required this.view,
     required this.g,
     required this.open,
     required this.onToggle,
   });
   final AppState s;
+  final _MemberView view;
   final ProxyGroup g;
   final bool open;
   final VoidCallback onToggle;
@@ -225,7 +323,7 @@ class _GroupCard extends StatelessWidget {
                             spacing: 8,
                             runSpacing: 8,
                             children: [
-                              for (final mem in g.members)
+                              for (final mem in view.of(g))
                                 SizedBox(
                                   width: w,
                                   child: _MemberTile(

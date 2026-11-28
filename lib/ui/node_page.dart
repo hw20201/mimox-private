@@ -16,6 +16,7 @@ import 'common.dart';
 import 'node_form.dart';
 import 'widgets.dart' show EngineTag;
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
 
 /// One node: remark, favourite, export (link / QR / YAML, F-PRX-8), edit.
 class NodePage extends ConsumerStatefulWidget {
@@ -71,16 +72,26 @@ class _NodePageState extends ConsumerState<NodePage> {
         title: Text(n.remark ?? n.upstreamName),
         actions: [
           IconButton(
+            tooltip: n.hidden ? tr('在代理页显示') : tr('在代理页隐藏'),
+            icon: Icon(n.hidden ? Icons.visibility_off_rounded : Icons.visibility_rounded),
+            onPressed: () async {
+              await s.repo.setHidden(n.id, !n.hidden);
+              await _load();
+              await s.reloadNodeIndex();
+            },
+          ),
+          IconButton(
             tooltip: n.favorite ? tr('取消收藏') : tr('收藏'),
             icon: Icon(n.favorite ? Icons.star : Icons.star_border),
             onPressed: () async {
               await s.repo.setFavorite(n.id, !n.favorite);
               await _load();
+              await s.reloadNodeIndex();
             },
           ),
         ],
       ),
-      body: ListView(
+      body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
           ListTile(

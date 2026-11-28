@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -19,7 +20,9 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import io.github.seweratian.mimox.core.CardNodes
 import io.github.seweratian.mimox.core.CoreProtocol
+import io.github.seweratian.mimox.core.CoreTileService
 import io.github.seweratian.mimox.core.CoreVpnService
 import java.util.concurrent.Executors
 
@@ -73,6 +76,37 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingStart: Intent? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleTileConnect(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleTileConnect(intent)
+    }
+
+    /**
+     * The tile could not start the VPN from the background (vendor
+     * restrictions, or the VPN consent is missing): connect from here, with
+     * the last config and options, asking for consent first if needed.
+     */
+    private fun handleTileConnect(i: Intent?) {
+        if (i?.action != CoreProtocol.ACTION_TILE_CONNECT) return
+        i.action = Intent.ACTION_MAIN
+        if (!CoreProtocol.configFile(this).exists()) return
+        if (CoreVpnService.current == CoreProtocol.State.RUNNING) return
+        val start = Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST)
+        val consent = VpnService.prepare(this)
+        if (consent == null) {
+            runCatching { startForegroundService(start) }
+        } else {
+            pendingStart = start
+            @Suppress("DEPRECATION")
+            startActivityForResult(consent, REQ_VPN)
+        }
+    }
     private var pendingResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -122,6 +156,47 @@ class MainActivity : FlutterActivity() {
             "reload" -> coreRequest(CoreProtocol.MSG_RELOAD, call, result)
             "call" -> toolsCall(call, result)
             "abi" -> result.success(android.os.Build.SUPPORTED_ABIS.firstOrNull())
+            "setBootConnect" -> {
+                val f = CoreProtocol.bootFlag(this)
+                if (call.argument<Boolean>("on") == true) f.writeText("1") else f.delete()
+                result.success(null)
+            }
+            "bootConnect" -> result.success(CoreProtocol.bootFlag(this).exists())
+            "requestTile" -> requestTile(result)
+            "mediaCard" -> result.success(!CoreProtocol.plainCardFlag(this).exists())
+            "setMediaCard" -> {
+                val f = CoreProtocol.plainCardFlag(this)
+                if (call.argument<Boolean>("on") == true) f.delete() else f.writeText("1")
+                result.success(null)
+            }
+            "setCard" -> {
+                val group = call.argument<String>("group")
+                val nodes = call.argument<List<String>>("nodes") ?: emptyList()
+                runCatching {
+                    if (group == null) CardNodes.file(this).delete()
+                    else CardNodes.save(this, group, nodes)
+                }
+                result.success(null)
+            }
+            "tileInfo" -> result.success(
+                mapOf(
+                    "added" to CoreProtocol.tileFlag(this).exists(),
+                    "brand" to vendor(),
+                    "sdk" to Build.VERSION.SDK_INT,
+                )
+            )
+            "openAutostart" -> result.success(openAutostart())
+            "vpnSettings" -> {
+                startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+                result.success(null)
+            }
+            "appIcon" -> {
+                val pkg = call.argument<String>("package")
+                io.execute {
+                    val png = pkg?.let { appIcon(it) }
+                    main.post { result.success(png) }
+                }
+            }
             "installApk" -> result.success(installApk(call.argument<String>("path")))
             "listApps" -> io.execute {
                 val apps = listApps()
@@ -156,6 +231,110 @@ class MainActivity : FlutterActivity() {
         )
         return null
     }
+
+    /**
+     * Android 13+: asks the system to add the MimoX tile to quick settings
+     * (the system shows its own prompt). Answers "added", "already",
+     * "declined", or "manual": older Android, an error, or a vendor system
+     * that never answers (HyperOS / ColorOS / OriginOS often ignore it).
+     */
+    private fun requestTile(result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return result.success("manual")
+        val sbm = getSystemService(android.app.StatusBarManager::class.java) ?: return result.success("manual")
+        var done = false
+        fun answer(v: String) = main.post {
+            if (done) return@post
+            done = true
+            if (v == "added" || v == "already") runCatching { CoreProtocol.tileFlag(this).writeText("1") }
+            result.success(v)
+        }
+        runCatching {
+            sbm.requestAddTileService(
+                ComponentName(this, CoreTileService::class.java),
+                getString(R.string.tile_label),
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_tile),
+                io,
+            ) { code ->
+                answer(
+                    when (code) {
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> "added"
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> "already"
+                        android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> "declined"
+                        else -> "manual"
+                    }
+                )
+            }
+        }.onFailure { answer("manual") }
+        // No prompt and no answer: the system ignored the request. The user
+        // can still be looking at a real prompt, so wait a while first.
+        main.postDelayed({ answer("manual") }, 20_000)
+    }
+
+    /** Vendor family, for the steps the app shows: xiaomi | oppo | vivo | huawei | samsung | other. */
+    private fun vendor(): String {
+        val b = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
+        return when {
+            listOf("xiaomi", "redmi", "poco").any { it in b } -> "xiaomi"
+            listOf("oppo", "oneplus", "realme").any { it in b } -> "oppo"
+            listOf("vivo", "iqoo").any { it in b } -> "vivo"
+            listOf("huawei", "honor").any { it in b } -> "huawei"
+            "samsung" in b -> "samsung"
+            else -> "other"
+        }
+    }
+
+    /**
+     * The vendor's auto-start / background page, where MimoX must be allowed
+     * for the tile to wake it; falls back to the app's own settings page.
+     */
+    private fun openAutostart(): Boolean {
+        val pages = when (vendor()) {
+            "xiaomi" -> listOf(
+                "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            )
+            "oppo" -> listOf(
+                "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+                "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+                "com.oplus.safecenter" to "com.oplus.safecenter.startupapp.StartupAppListActivity",
+            )
+            "vivo" -> listOf(
+                "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+                "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            )
+            "huawei" -> listOf(
+                "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                "com.hihonor.systemmanager" to "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            )
+            else -> emptyList()
+        }
+        for ((pkg, cls) in pages) {
+            val ok = runCatching {
+                startActivity(Intent().setComponent(ComponentName(pkg, cls)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.isSuccess
+            if (ok) return true
+        }
+        return runCatching {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.fromParts("package", packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+    }
+
+    /** An app's launcher icon as a small PNG, for the per-app list. */
+    private fun appIcon(pkg: String): ByteArray? = runCatching {
+        val d = packageManager.getApplicationIcon(pkg)
+        val size = 96
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        d.setBounds(0, 0, size, size)
+        d.draw(c)
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        out.toByteArray()
+    }.getOrNull()
 
     private fun coreRequest(what: Int, call: MethodCall, result: MethodChannel.Result) {
         val svc = service
@@ -233,6 +412,9 @@ class MainActivity : FlutterActivity() {
             .putExtra(CoreProtocol.EXTRA_APP_MODE, call.argument<String>("appMode") ?: "ALL")
             .putStringArrayListExtra(CoreProtocol.EXTRA_APPS, ArrayList(call.argument<List<String>>("apps") ?: emptyList()))
             .putExtra(CoreProtocol.EXTRA_MTU, call.argument<Int>("mtu") ?: 9000)
+            .putExtra(CoreProtocol.EXTRA_ALLOW_BYPASS, call.argument<Boolean>("allowBypass") ?: false)
+            .putExtra(CoreProtocol.EXTRA_BYPASS_LAN, call.argument<Boolean>("bypassLan") ?: false)
+            .putExtra(CoreProtocol.EXTRA_HTTP_PORT, call.argument<Int>("httpPort") ?: 0)
 
         requestNotificationPermission()
         val consent = VpnService.prepare(this)

@@ -55,11 +55,13 @@ type procInfo struct {
 	PID  uint32 `json:"pid"`
 	Name string `json:"name"`
 	Path string `json:"path,omitempty"`
+	Icon string `json:"icon,omitempty"` // base64 PNG, with -icons
 }
 
 // cmdProcs prints the running programs (one entry per exe path) for the
 // process picker (SPEC §6.5.7). Paths the user cannot open are left empty.
-func cmdProcs() error {
+func cmdProcs(args []string) error {
+	icons := len(args) > 0 && args[0] == "-icons"
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
 		return err
@@ -80,6 +82,9 @@ func cmdProcs() error {
 			continue
 		}
 		seen[key] = true
+		if icons && p.Path != "" {
+			p.Icon = iconPNG(p.Path, 0, 32)
+		}
 		out = append(out, p)
 	}
 	sort.Slice(out, func(i, j int) bool { return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name) })

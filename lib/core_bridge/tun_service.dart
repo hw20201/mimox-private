@@ -1,17 +1,49 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
 
 import '../l10n/l10n.dart';
 import 'desktop_core.dart';
 
 /// What `mimox-svc` reports (core/svc Response).
 class TunStatus {
-  const TunStatus({required this.installed, this.running = false, this.proxify = false, this.stats = const {}, this.rules = 0, this.error, this.stopped});
+  const TunStatus({
+    required this.installed,
+    this.running = false,
+    this.proxify = false,
+    this.only = false,
+    this.version = 0,
+    this.stats = const {},
+    this.rules = 0,
+    this.error,
+    this.stopped,
+    this.engine,
+    this.ndis = false,
+  });
   final bool installed;
   final bool running;
 
   /// The process proxy without TUN (M6a) is running, with its counters.
   final bool proxify;
+
+  /// The TUN runs as the process proxy: programs without a rule go direct.
+  final bool only;
+
+  /// The service's protocol version (2: [only]; 3: rules with children;
+  /// 4: the Windows Packet Filter engine).
+  final int version;
+
+  /// Engine of the running process proxy ('ndis').
+  final String? engine;
+
+  /// The Windows Packet Filter driver answers the service (version 4).
+  final bool ndis;
+
+  /// This app needs at least this service version; older ones are
+  /// reinstalled from the app's folder.
+  static const wantVersion = 4;
+  bool get outdated => installed && version < wantVersion;
   final Map<String, int> stats;
   final int rules;
   final String? error;
@@ -22,12 +54,67 @@ class TunStatus {
   static const notInstalled = TunStatus(installed: false);
 }
 
+/// One connection through the service's TUN (core/svc Conn).
+class SvcConn {
+  SvcConn.fromJson(Map j)
+      : process = '${j['process'] ?? ''}',
+        path = '${j['path'] ?? ''}',
+        host = '${j['host'] ?? ''}',
+        network = '${j['network'] ?? ''}',
+        rule = '${j['rule'] ?? ''}',
+        payload = '${j['payload'] ?? ''}',
+        target = '${j['target'] ?? ''}',
+        up = (j['up'] as num?)?.toInt() ?? 0,
+        down = (j['down'] as num?)?.toInt() ?? 0;
+  final String process, path, host, network, rule, payload, target;
+  final int up, down;
+}
+
+/// An installed program or game (`mimox-core apps`): a rule for it covers
+/// every program in its folder.
+class InstalledProgram {
+  const InstalledProgram({
+    required this.name,
+    required this.dir,
+    this.publisher,
+    this.exe,
+    this.icon,
+    this.game = false,
+    this.source = 'installed',
+  });
+  final String name, dir;
+  final String? publisher, exe;
+  final Uint8List? icon;
+  final bool game;
+  final String source;
+}
+
+/// A running program (`mimox-core procs -icons`).
+class RunningProgram {
+  const RunningProgram({required this.name, this.path, this.icon});
+  final String name;
+  final String? path;
+  final Uint8List? icon;
+}
+
+Uint8List? _png(Object? b64) {
+  if (b64 is! String || b64.isEmpty) return null;
+  try {
+    return base64Decode(b64);
+  } catch (_) {
+    return null;
+  }
+}
+
 /// One per-program rule as the service takes it (core/svc Rule).
 class TunRule {
-  const TunRule(this.kind, this.pattern, this.action, {this.port});
+  const TunRule(this.kind, this.pattern, this.action, {this.port, this.children = false});
   final String kind, pattern, action;
   final int? port;
-  Map<String, Object?> toJson() => {'kind': kind, 'pattern': pattern, 'action': action, 'port': ?port};
+
+  /// Programs it starts follow the same rule (service version 3).
+  final bool children;
+  Map<String, Object?> toJson() => {'kind': kind, 'pattern': pattern, 'action': action, 'port': ?port, if (children) 'children': true};
 }
 
 /// The desktop TUN (SPEC §6.5.6, M5): a restricted Windows service
@@ -46,7 +133,7 @@ class TunService {
   }
 
   Future<Map<String, Object?>?> _call(Map<String, Object?> req) async {
-    final r = await Process.run(DesktopCore.coreExe(), ['svc', jsonEncode(req)]);
+    final r = await Process.run(DesktopCore.coreExe(), ['svc', jsonEncode(req)], stdoutEncoding: utf8);
     final out = '${r.stdout}'.trim().split('\n').last.trim();
     if (r.exitCode == 3) return null; // not installed / not running
     if (!out.startsWith('{')) throw StateError(out.replaceFirst(RegExp(r'^ERROR '), ''));
@@ -59,13 +146,27 @@ class TunService {
           installed: true,
           running: j['running'] == true,
           proxify: j['proxify'] == true,
+          only: j['only'] == true,
+          version: int.tryParse('${j['version'] ?? 0}') ?? 0,
           stats: {for (final e in ((j['stats'] as Map?) ?? const {}).entries) '${e.key}': (e.value as num).toInt()},
           rules: (j['rules'] as num?)?.toInt() ?? 0,
           error: j['ok'] == true ? null : j['error'] as String?,
           stopped: j['stopped'] as String?,
+          engine: j['engine'] as String?,
+          ndis: j['ndis'] == true,
         );
 
   Future<TunStatus> status() async => _status(await _call({'cmd': 'status'}));
+
+  /// Connections through the TUN with the program that made each (service
+  /// version 3; older ones return none).
+  Future<List<SvcConn>> conns() async {
+    final j = await _call({'cmd': 'conns'});
+    return [
+      for (final c in (j?['conns'] as List?) ?? const [])
+        if (c is Map) SvcConn.fromJson(c),
+    ];
+  }
 
   Future<TunStatus> start({
     required int corePort,
@@ -75,6 +176,7 @@ class TunService {
     String stack = 'mixed',
     bool ipv6 = false,
     bool proxify = false,
+    bool only = false,
   }) async =>
       _status(await _call({
         // M6a: the same parameters run the process proxy without TUN.
@@ -86,6 +188,8 @@ class TunService {
           'rules': [for (final r in rules) r.toJson()],
           'stack': stack,
           'ipv6': ipv6,
+          if (only) 'only': true,
+          if (proxify) 'engine': 'ndis',
         },
       }));
 
@@ -99,6 +203,153 @@ class TunService {
     final sid = (await Process.run(DesktopCore.coreExe(), ['whoami'])).stdout.toString().trim();
     if (!sid.startsWith('S-1-5-21-')) return tr('无法读取当前用户：{0}', [sid]);
     return _elevated(['install', '-user', sid]);
+  }
+
+  /// Windows Packet Filter (the NDIS driver the process proxy runs on;
+  /// ProxiFyre uses it too) is installed: its service "ndisrd" exists.
+  /// MimoX does not ship the driver (its licence does not allow that): it
+  /// downloads the vendor's own installer for the user and runs it.
+  static Future<bool> ndisInstalled() async {
+    try {
+      final r = await Process.run('sc', ['query', 'ndisrd']);
+      return r.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Removes Windows Packet Filter with its own uninstaller (msiexec asks
+  /// for administrator approval). Returns an error text, or null when gone.
+  Future<String?> uninstallNdis() async {
+    final q = await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      r"Get-ItemProperty HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* -ErrorAction SilentlyContinue | "
+          r"Where-Object { $_.DisplayName -like 'Windows Packet Filter*' } | ForEach-Object { $_.PSChildName }",
+    ]);
+    final codes = [
+      for (final l in '${q.stdout}'.split(RegExp(r'\s+')))
+        if (RegExp(r'^\{[0-9A-Fa-f-]{36}\}$').hasMatch(l.trim())) l.trim(),
+    ];
+    if (codes.isEmpty) return await ndisInstalled() ? tr('没有找到 Windows Packet Filter 的卸载信息') : null;
+    for (final c in codes) {
+      final r = await Process.run('msiexec', ['/x', c, '/passive', '/norestart']);
+      if (r.exitCode == 1602) return tr('卸载被取消');
+      if (r.exitCode != 0 && r.exitCode != 3010 && r.exitCode != 1641) return tr('卸载没有完成（代码 {0}）', [r.exitCode]);
+    }
+    return await ndisInstalled() ? tr('卸载需要重启电脑后才能完成') : null;
+  }
+
+  /// The driver's official releases, for the user.
+  static const ndisUrl = 'https://github.com/wiresock/ndisapi/releases';
+  static const _ndisApi = 'https://api.github.com/repos/wiresock/ndisapi/releases/latest';
+
+  /// Known-good installer when the release list cannot be read.
+  static const _ndisFallback = 'https://github.com/wiresock/ndisapi/releases/download/v3.6.2/Windows.Packet.Filter.3.6.2.1.x64.msi';
+
+  static String get _arch {
+    final a = (Platform.environment['PROCESSOR_ARCHITEW6432'] ?? Platform.environment['PROCESSOR_ARCHITECTURE'] ?? '').toUpperCase();
+    return a == 'ARM64' ? 'ARM64' : 'x64';
+  }
+
+  /// Downloads the latest official installer (through MimoX's own port when
+  /// it is connected: GitHub may not be reachable directly), checks its
+  /// signature and runs it; the installer asks for administrator rights
+  /// itself. Returns an error text, or null when the driver is installed.
+  Future<String?> downloadAndInstallNdis({int? proxyPort, void Function(double)? onProgress}) async {
+    final c = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..userAgent = 'MimoX';
+    if (proxyPort != null) c.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
+    final dir = await Directory.systemTemp.createTemp('mimox-ndis');
+    try {
+      var url = _ndisFallback;
+      try {
+        final res = await (await c.getUrl(Uri.parse(_ndisApi))).close().timeout(const Duration(seconds: 20));
+        if (res.statusCode == 200) {
+          final j = jsonDecode(await res.transform(utf8.decoder).join()) as Map;
+          for (final a in (j['assets'] as List? ?? const [])) {
+            final n = '${(a as Map)['name']}';
+            if (n.toLowerCase().endsWith('.${_arch.toLowerCase()}.msi')) {
+              url = '${a['browser_download_url']}';
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+      final msi = File('${dir.path}${Platform.pathSeparator}${url.split('/').last}');
+      final res = await (await c.getUrl(Uri.parse(url))).close();
+      if (res.statusCode != 200) return tr('下载失败：HTTP {0}', [res.statusCode]);
+      final sink = msi.openWrite();
+      var got = 0;
+      await for (final b in res) {
+        sink.add(b);
+        got += b.length;
+        if (res.contentLength > 0) onProgress?.call(got / res.contentLength);
+      }
+      await sink.close();
+      onProgress?.call(1);
+      // Only a correctly signed installer is run.
+      final path = msi.path.replaceAll("'", "''");
+      final sig = await Process.run('powershell', [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "(Get-AuthenticodeSignature -LiteralPath '$path').Status",
+      ]);
+      final status = '${sig.stdout}'.trim();
+      if (status != 'Valid') return tr('安装包的数字签名无效（{0}），没有运行', [status]);
+      // The vendor's own installer, with its own window (licence, UAC).
+      final r = await Process.run('msiexec', ['/i', msi.path]);
+      if (r.exitCode == 1602) return tr('安装被取消');
+      if (r.exitCode == 3010 || r.exitCode == 1641) {
+        return await ndisInstalled() ? null : tr('驱动已安装，需要重启电脑后才能使用');
+      }
+      if (r.exitCode != 0) return tr('安装程序没有完成（代码 {0}）', [r.exitCode]);
+      return await ndisInstalled() ? null : tr('安装程序结束了，但没有找到驱动');
+    } catch (e) {
+      return tr('下载失败：{0}', ['$e']);
+    } finally {
+      c.close(force: true);
+      try {
+        await dir.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  /// Installed programs and games for the app picker.
+  Future<List<InstalledProgram>> apps() async {
+    final r = await Process.run(DesktopCore.coreExe(), ['apps'], stdoutEncoding: utf8);
+    final j = jsonDecode('${r.stdout}'.trim()) as List;
+    return [
+      for (final a in j)
+        if (a is Map)
+          InstalledProgram(
+            name: '${a['name']}',
+            dir: '${a['dir']}',
+            publisher: a['publisher'] as String?,
+            exe: a['exe'] as String?,
+            icon: _png(a['icon']),
+            game: a['game'] == true,
+            source: '${a['source'] ?? 'installed'}',
+          ),
+    ];
+  }
+
+  /// Running programs with their icons, for the app picker.
+  Future<List<RunningProgram>> running() async {
+    final r = await Process.run(DesktopCore.coreExe(), ['procs', '-icons'], stdoutEncoding: utf8);
+    final j = jsonDecode('${r.stdout}'.trim()) as List;
+    return [
+      for (final p in j)
+        if (p is Map)
+          RunningProgram(
+            name: '${p['name']}',
+            path: (p['path'] as String?)?.isEmpty ?? true ? null : p['path'] as String,
+            icon: _png(p['icon']),
+          ),
+    ];
   }
 
   Future<String?> uninstall() => _elevated(['uninstall']);

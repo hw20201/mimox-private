@@ -1,3 +1,5 @@
+import 'dart:io' show Platform;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,6 +19,10 @@ import 'update_ui.dart';
 import '../app/update_controller.dart';
 import '../app/version.dart';
 import '../l10n/l10n.dart';
+import 'adaptive.dart';
+import 'android_vpn.dart';
+import 'segments.dart';
+import 'takeover.dart';
 
 /// SPEC §2.8. "界面模式" is always the first entry, in every mode (F-SET-7).
 class SettingsPage extends ConsumerWidget {
@@ -29,7 +35,7 @@ class SettingsPage extends ConsumerWidget {
 
     Widget icon(IconData i, [Color? c]) => IconBadge(i, size: 32, color: c);
 
-    return ListView(
+    return AdaptiveListView(
       padding: const EdgeInsets.only(top: 8, bottom: 24),
       children: [
         SettingsGroup(
@@ -48,25 +54,14 @@ class SettingsPage extends ConsumerWidget {
                     UiMode.advanced => tr('高级：显示全部开发和调试入口'),
                   }),
                   const SizedBox(height: 8),
-                  SegmentedButton<UiMode>(
-                    showSelectedIcon: false,
+                  SlidingSegments<UiMode>(
                     segments: [
-                      ButtonSegment(
-                        value: UiMode.earth,
-                        label: Text(tr('地球')),
-                        icon: const Icon(Icons.public, size: 16),
-                      ),
-                      ButtonSegment(
-                        value: UiMode.standard,
-                        label: Text(tr('标准')),
-                      ),
-                      ButtonSegment(
-                        value: UiMode.advanced,
-                        label: Text(tr('高级')),
-                      ),
+                      Segment(UiMode.earth, tr('地球'), icon: Icons.public),
+                      Segment(UiMode.standard, tr('标准')),
+                      Segment(UiMode.advanced, tr('高级')),
                     ],
-                    selected: {st.uiMode},
-                    onSelectionChanged: (v) => st.uiMode = v.single,
+                    selected: st.uiMode,
+                    onChanged: (v) => st.uiMode = v,
                   ),
                   const SizedBox(height: 4),
                 ],
@@ -88,6 +83,7 @@ class SettingsPage extends ConsumerWidget {
             ListTile(
               leading: icon(Icons.dark_mode_rounded, Mimo.indigo),
               title: Text(tr('主题')),
+              subtitle: st.uiMode == UiMode.earth ? Text(tr('地球模式下所有页面使用太空深色')) : null,
               trailing: MimoDropdown<ThemeMode>(
                 value: st.themeMode,
                 items: [
@@ -136,32 +132,44 @@ class SettingsPage extends ConsumerWidget {
                 onChanged: (v) => st.palette = v!,
               ),
             ),
-            SwitchListTile(
-              secondary: icon(Icons.palette_rounded, Mimo.pink),
-              title: Text(tr('动态取色')),
-              subtitle: Text(tr('强调色跟随壁纸（Android 12+）')),
-              value: st.dynamicColor,
-              onChanged: (v) => st.dynamicColor = v,
-            ),
+            // Material You: an Android feature, so only there.
+            if (Platform.isAndroid)
+              SwitchListTile(
+                secondary: icon(Icons.palette_rounded, Mimo.pink),
+                title: Text(tr('动态取色')),
+                subtitle: Text(tr('强调色跟随壁纸（Android 12+）')),
+                value: st.dynamicColor,
+                onChanged: (v) => st.dynamicColor = v,
+              ),
           ],
         ),
-        if (s.supportsSystemProxy)
+        if (Platform.isAndroid) AndroidVpnGroup(s: s, icon: icon),
+        if (TunService.supported)
           SettingsGroup(
-            title: tr('系统代理'),
+            title: tr('接管方式'),
             children: [
-              SwitchListTile(
-                secondary: icon(
-                  Icons.settings_ethernet_rounded,
-                  Mimo.of(context).good,
+              // The same buttons as on the home page and in the sidebar:
+              // outlined = chosen, takes effect when connected; filled = in
+              // effect now. Tap a chosen one again to turn it off.
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: TakeoverModes(s: s, showSummary: false),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 2, 16, 8),
+                child: Text(
+                  s.running
+                      ? tr('高亮：正在生效。描边：已选择，但还没有生效。再点一次取消。')
+                      : tr('描边：已选择，连接后生效。连接后高亮的就是正在生效的。再点一次取消。'),
+                  style: TextStyle(color: Mimo.of(context).muted, fontSize: 12),
                 ),
-                title: Text(tr('连接时设置系统代理')),
-                subtitle: Text(
-                  s.systemProxyActive
-                      ? tr('已指向 127.0.0.1:{0}；断开或退出时恢复原来的设置', [st.mixedPort])
-                      : tr('断开或退出时恢复原来的设置；关闭后只开放本地端口'),
-                ),
-                value: st.systemProxy,
-                onChanged: s.busy ? null : s.setSystemProxy,
+              ),
+              ListTile(
+                leading: icon(Icons.rule_folder_outlined),
+                title: Text(tr('程序与服务')),
+                subtitle: Text(takeoverSummary(s)),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => push(context, const TunPage()),
               ),
             ],
           ),
@@ -169,15 +177,6 @@ class SettingsPage extends ConsumerWidget {
           SettingsGroup(
             title: tr('桌面'),
             children: [
-              ListTile(
-                leading: icon(Icons.shield_outlined, Mimo.of(context).good),
-                title: Text(tr('TUN 与按程序分流')),
-                subtitle: Text(st.desktopTun
-                    ? (s.tunStatus.running ? tr('TUN 运行中') : tr('已开启，连接时生效'))
-                    : tr('让所有程序都经过 MimoX，并可以给程序指定策略组')),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => push(context, const TunPage()),
-              ),
               SwitchListTile(
                 secondary: icon(Icons.minimize_rounded),
                 title: Text(tr('关闭窗口时留在托盘')),

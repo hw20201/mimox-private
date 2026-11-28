@@ -8,10 +8,13 @@ import '../core_bridge/core_controller.dart';
 import 'common.dart';
 import 'connections_page.dart';
 import 'pro_dashboard.dart';
-import 'profiles_page.dart';
 import 'shell.dart';
 import 'theme.dart';
+import 'takeover.dart';
+import '../core_bridge/tun_service.dart';
 import 'widgets.dart';
+import 'segments.dart';
+import 'profile_picker.dart';
 import '../l10n/l10n.dart';
 
 /// Home: a phone layout with a hero card and stacked tiles, and a desktop
@@ -302,7 +305,7 @@ class _ProfileChip extends StatelessWidget {
       shape: StadiumBorder(side: BorderSide(color: m.border)),
       child: InkWell(
         customBorder: const StadiumBorder(),
-        onTap: () => push(context, const ProfilesPageRoute()),
+        onTap: () => showProfilePicker(context),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
           child: Row(
@@ -343,59 +346,18 @@ class _ModeSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = Mimo.of(context);
     final cur = s.settings.runMode;
-    final items = [
-      ('rule', tr('规则'), Icons.alt_route_rounded),
-      ('global', tr('全局'), Icons.public_rounded),
-      ('direct', tr('直连'), Icons.east_rounded),
-    ];
-    return Container(
+    return SlidingSegments<String>(
       height: 52,
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: m.panel,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: m.border),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final (id, label, icon) in items)
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: s.busy || id == cur ? null : () => s.setRunMode(id),
-                child: AnimatedContainer(
-                  curve: Curves.easeOutCubic,
-                  duration: const Duration(milliseconds: 200),
-                  decoration: BoxDecoration(
-                    gradient: id == cur ? m.accent : null,
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        icon,
-                        size: 18,
-                        color: id == cur ? Colors.white : m.muted,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        label,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          color: id == cur ? Colors.white : m.muted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
+      radius: 18,
+      fontSize: 14,
+      segments: [
+          Segment('rule', tr('规则'), icon: Icons.alt_route_rounded),
+          Segment('global', tr('全局'), icon: Icons.public_rounded),
+          Segment('direct', tr('直连'), icon: Icons.east_rounded),
         ],
-      ),
+      selected: cur,
+      onChanged: s.busy ? null : (id) => id == cur ? null : s.setRunMode(id),
     );
   }
 }
@@ -720,7 +682,13 @@ class _Desktop extends StatelessWidget {
                   width: w,
                   child: _Titled(tr('出站模式'), _ModeSwitch(s: s)),
                 ),
-                if (s.supportsSystemProxy)
+                // Desktop 接管方式 (系统代理 / 进程代理 / TUN), any combination.
+                if (TunService.supported)
+                  SizedBox(
+                    width: w,
+                    child: _Titled(tr('接管方式'), Panel(child: TakeoverModes(s: s))),
+                  )
+                else if (s.supportsSystemProxy)
                   SizedBox(
                     width: w,
                     child: _Titled(tr('系统代理'), _SysProxyTile(s: s)),
