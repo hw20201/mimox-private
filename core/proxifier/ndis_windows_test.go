@@ -134,3 +134,27 @@ func TestDecideByTable(t *testing.T) {
 		t.Fatal("seen not expired")
 	}
 }
+
+// A flow that must be proxied is dropped when no NAT port is left, never
+// passed straight out (review 0.7.5 #5).
+func TestNATFullDropsProxiedFlow(t *testing.T) {
+	game := Owner{PID: 10, Path: `E:\Game\game.exe`}
+	r := &Redirector{
+		NAT:        NewNAT(50000, 50000), // one port
+		Owners:     NewOwners(),
+		TableFirst: true,
+		Rules:      func() []Rule { return []Rule{{Kind: "name", Pattern: "game.exe", Target: Target{Action: "core"}}} },
+		Fallback:   func(FlowKey) (Owner, bool) { return game, true },
+		TCPPort:    7000, UDPPort: 7001,
+	}
+	first := netip.MustParseAddrPort("192.168.1.5:50001")
+	second := netip.MustParseAddrPort("192.168.1.5:50002")
+	p1, _ := Parse(packet(ProtoTCP, first, remote, FlagSYN, ""))
+	if a := r.Decide(p1, false); a != Reflect {
+		t.Fatalf("first: %v", a)
+	}
+	p2, _ := Parse(packet(ProtoTCP, second, remote, FlagSYN, ""))
+	if a := r.Decide(p2, false); a != Drop || r.Stats.NATFull.Load() != 1 {
+		t.Fatalf("second: %v, nat_full %d", a, r.Stats.NATFull.Load())
+	}
+}

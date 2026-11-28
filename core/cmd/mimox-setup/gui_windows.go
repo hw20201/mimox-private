@@ -366,7 +366,7 @@ func (w *wizard) start() {
 		w.message(tr("请填写完整的安装位置，例如 D:\\Apps\\MimoX。", "Enter a full install location, such as D:\\Apps\\MimoX."), windows.MB_ICONWARNING)
 		return
 	}
-	dir = filepath.Clean(dir)
+	dir = installRoot(dir) // always a folder named MimoX
 	for len(runningFrom(dir)) > 0 {
 		t, _ := windows.UTF16PtrFromString(tr("MimoX 正在运行。请先从托盘菜单「退出」MimoX，再点「重试」。", "MimoX is running. Quit it from the tray menu, then choose Retry."))
 		c, _ := windows.UTF16PtrFromString(appName)

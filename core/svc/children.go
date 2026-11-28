@@ -1,6 +1,7 @@
 package svc
 
 import (
+	"github.com/seweratian/mimox/core/procmatch"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -47,30 +48,7 @@ func matches(kind, pattern, path string) bool {
 }
 
 // wildcard: * any run (folders included), ? one character.
-func wildcard(p, s string) bool {
-	pr, sr := []rune(p), []rune(s)
-	pi, si, star, mark := 0, 0, -1, 0
-	for si < len(sr) {
-		switch {
-		case pi < len(pr) && (pr[pi] == '?' || pr[pi] == sr[si]):
-			pi++
-			si++
-		case pi < len(pr) && pr[pi] == '*':
-			star, mark = pi, si
-			pi++
-		case star >= 0:
-			pi = star + 1
-			mark++
-			si = mark
-		default:
-			return false
-		}
-	}
-	for pi < len(pr) && pr[pi] == '*' {
-		pi++
-	}
-	return pi == len(pr)
-}
+func wildcard(p, s string) bool { return procmatch.Wildcard(p, s) }
 
 // childTracker links process instances to the rules whose program started
 // them. A link outlives the parent: a launcher that starts the game and

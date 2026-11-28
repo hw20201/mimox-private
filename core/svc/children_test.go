@@ -40,7 +40,7 @@ func TestChildTracker(t *testing.T) {
 		{PID: 11, PPID: 10, Created: 110, Path: `E:\Game\game.exe`},
 		{PID: 12, PPID: 11, Created: 120, Path: `E:\Game\crash.exe`},
 		{PID: 20, PPID: 1, Created: 100, Path: `C:\P\Plain.exe`},
-		{PID: 21, PPID: 20, Created: 130, Path: `C:\P\helper.exe`}, // Plain has no Children
+		{PID: 21, PPID: 20, Created: 130, Path: `C:\P\helper.exe`},  // Plain has no Children
 		{PID: 30, PPID: 10, Created: 50, Path: `C:\old\reused.exe`}, // parent PID reused later
 	}
 	got := tr.update(rules, procs)
@@ -152,7 +152,12 @@ type lockedProxy struct {
 	rules []Rule
 }
 
-func (p *lockedProxy) Start(r TunRequest) error { p.mu.Lock(); p.rules = r.Rules; p.mu.Unlock(); return nil }
-func (p *lockedProxy) SetRules(r []Rule)        { p.mu.Lock(); p.rules = r; p.mu.Unlock() }
-func (p *lockedProxy) Stop()                    {}
-func (p *lockedProxy) Stats() map[string]int64  { return nil }
+func (p *lockedProxy) Start(r TunRequest) error {
+	p.mu.Lock()
+	p.rules = r.Rules
+	p.mu.Unlock()
+	return nil
+}
+func (p *lockedProxy) SetRules(r []Rule)       { p.mu.Lock(); p.rules = r; p.mu.Unlock() }
+func (p *lockedProxy) Stop()                   {}
+func (p *lockedProxy) Stats() map[string]int64 { return nil }

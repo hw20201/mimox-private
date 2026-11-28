@@ -4,10 +4,13 @@ import (
 	"errors"
 	"net/netip"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/seweratian/mimox/core/procmatch"
 )
 
 // FlowKey is one flow as the application sees it (SPEC §6.5.2: the full
@@ -70,24 +73,9 @@ func Match(rules []Rule, path string) *Rule {
 	return nil
 }
 
-// wildcard: '*' any run (also across '\'), '?' one character.
-func wildcard(pat, s string) bool {
-	if pat == "" {
-		return s == ""
-	}
-	switch pat[0] {
-	case '*':
-		for i := 0; i <= len(s); i++ {
-			if wildcard(pat[1:], s[i:]) {
-				return true
-			}
-		}
-		return false
-	case '?':
-		return s != "" && wildcard(pat[1:], s[1:])
-	}
-	return s != "" && pat[0] == s[0] && wildcard(pat[1:], s[1:])
-}
+// wildcard: the matcher shared with the child-process tracking ('?' is one
+// character, so Chinese names match the same in both).
+func wildcard(pat, s string) bool { return procmatch.Wildcard(pat, s) }
 
 // ---------------------------------------------------------------- NAT
 
@@ -99,6 +87,29 @@ type natEntry struct {
 	Target Target
 	Owner  Owner
 	seen   atomic.Int64
+	// Bytes the application sent and received through the proxy.
+	up, down atomic.Int64
+}
+
+// FlowInfo is one flow taken over, for the connections page (F-PXF-5).
+type FlowInfo struct {
+	Key      FlowKey
+	Target   Target
+	Owner    Owner
+	Up, Down int64
+	Seen     time.Time
+}
+
+// Snapshot lists the flows taken over, most recently active first.
+func (n *NAT) Snapshot() []FlowInfo {
+	n.mu.Lock()
+	out := make([]FlowInfo, 0, len(n.byKey))
+	for _, e := range n.byKey {
+		out = append(out, FlowInfo{Key: e.Key, Target: e.Target, Owner: e.Owner, Up: e.up.Load(), Down: e.down.Load(), Seen: time.Unix(0, e.seen.Load())})
+	}
+	n.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool { return out[i].Seen.After(out[j].Seen) })
+	return out
 }
 
 // NAT maps reflected flows to ports. Each flow gets its own port, so one
@@ -376,9 +387,11 @@ func (r *Redirector) Decide(p *Packet, final bool) Action {
 	}
 	e, err := r.NAT.Alloc(k, rule.Target, owner)
 	if err != nil {
+		// The flow must go through the proxy: with no NAT port left it is
+		// dropped (the app retries), never sent out directly (review 0.7.5 #5).
 		r.Stats.NATFull.Add(1)
-		r.Stats.Passed.Add(1)
-		return Pass
+		r.Stats.Dropped.Add(1)
+		return Drop
 	}
 	r.toListener(p, e)
 	return Reflect
@@ -439,9 +452,11 @@ func (r *Redirector) decideByTable(p *Packet, k FlowKey, final bool) Action {
 	}
 	e, err := r.NAT.Alloc(k, rule.Target, owner)
 	if err != nil {
+		// The flow must go through the proxy: with no NAT port left it is
+		// dropped (the app retries), never sent out directly (review 0.7.5 #5).
 		r.Stats.NATFull.Add(1)
-		r.Stats.Passed.Add(1)
-		return Pass
+		r.Stats.Dropped.Add(1)
+		return Drop
 	}
 	r.toListener(p, e)
 	return Reflect

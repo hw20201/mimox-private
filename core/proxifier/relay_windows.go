@@ -174,9 +174,31 @@ func (r *relay) handleTCP(c net.Conn) {
 		return
 	}
 	up.SetDeadline(time.Time{})
-	go func() { io.Copy(up, c); up.(*net.TCPConn).CloseWrite() }()
-	io.Copy(c, up)
+	e := r.redir.NAT.ByPort(ProtoTCP, peer.Port())
+	var sent, recv *atomic.Int64
+	if e != nil {
+		sent, recv = &e.up, &e.down
+	}
+	go func() { io.Copy(counting{up, sent}, c); up.(*net.TCPConn).CloseWrite() }()
+	io.Copy(counting{c, recv}, up)
 }
+
+// counting adds what passes through to n (when set).
+type counting struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c counting) Write(b []byte) (int, error) {
+	n, err := c.w.Write(b)
+	if c.n != nil {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
+
+// Flows: what the process proxy has taken over, for the connections page.
+func (r *relay) Flows() []FlowInfo { return r.redir.NAT.Snapshot() }
 
 // udpSession is one reflected UDP flow (its NAT port) and its socks5 UDP
 // association with the user core.
@@ -215,6 +237,9 @@ func (r *relay) serveUDP() {
 		pkt, err := socks5.EncodeUDPPacket(socks5.ParseAddr(k.Remote.String()), buf[:n])
 		if err == nil {
 			s.relay.Write(pkt)
+			if e := r.redir.NAT.ByPort(ProtoUDP, peer.Port()); e != nil {
+				e.up.Add(int64(n))
+			}
 		}
 	}
 }
@@ -270,6 +295,9 @@ func (r *relay) session(peer netip.AddrPort, k FlowKey, t Target) (*udpSession, 
 				continue
 			}
 			r.udpL.WriteToUDPAddrPort(payload, netip.AddrPortFrom(k.Remote.Addr(), peer.Port()))
+			if e := r.redir.NAT.ByPort(ProtoUDP, peer.Port()); e != nil {
+				e.down.Add(int64(len(payload)))
+			}
 		}
 	}()
 	// The association lives as long as its control connection.

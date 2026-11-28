@@ -128,6 +128,17 @@ func cmdRun(args []string) error {
 		sc := bufio.NewScanner(os.Stdin)
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
+			// "RELOAD#<id> <path>": the reply carries the id, so the app
+			// matches it to its request even after one timed out.
+			if rest, ok := strings.CutPrefix(line, "RELOAD#"); ok {
+				id, path, _ := strings.Cut(rest, " ")
+				if err := reload(path); err != nil {
+					fmt.Println("ERROR#"+id, strings.ReplaceAll(err.Error(), "\n", " "))
+				} else {
+					fmt.Println("RELOADED#" + id)
+				}
+				continue
+			}
 			if path, ok := strings.CutPrefix(line, "RELOAD "); ok {
 				if err := reload(path); err != nil {
 					fmt.Println("ERROR", strings.ReplaceAll(err.Error(), "\n", " "))

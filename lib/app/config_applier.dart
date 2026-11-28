@@ -109,7 +109,9 @@ class ConfigApplier {
         err = tr('控制端点不可用');
       } else {
         api = MihomoApi(ep);
-        if (!await _healthy(api)) err = tr('内核启动后 5 秒内没有响应');
+        // Desktop: the app's own proxy port too (Android serves through the VPN).
+        final port = Platform.isAndroid ? null : managed.mixedPort;
+        if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
       }
     }
 
@@ -205,14 +207,27 @@ class ConfigApplier {
     return r;
   }
 
-  Future<bool> _healthy(MihomoApi api) async {
+  /// Within 5 s overall (each request too: a connected request waiting for
+  /// its answer used to be able to run past it): the controller answers
+  /// and, on desktop, the proxy port takes connections; the system proxy is
+  /// pointed at it right after (review 0.7.5 #7).
+  Future<bool> _healthy(MihomoApi api, {int? mixedPort}) async {
     final deadline = DateTime.now().add(const Duration(seconds: 5));
-    while (DateTime.now().isBefore(deadline)) {
+    Duration left() => deadline.difference(DateTime.now());
+    var controller = false;
+    while (left() > Duration.zero) {
       try {
-        await api.version();
+        if (!controller) {
+          await api.version().timeout(left());
+          controller = true;
+        }
+        if (mixedPort != null) {
+          final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
+          s.destroy();
+        }
         return true;
       } catch (_) {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
+        if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
       }
     }
     return false;

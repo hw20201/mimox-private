@@ -169,6 +169,12 @@ class MainActivity : FlutterActivity() {
                 if (call.argument<Boolean>("on") == true) f.delete() else f.writeText("1")
                 result.success(null)
             }
+            "takeCardPick" -> {
+                val f = CardNodes.pickFile(this)
+                val pick = runCatching { org.json.JSONObject(f.readText()) }.getOrNull()
+                f.delete()
+                result.success(pick?.let { mapOf("group" to it.optString("group"), "node" to it.optString("node")) })
+            }
             "setCard" -> {
                 val group = call.argument<String>("group")
                 val nodes = call.argument<List<String>>("nodes") ?: emptyList()

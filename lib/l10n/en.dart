@@ -1178,4 +1178,9 @@ const en = <String, String>{
   '开：像音乐播放器一样固定在通知栏第一页，⏮ ⏭ 切换节点，中间的按钮连接 / 断开。关：只显示网速的普通通知': 'On: pinned to the first page of the shade like a music player, ⏮ ⏭ switch nodes, the middle button connects / disconnects. Off: a plain notification with the speed only',
   // ---- 0.7.5: update script
   '上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。': 'The last update did not finish ({0}). Try updating again, or download the installer from GitHub.',
+  // ---- 0.7.6: review fixes
+  '切换没有生效，仍在使用原来的配置：{0}': 'The switch did not take effect; still using the previous profile: {0}',
+  '备份不完整：数据库里缺少配置或节点表，没有恢复': 'Incomplete backup: the database lacks the profiles or nodes table; nothing was restored',
+  '备份不完整：缺少数据库（db.json），没有恢复': 'Incomplete backup: the database (db.json) is missing; nothing was restored',
+  '备份不完整：缺少文件 {0}，没有恢复': 'Incomplete backup: {0} is missing; nothing was restored',
 };

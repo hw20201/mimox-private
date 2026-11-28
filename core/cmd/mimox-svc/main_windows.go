@@ -252,6 +252,35 @@ func (p *realProxy) Stop() {
 		p.e = nil
 	}
 }
+
+// Conns lists the flows the process proxy took over (connections page).
+func (p *realProxy) Conns() []msvc.Conn {
+	f, ok := p.e.(interface{ Flows() []proxifier.FlowInfo })
+	if !ok {
+		return nil
+	}
+	var out []msvc.Conn
+	for _, x := range f.Flows() {
+		target := "core"
+		if x.Target.Action == "listener" && x.Target.Port > 0 {
+			target = fmt.Sprintf("core-%d", x.Target.Port)
+		}
+		network := "tcp"
+		if x.Key.Proto == proxifier.ProtoUDP {
+			network = "udp"
+		}
+		out = append(out, msvc.Conn{
+			Process: filepath.Base(x.Owner.Path), Path: x.Owner.Path, Host: x.Key.Remote.String(),
+			Network: network, Rule: "PROCESS", Payload: filepath.Base(x.Owner.Path), Target: target,
+			Up: x.Up, Down: x.Down, Start: x.Seen,
+		})
+		if len(out) >= 500 {
+			break
+		}
+	}
+	return out
+}
+
 func (p *realProxy) Stats() map[string]int64 {
 	if p.e == nil {
 		return nil

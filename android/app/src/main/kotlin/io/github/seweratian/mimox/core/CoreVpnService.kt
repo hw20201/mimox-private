@@ -272,7 +272,12 @@ class CoreVpnService : VpnService() {
             builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", o.httpPort))
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
-        applyAppMode(builder, mode, apps)
+        // An allow list whose apps are all gone would leave the builder with
+        // none, and a VPN without allowed apps takes every app (review
+        // 0.7.5 #4): refuse instead.
+        if (applyAppMode(builder, mode, apps) == 0 && mode == AppMode.ALLOW) {
+            return "none of the apps in the allow list is installed any more: choose the apps again"
+        }
 
         val pfd: ParcelFileDescriptor = builder.establish()
             ?: return "VPN permission was revoked or another VPN is always-on"
@@ -309,25 +314,29 @@ class CoreVpnService : VpnService() {
      * mixed on one Builder. In every mode our own uid (core + Xray) ends up
      * outside the VPN, so outbound sockets never loop back into the TUN.
      */
-    private fun applyAppMode(builder: Builder, mode: AppMode, apps: List<String>) {
+    /** Returns how many listed apps were actually added (installed ones). */
+    private fun applyAppMode(builder: Builder, mode: AppMode, apps: List<String>): Int {
         val self = packageName
-        when (mode) {
-            AppMode.ALL -> builder.addDisallowedApplication(self)
+        return when (mode) {
+            AppMode.ALL -> {
+                builder.addDisallowedApplication(self)
+                0
+            }
             AppMode.DENY -> {
                 builder.addDisallowedApplication(self)
-                apps.filter { it != self }.forEach { addSafely { builder.addDisallowedApplication(it) } }
+                apps.filter { it != self }.count { addSafely { builder.addDisallowedApplication(it) } }
             }
             // Never contains self, so our uid stays outside the VPN.
-            AppMode.ALLOW -> apps.filter { it != self }.forEach { addSafely { builder.addAllowedApplication(it) } }
+            AppMode.ALLOW -> apps.filter { it != self }.count { addSafely { builder.addAllowedApplication(it) } }
         }
     }
 
-    private inline fun addSafely(block: () -> Unit) {
-        try {
-            block()
-        } catch (e: PackageManager.NameNotFoundException) {
-            // Uninstalled since the list was saved; skip it.
-        }
+    /** True when the app was added; false when it is no longer installed. */
+    private inline fun addSafely(block: () -> Unit): Boolean = try {
+        block()
+        true
+    } catch (e: PackageManager.NameNotFoundException) {
+        false // uninstalled since the list was saved; skipped
     }
 
     private fun stop(error: String?) {

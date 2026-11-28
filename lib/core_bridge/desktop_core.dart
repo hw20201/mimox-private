@@ -16,7 +16,9 @@ class DesktopCore extends CoreController {
   Process? _proc;
   TcpEndpoint? _endpoint;
   // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
-  final _replies = <Completer<String?>>[];
+  /// Reloads waiting for their reply, by request id (review 0.7.5 #9).
+  final _replies = <int, Completer<String?>>{};
+  var _nextReload = 0;
 
   @override
   Stream<CoreStatus> get status async* {
@@ -80,9 +82,12 @@ class DesktopCore extends CoreController {
           if (line.startsWith('ERROR ')) ready.completeError(line.substring(6));
           return;
         }
-        if (_replies.isEmpty) return;
-        if (line == 'RELOADED') _replies.removeAt(0).complete(null);
-        if (line.startsWith('ERROR ')) _replies.removeAt(0).complete(line.substring(6));
+        // "RELOADED#<id>" / "ERROR#<id> <msg>": only that request.
+        final ok = RegExp(r'^RELOADED#(\d+)$').firstMatch(line);
+        final bad = RegExp(r'^ERROR#(\d+) ?(.*)$').firstMatch(line);
+        final id = int.tryParse((ok ?? bad)?.group(1) ?? '');
+        if (id == null) return;
+        _replies.remove(id)?.complete(bad?.group(2));
       });
       proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         stderrTail.add(line);
@@ -93,6 +98,13 @@ class DesktopCore extends CoreController {
         _proc = null;
         _endpoint = null;
         if (!ready.isCompleted) ready.completeError('core exited with code $code');
+        // Reloads still waiting belong to this process: answer them now, so
+        // the next process's first reply is not taken by one of them
+        // (review 0.7.5 #9).
+        for (final c in _replies.values) {
+          if (!c.isCompleted) c.complete('core exited');
+        }
+        _replies.clear();
         _emit(code == 0 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'core exited with code $code'));
       }));
 
@@ -155,9 +167,14 @@ class DesktopCore extends CoreController {
     if (p == null) return 'core is not running';
     final f = await _candidate(configYaml);
     final c = Completer<String?>();
-    _replies.add(c);
-    p.stdin.writeln('RELOAD ${f.path}');
-    final err = await c.future.timeout(const Duration(seconds: 15), onTimeout: () => 'core did not answer the reload');
+    final id = ++_nextReload;
+    _replies[id] = c;
+    p.stdin.writeln('RELOAD#$id ${f.path}');
+    final err = await c.future.timeout(const Duration(seconds: 15), onTimeout: () {
+      // Forgotten: its late reply (by id) is then ignored.
+      _replies.remove(id);
+      return 'core did not answer the reload';
+    });
     if (err == null) {
       await f.copy('${(await _dataDir()).path}${Platform.pathSeparator}config.yaml');
     }

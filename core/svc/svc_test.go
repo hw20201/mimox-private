@@ -293,7 +293,7 @@ func TestHandlerProxifyEngine(t *testing.T) {
 	if r := h.Handle(Request{Cmd: "proxify", Tun: &bad}); r.OK {
 		t.Fatal("unknown engine accepted")
 	}
-	if r := h.Handle(Request{Cmd: "status"}); r.Ndis || r.Version != "4" {
+	if r := h.Handle(Request{Cmd: "status"}); r.Ndis || r.Version != Version {
 		t.Fatalf("status %+v", r)
 	}
 	ndis = true
@@ -301,4 +301,27 @@ func TestHandlerProxifyEngine(t *testing.T) {
 		t.Fatal("ndis not reported")
 	}
 	h.Handle(Request{Cmd: "proxify_stop"})
+}
+
+type connProxy struct{ fakeProxy }
+
+func (connProxy) Conns() []Conn {
+	return []Conn{{Process: "game.exe", Target: "core-7001", Network: "udp"}}
+}
+
+// While the process proxy runs, "conns" lists its flows (review 0.7.5 #10).
+func TestConnsFromProcessProxy(t *testing.T) {
+	px := &connProxy{}
+	h := &Handler{Engine: &fakeEngine{}, Proxy: px, Dial: func(int) error { return nil }}
+	if r := h.Handle(Request{Cmd: "conns"}); len(r.Conns) != 0 {
+		t.Fatalf("conns while stopped: %+v", r.Conns)
+	}
+	req := okReq()
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	defer h.Handle(Request{Cmd: "proxify_stop"})
+	if r := h.Handle(Request{Cmd: "conns"}); len(r.Conns) != 1 || r.Conns[0].Process != "game.exe" {
+		t.Fatalf("conns: %+v", r.Conns)
+	}
 }

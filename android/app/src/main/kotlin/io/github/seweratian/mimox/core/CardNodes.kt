@@ -20,6 +20,13 @@ object CardNodes {
 
     fun file(ctx: Context) = File(CoreProtocol.runDir(ctx), "card.json")
 
+    /**
+     * The last node chosen on the card ({group, node}), for the app to save
+     * as the user's choice: otherwise its stored choice would come back at
+     * the next reload (review 0.7.5 #11).
+     */
+    fun pickFile(ctx: Context) = File(CoreProtocol.runDir(ctx), "card-pick.json")
+
     fun save(ctx: Context, group: String, nodes: List<String>) {
         val j = JSONObject().put("group", group).put("nodes", org.json.JSONArray(nodes))
         file(ctx).writeText(j.toString())
@@ -45,7 +52,9 @@ object CardNodes {
         val i = if (cur < 0) (if (delta > 0) 0 else c.nodes.size - 1) else Math.floorMod(cur + delta, c.nodes.size)
         val name = c.nodes[i]
         val body = JSONObject().put("name", name).toString()
-        return if (request(ctx, secret, "PUT", "/proxies/" + enc(c.group), body) != null) name else null
+        if (request(ctx, secret, "PUT", "/proxies/" + enc(c.group), body) == null) return null
+        runCatching { pickFile(ctx).writeText(JSONObject().put("group", c.group).put("node", name).toString()) }
+        return name
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8").replace("+", "%20")

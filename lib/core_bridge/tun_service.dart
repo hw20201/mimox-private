@@ -31,7 +31,8 @@ class TunStatus {
   final bool only;
 
   /// The service's protocol version (2: [only]; 3: rules with children;
-  /// 4: the Windows Packet Filter engine).
+  /// 4: the Windows Packet Filter engine; 5: process proxy connections,
+  /// new adapters taken over, a full NAT drops instead of passing).
   final int version;
 
   /// Engine of the running process proxy ('ndis').
@@ -42,7 +43,7 @@ class TunStatus {
 
   /// This app needs at least this service version; older ones are
   /// reinstalled from the app's folder.
-  static const wantVersion = 4;
+  static const wantVersion = 5;
   bool get outdated => installed && version < wantVersion;
   final Map<String, int> stats;
   final int rules;

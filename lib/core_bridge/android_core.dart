@@ -87,6 +87,13 @@ class AndroidCore extends CoreController {
   Future<bool> mediaCard() async => await _method.invokeMethod<bool>('mediaCard') ?? true;
   Future<void> setMediaCard(bool on) => _method.invokeMethod('setMediaCard', {'on': on});
 
+  /// The node last chosen on the notification card (taken: asked once).
+  Future<({String group, String node})?> takeCardPick() async {
+    final m = await _method.invokeMapMethod<String, Object?>('takeCardPick').catchError((_) => null);
+    final g = m?['group'], n = m?['node'];
+    return g is String && n is String && g.isNotEmpty && n.isNotEmpty ? (group: g, node: n) : null;
+  }
+
   /// 开机自动连接 (a flag the boot receiver reads).
   Future<bool> bootConnect() async => await _method.invokeMethod<bool>('bootConnect') ?? false;
   Future<void> setBootConnect(bool on) => _method.invokeMethod('setBootConnect', {'on': on});

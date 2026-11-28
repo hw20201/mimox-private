@@ -52,6 +52,9 @@ type Proxifier interface {
 	Stats() map[string]int64
 }
 
+// ConnLister: a Proxifier that can list the flows it took over.
+type ConnLister interface{ Conns() []Conn }
+
 // Engine runs a config. The real one is core/engine with TUN allowed.
 type Engine interface {
 	Start(cfg []byte) error
@@ -60,7 +63,7 @@ type Engine interface {
 }
 
 // Version of the pipe protocol / service.
-const Version = "4"
+const Version = "5"
 
 // Handler holds the service state.
 type Handler struct {
@@ -81,7 +84,7 @@ type Handler struct {
 	// and answers (nil: never).
 	NdisReady func() bool
 
-	kids *childWatcher
+	kids    *childWatcher
 	mu      sync.Mutex
 	req     *TunRequest
 	preq    *TunRequest // running process proxy
@@ -130,6 +133,10 @@ func (h *Handler) Handle(r Request) Response {
 		out := resp(nil)
 		if h.req != nil && h.Conns != nil {
 			out.Conns = h.Conns()
+		}
+		// The process proxy's flows, with their programs (review 0.7.5 #10).
+		if c, ok := h.Proxy.(ConnLister); ok && h.preq != nil {
+			out.Conns = c.Conns()
 		}
 		return out
 	case "start":

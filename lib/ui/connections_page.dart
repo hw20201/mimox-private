@@ -44,7 +44,7 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
 
   Future<void> _poll() async {
     final st = ref.read(appStateProvider);
-    if (_view == 'programs' && TunService.supported && st.tunStatus.running) {
+    if (_view == 'programs' && TunService.supported && (st.tunStatus.running || st.tunStatus.proxify)) {
       try {
         final c = await st.tunService.conns();
         if (mounted) {
@@ -88,7 +88,7 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
       for (final c in _conns)
         if (q.isEmpty || '${c.host} ${c.rule} ${c.rulePayload} ${c.chains.join(' ')} ${c.process}'.toLowerCase().contains(q)) c,
     ];
-    final programs = TunService.supported && s.tunStatus.running;
+    final programs = TunService.supported && (s.tunStatus.running || s.tunStatus.proxify);
     if (!programs && _view != 'all') _view = 'all';
     return Scaffold(
       appBar: AppBar(

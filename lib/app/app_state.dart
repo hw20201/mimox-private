@@ -217,12 +217,14 @@ class AppState extends ChangeNotifier {
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
   /// when [start] is set, otherwise hot-reloads it if it is running.
-  Future<void> _apply({bool start = false}) async {
+  /// Generates and runs the active profile. False when the core refused
+  /// it (the previous config keeps running; [lastError] says why).
+  Future<bool> _apply({bool start = false}) async {
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
       unawaited(loadOfflineGroups());
-      return;
+      return true;
     }
     if (start) await prefetchRuleSets(this);
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
@@ -250,7 +252,7 @@ class AppState extends ChangeNotifier {
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
       lastError = tr('{0}：{1}', [out.layer, out.error]);
-      return;
+      return false;
     }
     gen = out.gen;
     await _attach();
@@ -258,6 +260,7 @@ class AppState extends ChangeNotifier {
     await _syncSystemProxy();
     await _syncTun(p.id, plan, tunRules);
     if (!_autoEngineBusy) unawaited(_checkNodeInUse());
+    return true;
   }
 
   Future<void> connect() => _guard(() async {
@@ -477,6 +480,14 @@ class AppState extends ChangeNotifier {
     delays = {...delays, ...d};
     _syncCard();
     notifyListeners();
+    // A node chosen on the notification card becomes the stored choice
+    // (and wins over one a reconnect restored meanwhile).
+    final c = core;
+    if (c is AndroidCore) {
+      final pick = await c.takeCardPick();
+      final grp = pick == null ? null : groups.where((x) => x.name == pick.group).firstOrNull;
+      if (pick != null && grp != null && grp.members.contains(pick.node)) await select(pick.group, pick.node);
+    }
   }
 
   String? _cardSent;
@@ -853,21 +864,44 @@ class AppState extends ChangeNotifier {
   Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
 
   Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
+        // What runs now, to come back to if the new choice cannot run
+        // (review 0.7.5 #2): the screen and the database must keep showing
+        // what the core really uses.
+        final prevId = active?.id;
+        final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
+        Future<void> rollback() async {
+          if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
+          if (prevId != null) await repo.setActive(prevId);
+          await refreshProfiles();
+        }
+
         if (id == libraryId) await repo.setSolo(id, solo);
         await repo.setActive(id);
         await refreshProfiles();
-        // The new profile's rule sets would otherwise be downloaded by the
-        // core during the reload, which then blocks until they arrive.
-        if (core.isRunning) {
-          switching = true;
-          notifyListeners();
-          try {
-            await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
-          } finally {
-            switching = false;
+        final wasRunning = core.isRunning;
+        bool ok;
+        try {
+          // The new profile's rule sets would otherwise be downloaded by the
+          // core during the reload, which then blocks until they arrive.
+          if (wasRunning) {
+            switching = true;
+            notifyListeners();
+            try {
+              await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
+            } finally {
+              switching = false;
+            }
           }
+          ok = await _apply();
+        } catch (_) {
+          if (wasRunning) await rollback();
+          rethrow;
         }
-        await _apply();
+        if (!ok && wasRunning) {
+          final why = lastError;
+          await rollback();
+          lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why ?? '']);
+        }
       });
 
   /// True while a profile switch prefetches rule sets (shown on the home page).
@@ -899,10 +933,21 @@ class AppState extends ChangeNotifier {
     return report;
   }
 
-  /// The active profile is [id] itself or borrows its rules (SPEC §3.8.2).
+  /// Whether updating subscription [id] changes what runs: the active
+  /// profile is it or borrows its rules (SPEC §3.8.2), or the running config
+  /// uses one of its nodes (picked into the node library, added to a group)
+  /// or a node that the update removed (review 0.7.5 #8).
   Future<bool> _affectsActive(int id) async {
     final a = active;
-    return a != null && (a.id == id || a.ruleSource == 'borrow:$id');
+    if (a == null) return false;
+    if (a.id == id || a.ruleSource == 'borrow:$id') return true;
+    final used = gen?.nodeIdByName.values.toSet() ?? const <int>{};
+    if (used.isEmpty) return false;
+    if ((await repo.nodesOf(id)).any((n) => used.contains(n.id))) return true;
+    for (final n in used) {
+      if (await repo.node(n) == null) return true;
+    }
+    return false;
   }
 
   /// F-PRO-2: updates due subscriptions in the background while the app runs.

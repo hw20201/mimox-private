@@ -104,7 +104,14 @@ BackupContents readBackup(List<int> zip) {
   if ((manifest['format'] as int? ?? 0) > backupFormat) throw BackupException(tr('备份来自更新版本的 MimoX，请先升级'));
 
   final tables = <String, List<Map<String, Object?>>>{};
-  final dbJson = jsonDecode(text('db.json') ?? '{}') as Map;
+  // A backup without its database would restore as empty tables and wipe
+  // everything (review 0.7.5 #3): refuse it.
+  final dbText = text('db.json');
+  if (dbText == null) throw BackupException(tr('备份不完整：缺少数据库（db.json），没有恢复'));
+  final dbJson = jsonDecode(dbText);
+  if (dbJson is! Map || !dbJson.containsKey('profiles') || !dbJson.containsKey('nodes')) {
+    throw BackupException(tr('备份不完整：数据库里缺少配置或节点表，没有恢复'));
+  }
   for (final e in dbJson.entries) {
     tables['${e.key}'] = [for (final r in e.value as List) Map<String, Object?>.from(r as Map)];
   }
@@ -119,6 +126,13 @@ BackupContents readBackup(List<int> zip) {
     }
     files[rel] = f.content;
   }
+  // Every subscription's raw file the database points at must be there.
+  for (final p in tables['profiles'] ?? const <Map<String, Object?>>[]) {
+    final rel = p['rawRelPath'];
+    if (rel is String && rel.isNotEmpty && !files.containsKey(rel)) {
+      throw BackupException(tr('备份不完整：缺少文件 {0}，没有恢复', [rel]));
+    }
+  }
   return BackupContents(manifest, tables, settings, files);
 }
 
@@ -129,21 +143,52 @@ Future<void> restoreBackup(
   required Directory dataDir,
   required Directory mihomoHome,
 }) async {
-  await loadDb(db, c.tables);
-  if ((c.manifest['schema'] as int? ?? 0) < 4) await db.ownNodesIntoLibrary();
-  final raw = Directory('${dataDir.path}/raw');
-  if (await raw.exists()) await raw.delete(recursive: true);
-  for (final e in c.files.entries) {
-    final File f;
-    if (e.key.startsWith('raw/')) {
-      f = File('${dataDir.path}/${e.key}');
-    } else if (e.key.startsWith('mihomo/')) {
-      f = File('${mihomoHome.path}/${e.key.substring(7)}');
-    } else {
-      continue;
+  // All or nothing (review 0.7.5 #3): the files are written to a staging
+  // folder first (a full disk or a bad file stops here, nothing replaced);
+  // the raw folder is then swapped in by renames, and put back if the
+  // database cannot be loaded (its transaction leaves the old data).
+  final stage = Directory('${dataDir.path}/restore-staging');
+  if (await stage.exists()) await stage.delete(recursive: true);
+  try {
+    for (final e in c.files.entries) {
+      if (!e.key.startsWith('raw/') && !e.key.startsWith('mihomo/')) continue;
+      final f = File('${stage.path}/${e.key}');
+      await f.parent.create(recursive: true);
+      await f.writeAsBytes(e.value, flush: true);
     }
-    await f.parent.create(recursive: true);
-    await f.writeAsBytes(e.value);
+    final raw = Directory('${dataDir.path}/raw');
+    final old = Directory('${dataDir.path}/raw.before-restore');
+    if (await old.exists()) await old.delete(recursive: true);
+    final hadRaw = await raw.exists();
+    if (hadRaw) await raw.rename(old.path);
+    final stagedRaw = Directory('${stage.path}/raw');
+    try {
+      if (await stagedRaw.exists()) {
+        await stagedRaw.rename(raw.path);
+      } else {
+        await raw.create(recursive: true);
+      }
+      await loadDb(db, c.tables);
+      if ((c.manifest['schema'] as int? ?? 0) < 4) await db.ownNodesIntoLibrary();
+    } catch (_) {
+      if (await raw.exists()) await raw.delete(recursive: true);
+      if (hadRaw) await old.rename(raw.path);
+      rethrow;
+    }
+    if (hadRaw) await old.delete(recursive: true);
+    // The core's own files: copied over the ones of the same name.
+    final stagedHome = Directory('${stage.path}/mihomo');
+    if (await stagedHome.exists()) {
+      await for (final e in stagedHome.list(recursive: true)) {
+        if (e is! File) continue;
+        final rel = e.path.substring(stagedHome.path.length + 1);
+        final to = File('${mihomoHome.path}/$rel');
+        await to.parent.create(recursive: true);
+        await e.copy(to.path);
+      }
+    }
+  } finally {
+    if (await stage.exists()) await stage.delete(recursive: true);
   }
 }
 

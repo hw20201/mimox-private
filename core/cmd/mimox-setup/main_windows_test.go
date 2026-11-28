@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -115,4 +117,62 @@ func TestRealPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("%d files match", n)
+}
+
+func TestInstallRoot(t *testing.T) {
+	for in, want := range map[string]string{
+		`D:\`:               `D:\MimoX`,
+		`D:\Apps`:           `D:\Apps\MimoX`,
+		`D:\Apps\mimox`:     `D:\Apps\mimox`,
+		`C:\Users\me\Desk\`: `C:\Users\me\Desk\MimoX`,
+	} {
+		if got := installRoot(in); got != want {
+			t.Errorf("installRoot(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Uninstalling removes only the listed files: anything else the user keeps
+// in (or next to) the install folder stays (review 0.7.5 #1).
+func TestUninstallKeepsOtherFiles(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "MimoX")
+	ours := []string{"mimox.exe", `data\flutter_assets\a.txt`, "uninstall.exe"}
+	for _, f := range ours {
+		p := filepath.Join(dir, f)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("x"), 0o644)
+	}
+	os.WriteFile(filepath.Join(dir, manifestName), []byte(strings.Join(ours, "\r\n")), 0o644)
+	theirs := []string{filepath.Join(dir, "my-notes.txt"), filepath.Join(dir, "data", "mine.bin"), filepath.Join(root, "neighbour.txt")}
+	for _, p := range theirs {
+		os.WriteFile(p, []byte("keep"), 0o644)
+	}
+	files, ok := installedFiles(dir)
+	if !ok {
+		t.Fatal("manifest not read")
+	}
+	script, err := removalScript(dir, files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("cmd.exe", "/c", script).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	for _, f := range ours {
+		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
+			t.Errorf("%s not removed", f)
+		}
+	}
+	for _, p := range theirs {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("%s was removed", p)
+		}
+	}
+	// A folder that is not named MimoX and has no list: nothing is deleted.
+	other := filepath.Join(root, "Apps")
+	os.MkdirAll(other, 0o755)
+	if _, ok := installedFiles(other); ok {
+		t.Error("would delete from a folder without a list")
+	}
 }

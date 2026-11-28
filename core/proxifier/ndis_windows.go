@@ -4,7 +4,9 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -44,6 +46,10 @@ type NdisEngine struct {
 	api      *ndisapi.NdisApi
 	adapters []ndisapi.Handle
 	events   []windows.Handle
+	// change: signalled by the driver when the adapter list changes.
+	change windows.Handle
+	// count of adapters taken over, for Stats (read from other goroutines).
+	count atomic.Int32
 
 	heldMu sync.Mutex
 	held   []ndisHeld
@@ -88,26 +94,16 @@ func StartNdis(cfg Config) (*NdisEngine, error) {
 	}
 	r.redir.TableFirst = true
 	e := &NdisEngine{relay: r, api: api}
-	for i := 0; i < int(list.AdapterCount) && i < len(list.AdapterHandle); i++ {
-		if list.AdapterMediumList[i] != medium8023 {
-			continue // WAN / IP-only adapters (a TUN): frames are not Ethernet
-		}
-		h := list.AdapterHandle[i]
-		ev, err := windows.CreateEvent(nil, 1, 0, nil) // manual reset
-		if err != nil {
-			continue
-		}
-		if err := api.SetPacketEvent(h, ev); err != nil {
+	e.attach(list)
+	// Adapters that come later (a new Wi-Fi, a USB tether, wake from sleep)
+	// are taken over too (review 0.7.5 #6): the driver signals list
+	// changes, and the list is also read again every few seconds.
+	if ev, err := windows.CreateEvent(nil, 1, 0, nil); err == nil {
+		if api.SetAdapterListChangeEvent(ev) == nil {
+			e.change = ev
+		} else {
 			windows.CloseHandle(ev)
-			continue
 		}
-		if err := api.SetAdapterMode(&ndisapi.AdapterMode{AdapterHandle: h, Flags: ndisapi.MSTCP_FLAG_SENT_TUNNEL}); err != nil {
-			api.SetPacketEvent(h, 0)
-			windows.CloseHandle(ev)
-			continue
-		}
-		e.adapters = append(e.adapters, h)
-		e.events = append(e.events, ev)
 	}
 	if len(e.adapters) == 0 {
 		e.closeListeners()
@@ -142,6 +138,11 @@ func (e *NdisEngine) close() {
 		e.api.FlushAdapterPacketQueue(h)
 		windows.CloseHandle(e.events[i])
 	}
+	if e.change != 0 {
+		e.api.SetAdapterListChangeEvent(0)
+		windows.CloseHandle(e.change)
+		e.change = 0
+	}
 	e.adapters, e.events = nil, nil
 	e.api.Close()
 }
@@ -149,7 +150,7 @@ func (e *NdisEngine) close() {
 // Stats adds what this engine knows to the relay's counters.
 func (e *NdisEngine) Stats() map[string]int64 {
 	m := e.relay.Stats()
-	m["adapters"] = int64(len(e.adapters))
+	m["adapters"] = int64(e.count.Load())
 	m["udp_seen"] = int64(e.redir.SeenLen())
 	e.heldMu.Lock()
 	m["held"] = int64(len(e.held))
@@ -170,16 +171,75 @@ func (e *NdisEngine) ioctl(code uint32, req *ndisapi.EtherRequest, out bool) err
 	return e.api.DeviceIoControl(code, unsafe.Pointer(req), size, o, osz, &n, nil)
 }
 
+// attach puts every Ethernet / Wi-Fi adapter of [list] that is not taken
+// over yet into tunnel mode, and lets go of those no longer listed. Runs
+// before the loops start, then only in readLoop.
+func (e *NdisEngine) attach(list *ndisapi.TcpAdapterList) {
+	present := map[ndisapi.Handle]bool{}
+	for i := 0; i < int(list.AdapterCount) && i < len(list.AdapterHandle); i++ {
+		if list.AdapterMediumList[i] != medium8023 {
+			continue // WAN / IP-only adapters (a TUN): frames are not Ethernet
+		}
+		h := list.AdapterHandle[i]
+		present[h] = true
+		if slices.Contains(e.adapters, h) {
+			continue
+		}
+		ev, err := windows.CreateEvent(nil, 1, 0, nil) // manual reset
+		if err != nil {
+			continue
+		}
+		if err := e.api.SetPacketEvent(h, ev); err != nil {
+			windows.CloseHandle(ev)
+			continue
+		}
+		if err := e.api.SetAdapterMode(&ndisapi.AdapterMode{AdapterHandle: h, Flags: ndisapi.MSTCP_FLAG_SENT_TUNNEL}); err != nil {
+			e.api.SetPacketEvent(h, 0)
+			windows.CloseHandle(ev)
+			continue
+		}
+		e.adapters = append(e.adapters, h)
+		e.events = append(e.events, ev)
+	}
+	for i := len(e.adapters) - 1; i >= 0; i-- {
+		if !present[e.adapters[i]] {
+			windows.CloseHandle(e.events[i])
+			e.adapters = slices.Delete(e.adapters, i, i+1)
+			e.events = slices.Delete(e.events, i, i+1)
+		}
+	}
+	e.count.Store(int32(len(e.adapters)))
+}
+
+func (e *NdisEngine) rescan() {
+	if list, err := e.api.GetTcpipBoundAdaptersInfo(); err == nil {
+		e.attach(list)
+	}
+}
+
 func (e *NdisEngine) readLoop() {
 	defer e.wg.Done()
 	buf := new(ndisapi.IntermediateBuffer)
+	lastScan := time.Now()
 	for {
 		select {
 		case <-e.done:
 			return
 		default:
 		}
-		_, err := windows.WaitForMultipleObjects(e.events, false, 200)
+		waits := e.events
+		if e.change != 0 {
+			waits = append([]windows.Handle{e.change}, e.events...)
+		}
+		r, err := windows.WaitForMultipleObjects(waits, false, 200)
+		if e.change != 0 && err == nil && r == windows.WAIT_OBJECT_0 {
+			windows.ResetEvent(e.change)
+			e.rescan()
+			lastScan = time.Now()
+		} else if time.Since(lastScan) > 5*time.Second {
+			e.rescan()
+			lastScan = time.Now()
+		}
 		if err != nil && !errors.Is(err, windows.Errno(windows.WAIT_TIMEOUT)) {
 			select {
 			case <-e.done:
