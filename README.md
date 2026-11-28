@@ -10,7 +10,7 @@
 
 [下载](https://github.com/seweratian/mimox/releases/latest) · [功能](#功能) · [截图](#截图) · [从源码构建](#从源码构建)
 
-<img src="docs/images/resize.gif" width="720" alt="窗口缩小时自动切换为简洁模式，拉大后弹回完整界面">
+<img src="docs/images/resize.gif" width="840" alt="窗口一步步缩小：地球跟着滑到新位置，最后变成简洁卡片，拉大后弹回完整界面">
 
 </div>
 

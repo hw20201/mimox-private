@@ -83,6 +83,20 @@ Future<void> _shot(String path, {double ratio = 0}) async {
   if (data != null) await File(path).writeAsBytes(data.buffer.asUint8List());
 }
 
+/// One raw RGBA frame of the whole app at the screen's resolution; returns
+/// its size in pixels.
+Future<Size?> _raw(String path) async {
+  final b = demoBoundary.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+  if (b == null) return null;
+  final img = await b.toImage(pixelRatio: ui.PlatformDispatcher.instance.views.first.devicePixelRatio);
+  final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final size = Size(img.width.toDouble(), img.height.toDouble());
+  img.dispose();
+  if (data == null) return null;
+  await File(path).writeAsBytes(data.buffer.asUint8List());
+  return size;
+}
+
 Future<void> _resize(Size from, Size to, int ms) async {
   const step = 30;
   final n = math.max(1, ms ~/ step);
@@ -119,27 +133,46 @@ Future<void> runTour(AppState s, String out) async {
     await _wait(800);
   }
 
-  // The animation: frames at a steady rate while the window shrinks into
-  // the compact card and is pulled back out.
+  // The animation: the window shrinks in steps, pausing at each so the
+  // globe can be seen gliding to its new place (side by side, stacked,
+  // narrow), then into the compact card and back out. Frames are raw RGBA
+  // at the screen's own resolution with their times, for a sharp GIF
+  // (tools/make_demo_gif.py).
   var i = 0;
   var recording = true;
+  final clock = Stopwatch()..start();
+  final times = StringBuffer();
   final rec = () async {
     while (recording) {
-      await _shot('${frames.path}${Platform.pathSeparator}${(i++).toString().padLeft(4, '0')}.png', ratio: 1);
-      await _wait(40);
+      final t = clock.elapsedMilliseconds;
+      final name = (i++).toString().padLeft(4, '0');
+      final size = await _raw('${frames.path}${Platform.pathSeparator}$name.rgba');
+      if (size != null) times.writeln('$name ${size.width.round()} ${size.height.round()} $t');
+      await _wait(15);
     }
   }();
-  await _wait(1000);
-  await _resize(big, const Size(600, 430), 1600);
-  await _wait(2200); // compact, then the window glides to the card
+  Size at = big;
+  Future<void> step(Size to, {int ms = 900, int hold = 1900}) async {
+    await _resize(at, to, ms);
+    at = to;
+    await _wait(hold);
+  }
+
+  await _wait(1200);
+  await step(const Size(860, 720)); // narrower, still side by side
+  await step(const Size(620, 780), hold: 2400); // portrait: the globe glides to the top
+  await step(const Size(470, 780)); // narrow
+  await step(const Size(470, 520), hold: 2600); // small both ways: the compact card
   await _shot(p('compact'));
-  await _wait(800);
   final card = compactWindowSize.value ?? const Size(384, 300);
+  at = card;
   await _resize(card, Size(card.width + 70, card.height + 60), 500);
-  await _wait(2200); // springs back to the pages' size
-  await _wait(800);
+  await _wait(2200); // springs back to the pages' last size
+  at = await windowManager.getSize();
+  await step(big, ms: 1100, hold: 2000); // and back to full size
   recording = false;
   await rec;
+  await File('${frames.path}${Platform.pathSeparator}times.txt').writeAsString(times.toString());
   await s.shutdown();
   exit(0);
 }
