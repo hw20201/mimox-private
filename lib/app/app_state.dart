@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/drift.dart' show BooleanExpressionOperators, OrderingTerm, Value;
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:material_ui/material_ui.dart';
@@ -268,7 +269,6 @@ class AppState extends ChangeNotifier {
       return false;
     }
     gen = out.gen;
-    _cardVersion++;
     await _attach();
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
@@ -516,6 +516,14 @@ class AppState extends ChangeNotifier {
     nodeByName = {for (final e in g.nodeIdByName.entries) if (byId[e.value] != null) e.key: byId[e.value]!};
   }
 
+  /// Deterministic snapshot tag (SHA-256) for the notification card so an
+  /// unread card pick survives UI process restarts while still invalidating
+  /// when the profile, exit group, or its node list changes.
+  int _cardSnapshotVersion(int profileId, String group, List<int> nodeIds) {
+    final b = sha256.convert(utf8.encode('$profileId\x00$group\x00${nodeIds.join(',')}')).bytes;
+    return ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) & 0x7fffffff;
+  }
+
   Future<void> refreshGroups({bool syncCardPick = true}) async {
     final a = api;
     if (a == null) return;
@@ -525,14 +533,24 @@ class AppState extends ChangeNotifier {
     _syncCard();
     notifyListeners();
     // A node chosen on the notification card becomes the stored choice
-    // (only when it belongs to this profile and snapshot version, and acked
-    // only after persistence succeeds).
+    // (only when it belongs to this profile and snapshot, and acked only
+    // after persistence succeeds).
     final c = core;
     if (syncCardPick && c is AndroidCore) {
       final pick = await c.peekCardPick();
       if (pick != null) {
         final curProfile = active?.id;
-        final matchesProfile = pick.profileId == curProfile && pick.version == _cardVersion;
+        final pg = primaryGroup;
+        final names = {for (final x in groups) x.name};
+        final cardNodes = pg == null
+            ? const <String>[]
+            : [for (final m in pg.members) if (!names.contains(m) && !builtinOutbounds.contains(m)) m];
+        final cardNodeIds = [for (final m in cardNodes) gen?.nodeIdByName[m] ?? -1];
+        final expectedVer = curProfile == null || pg == null
+            ? -1
+            : _cardSnapshotVersion(curProfile, pg.name, cardNodeIds);
+        final matchesProfile =
+            curProfile != null && pick.profileId == curProfile && pick.version == expectedVer;
         if (!matchesProfile) {
           await c.ackCardPick(pick.seq);
           return;
@@ -543,14 +561,13 @@ class AppState extends ChangeNotifier {
           await c.ackCardPick(pick.seq);
           return;
         }
-        await _persistSelection(active!, pick.group, resolved, applyApi: grp.now != resolved);
-        await c.ackCardPick(pick.seq);
+        final ok = await _persistSelection(active!, pick.group, resolved, applyApi: grp.now != resolved);
+        if (ok) await c.ackCardPick(pick.seq);
       }
     }
   }
 
   String? _cardSent;
-  int _cardVersion = 0;
 
   /// Android: the notification card switches nodes in the exit group (its
   /// own node members, not sub-groups or DIRECT / REJECT).
@@ -562,16 +579,17 @@ class AppState extends ChangeNotifier {
     final names = {for (final x in groups) x.name};
     final nodes = g == null ? const <String>[] : [for (final m in g.members) if (!names.contains(m) && !builtinOutbounds.contains(m)) m];
     final nodeIds = [for (final m in nodes) gen?.nodeIdByName[m] ?? -1];
+    final ver = p == null || g == null ? 0 : _cardSnapshotVersion(p.id, g.name, nodeIds);
     final key = p == null || g == null || nodes.isEmpty
         ? ''
-        : '${p.id}/$_cardVersion/${g.name}\n${nodes.join('\n')}\n${nodeIds.join(',')}';
+        : '${p.id}/$ver/${g.name}\n${nodes.join('\n')}\n${nodeIds.join(',')}';
     if (key == _cardSent) return;
     _cardSent = key;
     c.setCard(
       key.isEmpty ? null : g!.name,
       nodes,
       profileId: p?.id ?? -1,
-      version: _cardVersion,
+      version: ver,
       nodeIds: nodeIds,
     );
   }
@@ -980,6 +998,7 @@ class AppState extends ChangeNotifier {
 
         if (id == libraryId) await repo.setSolo(id, solo);
         await repo.setActive(id);
+        if (core is AndroidCore) await (core as AndroidCore).ackCardPick(null);
         await refreshProfiles();
         final wasRunning = core.isRunning;
         bool ok;
@@ -1368,7 +1387,6 @@ class AppState extends ChangeNotifier {
         _tunPorts.reset();
         _xrayTriedAt.clear();
         _cardSent = null;
-        _cardVersion++;
         gen = null;
         libraryId = await repo.libraryId();
         await refreshProfiles();
