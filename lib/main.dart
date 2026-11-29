@@ -40,10 +40,16 @@ Future<void> main(List<String> args) async {
   }
   final state = await AppState.open();
   if (demoMode) unawaited(seedDemo(state));
-  _exitListener = AppLifecycleListener(onExitRequested: () async {
-    await state.shutdown();
-    return AppExitResponse.exit;
-  });
+  _exitListener = AppLifecycleListener(
+    onHide: () => state.setUiBackground(true),
+    onPause: () => state.setUiBackground(true),
+    onShow: () => state.setUiBackground(false),
+    onResume: () => state.setUiBackground(false),
+    onExitRequested: () async {
+      await state.shutdown();
+      return AppExitResponse.exit;
+    },
+  );
   // Desktop (M5): tray, close to tray, start hidden from the login entry.
   if (DesktopShell.supported) {
     desktopShell = DesktopShell(state);

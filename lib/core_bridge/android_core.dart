@@ -159,6 +159,11 @@ class AndroidCore extends CoreController {
   /// The system VPN settings (always-on VPN, block connections without VPN).
   Future<void> openVpnSettings() => _method.invokeMethod('vpnSettings');
 
+  /// Android lightweight mode: cleanly unbinds and exits the Flutter UI
+  /// process while keeping the foreground VPN service running in `:core`.
+  Future<bool> exitUiKeepCore() async =>
+      await _method.invokeMethod<bool>('exitUiKeepCore').catchError((_) => false) ?? false;
+
   final _icons = <String, Future<Uint8List?>>{};
 
   /// An app's icon (PNG), cached.

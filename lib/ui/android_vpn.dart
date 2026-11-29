@@ -130,6 +130,42 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
           onTap: () => _core?.openNotificationSettings(),
         ),
       SwitchListTile(
+        secondary: icon(Icons.bolt_rounded, Mimo.cyan),
+        title: Text(tr('后台轻量模式')),
+        subtitle: Text(tr('已连接并退到后台后自动关闭界面进程，仅保留独立 VPN 内核、控制卡片与磁贴（不断网、不中断听歌，省约 100 MB 内存）')),
+        value: st.androidLightweight,
+        onChanged: (v) {
+          st.androidLightweight = v;
+          setState(() {});
+        },
+      ),
+      if (st.androidLightweight)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr('退到后台等待时间（切回会取消；未连接时不退出）'),
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Mimo.of(context).muted),
+              ),
+              const SizedBox(height: 8),
+              SlidingSegments<int>(
+                segments: [
+                  Segment(15, tr('15 秒')),
+                  Segment(30, tr('30 秒')),
+                  Segment(60, tr('60 秒')),
+                ],
+                selected: st.androidLightweightDelaySec,
+                onChanged: (v) {
+                  st.androidLightweightDelaySec = v;
+                  setState(() {});
+                },
+              ),
+            ],
+          ),
+        ),
+      SwitchListTile(
         secondary: icon(Icons.restart_alt_rounded),
         title: Text(tr('开机自动连接')),
         subtitle: Text(tr('手机开机后用上次的配置自动连接')),

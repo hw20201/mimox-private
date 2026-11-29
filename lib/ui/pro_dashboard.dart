@@ -38,9 +38,6 @@ class _ProDashboardState extends State<ProDashboard> {
   @override
   void initState() {
     super.initState();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && widget.s.running) setState(() {});
-    });
     _bind();
   }
 
@@ -53,17 +50,20 @@ class _ProDashboardState extends State<ProDashboard> {
   @override
   void dispose() {
     _unbind();
-    _tick?.cancel();
     super.dispose();
   }
 
-  /// Follows the live core: subscribes when connected, drops on disconnect.
+  /// Follows the live core: subscribes when connected and visible, drops on
+  /// disconnect or while the app sleeps in the background (zero background ticks).
   void _bind() {
-    final a = widget.s.api;
+    final a = widget.s.uiBackground ? null : widget.s.api;
     if (identical(a, _api)) return;
     _unbind();
     _api = a;
     if (a == null) return;
+    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && widget.s.running && !widget.s.uiBackground) setState(() {});
+    });
     _mem = a.memory().listen((v) {
       if (!mounted) return;
       setState(() {
@@ -81,8 +81,10 @@ class _ProDashboardState extends State<ProDashboard> {
   void _unbind() {
     _mem?.cancel();
     _poll?.cancel();
+    _tick?.cancel();
     _mem = null;
     _poll = null;
+    _tick = null;
     _api = null;
     _memory = _peakMemory = _rules = _ruleSets = null;
     _version = null;

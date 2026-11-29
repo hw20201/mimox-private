@@ -59,6 +59,20 @@ class AppState extends ChangeNotifier {
     return s;
   }
 
+  @visibleForTesting
+  static Future<AppState> openForTest({
+    required AppDb db,
+    required CoreController core,
+    required SharedPreferences prefs,
+    required Directory dataDir,
+  }) async {
+    final repo = ProfileRepo(db, dataDir, validator: core.validate);
+    final settings = AppSettings(prefs);
+    final s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
+    await s._init(checkUpdateNotice: false);
+    return s;
+  }
+
   final AppDb db;
   final ProfileRepo repo;
   final CoreController core;
@@ -92,6 +106,20 @@ class AppState extends ChangeNotifier {
   StreamSubscription<Traffic>? _trafficSub;
   StreamSubscription<LogLine>? _logSub;
   Timer? _statsTimer;
+  Timer? _lightweightTimer;
+
+  /// True while the Flutter UI is hidden/paused in the background.
+  /// Live traffic/log/stats streams are paused so the OS can freeze the UI
+  /// process with zero CPU wakeups.
+  bool uiBackground = false;
+
+  /// Test hooks for Android lightweight background mode.
+  @visibleForTesting
+  Duration? lightweightDelayOverride;
+  @visibleForTesting
+  Future<bool> Function()? onLightweightExit;
+  @visibleForTesting
+  bool get liveStreamsActive => _trafficSub != null || _logSub != null || _statsTimer != null;
 
   /// Recent core log lines (ring buffer, max 500) for F-SET-10 diagnostics.
   final recentLogs = <LogLine>[];
@@ -106,7 +134,7 @@ class AppState extends ChangeNotifier {
 
   bool get running => status.state == CoreState.running;
 
-  Future<void> _init() async {
+  Future<void> _init({bool checkUpdateNotice = true}) async {
     // A backup left behind means the last run crashed with the proxy set.
     try {
       await core.restoreStaleSystemProxy();
@@ -122,17 +150,21 @@ class AppState extends ChangeNotifier {
     _statusSub = core.status.listen(_onStatus);
     // Windows: say so when the last in-app update did not go through (the
     // old version is running again).
-    if (Platform.isWindows && !demoMode) {
+    if (checkUpdateNotice && Platform.isWindows && !demoMode) {
       unawaited(() async {
-        final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
-        final why = await lastWindowsUpdateFailure(dir);
-        if (why == null) return;
-        await Future<void>.delayed(const Duration(seconds: 3));
-        _notices.add(tr('上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。', [why]));
+        try {
+          final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
+          final why = await lastWindowsUpdateFailure(dir);
+          if (why == null) return;
+          await Future<void>.delayed(const Duration(seconds: 3));
+          _notices.add(tr('上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。', [why]));
+        } catch (_) {}
       }());
     }
-    _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
-    unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
+    if (checkUpdateNotice) {
+      _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
+      unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
+    }
   }
 
   Future<void> refreshProfiles() async {
@@ -151,10 +183,11 @@ class AppState extends ChangeNotifier {
     if (s.state == CoreState.error && s.error != null) lastError = s.error;
     if (s.state == CoreState.running && api == null && !busy) {
       // Started without this UI: the quick settings tile, at boot, or the
-      // UI process was restarted while the VPN kept running. Re-apply the
-      // same config (a hot reload) to get the node mapping and attach.
+      // UI process was restarted after lightweight mode while `:core` kept
+      // running. Rebuild the in-memory node map and attach without reloading
+      // mihomo so active connections and tile/card picks stay intact.
       connectedSince ??= DateTime.now();
-      unawaited(reapply());
+      unawaited(_attachRunning());
     }
     if (s.state != CoreState.running) {
       _detach();
@@ -165,6 +198,49 @@ class AppState extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  /// Called by [AppLifecycleListener] when the app enters/leaves background.
+  void setUiBackground(bool background) {
+    if (uiBackground == background) return;
+    uiBackground = background;
+    if (background) {
+      _stopLiveStreams();
+      _scheduleLightweightExit();
+      notifyListeners();
+    } else {
+      _cancelLightweightExit();
+      final a = api;
+      if (running && a != null) {
+        _startLiveStreams(a);
+        unawaited(refreshGroups().catchError((_) {}));
+      }
+      notifyListeners();
+    }
+  }
+
+  void _cancelLightweightExit() {
+    _lightweightTimer?.cancel();
+    _lightweightTimer = null;
+  }
+
+  void _scheduleLightweightExit() {
+    _cancelLightweightExit();
+    if (!uiBackground || !settings.androidLightweight || !running || demoMode) return;
+    final c = core;
+    final exitFn = onLightweightExit ??
+        (Platform.isAndroid && c is AndroidCore ? c.exitUiKeepCore : null);
+    if (exitFn == null) return;
+    final delay = lightweightDelayOverride ?? Duration(seconds: settings.androidLightweightDelaySec);
+    _lightweightTimer = Timer(delay, () async {
+      _lightweightTimer = null;
+      if (!uiBackground || !settings.androidLightweight || !running || demoMode) return;
+      if (busy || testing.isNotEmpty) {
+        _scheduleLightweightExit();
+        return;
+      }
+      await exitFn();
+    });
   }
 
   // ---------------------------------------------------------------- system proxy (desktop)
@@ -463,14 +539,26 @@ class AppState extends ChangeNotifier {
   /// Re-applies the active profile if running (after any change that affects it).
   Future<void> reapply() => _guard(_apply);
 
-  Future<void> _attach() async {
-    _detach();
-    final ep = await core.endpoint();
-    if (ep == null) return;
-    final a = MihomoApi(ep);
-    api = a;
-    await _loadNodeIndex();
-    await refreshGroups();
+  /// Attaches to a core that is already running without reloading mihomo.
+  Future<void> _attachRunning() => _guard(() async {
+        if (!running || api != null) return;
+        final p = active;
+        if (p != null) {
+          try {
+            final built = await applier.build(p.id, managed: settings.managed);
+            if (built.ok && built.gen != null) {
+              gen = built.gen;
+              lastWarnings = built.warnings;
+            }
+          } catch (_) {
+            // Fall through and attach to the live controller anyway.
+          }
+        }
+        await _attach();
+      });
+
+  void _startLiveStreams(MihomoApi a) {
+    _stopLiveStreams();
     _trafficSub = a.traffic().listen((t) {
       traffic = t;
       trafficHistory.add(t);
@@ -484,6 +572,7 @@ class AppState extends ChangeNotifier {
       }
     }, onError: (_) {});
     _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (uiBackground) return;
       try {
         stats = await a.stats();
         notifyListeners();
@@ -491,13 +580,33 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  void _detach() {
+  void _stopLiveStreams() {
     _trafficSub?.cancel();
     _trafficSub = null;
     _logSub?.cancel();
     _logSub = null;
     _statsTimer?.cancel();
     _statsTimer = null;
+  }
+
+  Future<void> _attach() async {
+    _detach();
+    final ep = await core.endpoint();
+    if (ep == null) return;
+    final a = MihomoApi(ep);
+    api = a;
+    await _loadNodeIndex();
+    await refreshGroups();
+    if (!uiBackground) {
+      _startLiveStreams(a);
+    } else {
+      _scheduleLightweightExit();
+    }
+  }
+
+  void _detach() {
+    _cancelLightweightExit();
+    _stopLiveStreams();
     stats = NetStats.zero;
     api?.close();
     api = null;
@@ -1482,6 +1591,8 @@ class AppState extends ChangeNotifier {
           'tunMtu': settings.tunMtu,
           'appMode': settings.appMode.name,
           'appsCount': settings.apps.length,
+          'androidLightweight': settings.androidLightweight,
+          'androidLightweightDelaySec': settings.androidLightweightDelaySec,
           'systemProxy': settings.systemProxy,
           'systemProxyActive': systemProxyActive,
           'desktopTun': settings.desktopTun,
@@ -1504,6 +1615,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
     _detach();

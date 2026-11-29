@@ -1214,4 +1214,11 @@ const en = <String, String>{
   '在控制中心直接弹出原生列表选节点，无需跳回 App': 'Opens a native node picker right over Control Center without leaving your app',
   '添加切节点磁贴': 'Add node-picker tile',
   '可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。': 'You can add both the "MimoX" and "Switch node" tiles from the editor.',
+  // ---- 1.0.2: background UI sleep & Android lightweight mode
+  '后台轻量模式': 'Lightweight background mode',
+  '已连接并退到后台后自动关闭界面进程，仅保留独立 VPN 内核、控制卡片与磁贴（不断网、不中断听歌，省约 100 MB 内存）': 'Automatically closes the UI process after going to background while connected, keeping only the isolated VPN core, card, and tiles running (no network drops or audio interruption; saves ~100 MB RAM)',
+  '退到后台等待时间（切回会取消；未连接时不退出）': 'Delay after leaving app (cancelled on return; never exits when disconnected)',
+  '15 秒': '15 s',
+  '30 秒': '30 s',
+  '60 秒': '60 s',
 };

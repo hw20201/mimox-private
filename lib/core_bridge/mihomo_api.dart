@@ -168,9 +168,17 @@ class MihomoApi {
     return j['version'] as String? ?? '?';
   }
 
+  bool _closed = false;
+
   /// mihomo streams one JSON object per second on plain HTTP as well as WS.
   Stream<Traffic> traffic() async* {
-    final resp = await _send('GET', '/traffic');
+    final HttpClientResponse resp;
+    try {
+      resp = await _send('GET', '/traffic');
+    } catch (_) {
+      if (_closed) return;
+      rethrow;
+    }
     if (resp.statusCode >= 400) {
       throw MihomoApiException(resp.statusCode, await resp.transform(utf8.decoder).join());
     }
@@ -183,7 +191,13 @@ class MihomoApi {
 
   /// The core's memory in use, in bytes, once a second (GET /memory).
   Stream<int> memory() async* {
-    final resp = await _send('GET', '/memory');
+    final HttpClientResponse resp;
+    try {
+      resp = await _send('GET', '/memory');
+    } catch (_) {
+      if (_closed) return;
+      rethrow;
+    }
     if (resp.statusCode >= 400) {
       throw MihomoApiException(resp.statusCode, await resp.transform(utf8.decoder).join());
     }
@@ -196,7 +210,13 @@ class MihomoApi {
 
   /// Log stream (F-MON-3). [level]: debug / info / warning / error.
   Stream<LogLine> logs({String level = 'info'}) async* {
-    final resp = await _send('GET', '/logs', query: {'level': level});
+    final HttpClientResponse resp;
+    try {
+      resp = await _send('GET', '/logs', query: {'level': level});
+    } catch (_) {
+      if (_closed) return;
+      rethrow;
+    }
     if (resp.statusCode >= 400) {
       throw MihomoApiException(resp.statusCode, await resp.transform(utf8.decoder).join());
     }
@@ -306,7 +326,10 @@ class MihomoApi {
     }
   }
 
-  void close() => _client.close(force: true);
+  void close() {
+    _closed = true;
+    _client.close(force: true);
+  }
 }
 
 /// docs/M3.2.md R3: session traffic and live connection count.

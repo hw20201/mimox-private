@@ -250,6 +250,19 @@ class AppSettings extends ChangeNotifier {
   bool get vpnHttpProxy => _get('vpn.httpProxy', false);
   set vpnHttpProxy(bool v) => _set('vpn.httpProxy', v);
 
+  /// Android lightweight background mode: after staying in background for
+  /// [androidLightweightDelaySec] while connected, exits the Flutter UI
+  /// process and leaves `:core` running the VPN, card and tiles.
+  bool get androidLightweight => _get('android.lightweight', false);
+  set androidLightweight(bool v) => _set('android.lightweight', v);
+
+  int get androidLightweightDelaySec {
+    final v = _get('android.lightweightDelay', 30);
+    return (v == 15 || v == 30 || v == 60) ? v : 30;
+  }
+
+  set androidLightweightDelaySec(int v) => _set('android.lightweightDelay', (v == 15 || v == 30 || v == 60) ? v : 30);
+
   // ---- subscriptions (F-PRO-2)
   bool get autoUpdate => _get('sub.autoUpdate', true);
   set autoUpdate(bool v) => _set('sub.autoUpdate', v);

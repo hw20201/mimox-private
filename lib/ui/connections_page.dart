@@ -39,15 +39,25 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
   @override
   void initState() {
     super.initState();
-    _poll();
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) => _poll());
+    _syncPolling(ref.read(appStateProvider).uiBackground);
+  }
+
+  void _syncPolling(bool background) {
+    if (background) {
+      _timer?.cancel();
+      _timer = null;
+    } else if (_timer == null) {
+      _poll();
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) => _poll());
+    }
   }
 
   Future<void> _poll() async {
     if (_polling || !mounted || !TickerMode.valuesOf(context).enabled) return;
+    final st = ref.read(appStateProvider);
+    if (st.uiBackground) return;
     _polling = true;
     try {
-      final st = ref.read(appStateProvider);
       if (_view == 'programs' && TunService.supported && (st.tunStatus.running || st.tunStatus.proxify)) {
         try {
           final c = await st.tunService.conns();
@@ -99,6 +109,7 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
+    _syncPolling(s.uiBackground);
     final q = _q.toLowerCase();
     final shown = [
       for (final c in _conns)

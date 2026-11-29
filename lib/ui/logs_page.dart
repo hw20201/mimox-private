@@ -38,7 +38,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
     _sub?.cancel();
     _sub = null;
     final s = ref.read(appStateProvider);
-    final api = s.api;
+    final api = s.uiBackground ? null : s.api;
     _attachedApi = api;
     _error = null;
     if (api == null) return;
@@ -74,8 +74,9 @@ class _LogsPageState extends ConsumerState<LogsPage> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
-    if (!identical(s.api, _attachedApi)) {
-      _attachedApi = s.api;
+    final wantApi = s.uiBackground ? null : s.api;
+    if (!identical(wantApi, _attachedApi)) {
+      _attachedApi = wantApi;
       scheduleMicrotask(() {
         if (mounted) _listen();
       });

@@ -62,6 +62,8 @@ class MainActivity : FlutterActivity() {
         true
     })
     private var service: Messenger? = null
+    private var coreBound = false
+    private var inForeground = false
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             service = Messenger(binder)
@@ -98,6 +100,21 @@ class MainActivity : FlutterActivity() {
             handleTileConnect(intent)
             handleDeepLink(intent)
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        inForeground = true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        inForeground = true
+    }
+
+    override fun onStop() {
+        inForeground = false
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -176,20 +193,46 @@ class MainActivity : FlutterActivity() {
 
     private fun bindCore() {
         val intent = Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_BIND_STATE)
-        bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        coreBound = bindService(intent, connection, Context.BIND_AUTO_CREATE)
+    }
+
+    private fun unbindCore() {
+        runCatching {
+            service?.send(Message.obtain(null, CoreProtocol.MSG_UNREGISTER).apply { replyTo = incoming })
+        }
+        service = null
+        if (coreBound) {
+            coreBound = false
+            runCatching { unbindService(connection) }
+        }
+    }
+
+    /**
+     * Lightweight background mode: cleanly closes the Flutter UI process while
+     * leaving CoreVpnService running in `:core`. Aborts safely if the user
+     * returned to the foreground, VPN consent is pending, or VPN is not active.
+     */
+    private fun exitUiKeepCore(): Boolean {
+        if (inForeground || pendingStart != null) return false
+        if (lastState["state"] != CoreProtocol.State.RUNNING.name) return false
+        unbindCore()
+        runCatching { finishAndRemoveTask() }.onFailure { finish() }
+        main.postDelayed({
+            if (!inForeground) {
+                android.os.Process.killProcess(android.os.Process.myPid())
+            }
+        }, 250)
+        return true
     }
 
     override fun onDestroy() {
         appChannel = null
         dartLinkReady = false
-        runCatching {
-            service?.send(Message.obtain(null, CoreProtocol.MSG_UNREGISTER).apply { replyTo = incoming })
-        }
         failPending("activity destroyed")
         pendingResult?.let { runCatching { it.success(false) } }
         pendingResult = null
         pendingStart = null
-        runCatching { unbindService(connection) }
+        unbindCore()
         io.shutdown()
         super.onDestroy()
     }
@@ -251,6 +294,7 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             }
             "openNotificationSettings" -> result.success(openNotificationSettings())
+            "exitUiKeepCore" -> result.success(exitUiKeepCore())
             "clearSnapshot" -> {
                 runCatching { CoreProtocol.configFile(this).delete() }
                 runCatching { CardNodes.file(this).delete() }
