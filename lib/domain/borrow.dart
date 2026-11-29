@@ -231,8 +231,7 @@ BorrowOutput borrow(LenderSkeleton l, List<GenNode> myNodes, Map<String, BorrowE
   for (final r in l.rules) {
     final t = ruleTarget(r);
     if (t != null && main != null && !groupNames.contains(t) && !builtinOutbounds.contains(t)) {
-      final i = r.lastIndexOf(t);
-      rules.add('${r.substring(0, i)}$main${r.substring(i + t.length)}');
+      rules.add(_replaceRuleTarget(r, main));
       redirected++;
     } else {
       rules.add(r);
@@ -241,4 +240,27 @@ BorrowOutput borrow(LenderSkeleton l, List<GenNode> myNodes, Map<String, BorrowE
   if (redirected > 0) warnings.add(GenIssue(tr('借用'), tr('{0} 条规则直接指向机场节点，已改为「{1}」', [redirected, main])));
 
   return BorrowOutput(groups, rules, l.ruleProviders, l.extra, warnings, effective);
+}
+
+String _replaceRuleTarget(String rule, String nextTarget) {
+  final s = rule.trim();
+  final upper = s.toUpperCase();
+  if (upper.startsWith('AND,') || upper.startsWith('OR,') || upper.startsWith('NOT,')) {
+    final close = s.lastIndexOf(')');
+    if (close >= 0) {
+      final tail = s.substring(close + 1).split(',');
+      final idx = tail.indexWhere((e) => e.trim().isNotEmpty);
+      if (idx >= 0) {
+        tail[idx] = nextTarget;
+        return '${s.substring(0, close + 1)}${tail.join(',')}';
+      }
+    }
+  }
+  final parts = s.split(',');
+  final targetIdx = upper.startsWith('MATCH,') ? 1 : 2;
+  if (parts.length > targetIdx) {
+    parts[targetIdx] = nextTarget;
+    return parts.join(',');
+  }
+  return rule;
 }

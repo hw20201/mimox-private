@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net/netip"
 	"testing"
+	"time"
 )
 
 // packet builds a minimal IPv4 / IPv6 TCP or UDP packet with valid checksums.
@@ -216,5 +217,62 @@ func TestNATFullAndExpire(t *testing.T) {
 	}
 	if d := n.Expire(-1); d != 2 || n.Len() != 0 {
 		t.Fatalf("expire %d", d)
+	}
+}
+
+func TestTCPTranslationFollowsStreamLifetime(t *testing.T) {
+	n := NewNAT(50000, 50001)
+	k := FlowKey{Proto: ProtoTCP, Local: netip.MustParseAddrPort("192.0.2.1:2048"), Remote: netip.MustParseAddrPort("192.0.2.2:443")}
+	e, err := n.Alloc(k, Target{Action: "core"}, Owner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tcpState.Store(tcpActive)
+	e.seen.Store(time.Now().Add(-time.Hour).UnixNano())
+	if n.Expire(time.Minute) != 0 {
+		t.Fatal("removed an idle but connected TCP stream")
+	}
+	if live := n.Snapshot(); len(live) != 1 || live[0].Started != e.started {
+		t.Fatal("wrong live stream or start time")
+	}
+	e.tcpState.Store(tcpFinished)
+	if len(n.Snapshot()) != 0 {
+		t.Fatal("closed stream is still listed as live")
+	}
+	if n.forPacket(k, false) != e {
+		t.Fatal("lost translation for final TCP packets")
+	}
+	if n.forPacket(k, true) != nil || n.ByPort(ProtoTCP, e.Port) != nil {
+		t.Fatal("new connection inherited closed stream's routing")
+	}
+}
+
+func TestSelfAndNonRoutableExcluded(t *testing.T) {
+	rules := []Rule{{Kind: "name-wildcard", Pattern: "*.exe", Target: Target{Action: "core"}}}
+	for _, self := range []string{`C:\MimoX\mimox.exe`, `C:\MimoX\mimox-core.exe`, `C:\MimoX\xray.exe`, `C:\Program Files\MimoX\mimox-svc.exe`} {
+		if Match(rules, self) != nil {
+			t.Fatalf("self program %s should never match", self)
+		}
+	}
+	r := newRedirector(rules)
+	r.TableFirst = true
+	r.Fallback = func(FlowKey) (Owner, bool) { return Owner{PID: 5, Path: `C:\app\game.exe`}, true }
+	for _, dst := range []string{"127.0.0.1:443", "224.0.0.251:5353", "255.255.255.255:9999"} {
+		p, _ := Parse(packet(ProtoUDP, app, netip.MustParseAddrPort(dst), 0, "x"))
+		if a := r.Decide(p, true); a != Pass {
+			t.Fatalf("non-routable dst %s got action %v, want Pass", dst, a)
+		}
+	}
+	// ClearSeen allows rule updates to take effect on active UDP 5-tuples.
+	p, _ := Parse(packet(ProtoUDP, app, remote, 0, "u"))
+	r.Rules = func() []Rule { return nil }
+	if r.Decide(p, true) != Pass {
+		t.Fatal("expected initial Pass")
+	}
+	r.Rules = func() []Rule { return rules }
+	r.ClearSeen()
+	p2, _ := Parse(packet(ProtoUDP, app, remote, 0, "u2"))
+	if r.Decide(p2, true) != Reflect {
+		t.Fatal("expected Reflect after ClearSeen")
 	}
 }

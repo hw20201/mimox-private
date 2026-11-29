@@ -64,14 +64,25 @@ class MainActivity : FlutterActivity() {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             service = Messenger(binder)
-            service?.send(Message.obtain(null, CoreProtocol.MSG_REGISTER).apply { replyTo = incoming })
+            runCatching {
+                service?.send(Message.obtain(null, CoreProtocol.MSG_REGISTER).apply { replyTo = incoming })
+            }
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            // The :core process died; report idle and rebind when it comes back.
+            // The :core process died; fail in-flight requests, report idle and rebind when it comes back.
             service = null
+            failPending("core process exited")
             lastState = mapOf("state" to CoreProtocol.State.IDLE.name, "error" to "core process exited")
             stateSink?.success(lastState)
+        }
+    }
+
+    private fun failPending(reason: String) {
+        val entries = pending.values.toList()
+        pending.clear()
+        for (r in entries) {
+            runCatching { r.success(reason) }
         }
     }
 
@@ -96,12 +107,14 @@ class MainActivity : FlutterActivity() {
         if (i?.action != CoreProtocol.ACTION_TILE_CONNECT) return
         i.action = Intent.ACTION_MAIN
         if (!CoreProtocol.configFile(this).exists()) return
-        if (CoreVpnService.current == CoreProtocol.State.RUNNING) return
+        if (lastState["state"] == CoreProtocol.State.RUNNING.name) return
         val start = Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST)
         val consent = VpnService.prepare(this)
         if (consent == null) {
             runCatching { startForegroundService(start) }
         } else {
+            pendingResult?.let { runCatching { it.success(false) } }
+            pendingResult = null
             pendingStart = start
             @Suppress("DEPRECATION")
             startActivityForResult(consent, REQ_VPN)
@@ -132,7 +145,13 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        service?.send(Message.obtain(null, CoreProtocol.MSG_UNREGISTER).apply { replyTo = incoming })
+        runCatching {
+            service?.send(Message.obtain(null, CoreProtocol.MSG_UNREGISTER).apply { replyTo = incoming })
+        }
+        failPending("activity destroyed")
+        pendingResult?.let { runCatching { it.success(false) } }
+        pendingResult = null
+        pendingStart = null
         runCatching { unbindService(connection) }
         io.shutdown()
         super.onDestroy()
@@ -220,22 +239,27 @@ class MainActivity : FlutterActivity() {
      */
     private fun installApk(path: String?): String? {
         if (path == null) return "no path"
-        val file = java.io.File(path)
-        if (!file.exists() || file.parentFile?.name != "updates") return "not an update file"
+        val updatesRoot = runCatching { java.io.File(cacheDir, "updates").canonicalFile }.getOrNull() ?: return "not an update file"
+        val file = runCatching { java.io.File(path).canonicalFile }.getOrNull() ?: return "not an update file"
+        if (!file.exists() || !file.isFile || file.parentFile != updatesRoot) return "not an update file"
         if (android.os.Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
-            startActivity(
-                Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
-                    .setData(android.net.Uri.parse("package:$packageName"))
-            )
-            return "permission"
+            val opened = runCatching {
+                startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        .setData(android.net.Uri.parse("package:$packageName"))
+                )
+            }.isSuccess
+            return if (opened) "permission" else "cannot open install permission settings"
         }
-        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.updates", file)
-        startActivity(
-            Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        return null
+        return runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.updates", file)
+            startActivity(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            null
+        }.getOrElse { it.message ?: "cannot launch package installer" }
     }
 
     /**
@@ -349,16 +373,21 @@ class MainActivity : FlutterActivity() {
             result.success(if (svc == null) "core service not bound yet" else "config is empty")
             return
         }
-        CoreProtocol.candidateFile(this).writeText(config)
         val id = nextReqId++
+        val reqFile = java.io.File(CoreProtocol.runDir(this), "req-$id.yaml")
+        reqFile.writeText(config)
         pending[id] = result
         val msg = Message.obtain(null, what).apply {
-            data = android.os.Bundle().apply { putInt(CoreProtocol.KEY_REQ_ID, id) }
+            data = android.os.Bundle().apply {
+                putInt(CoreProtocol.KEY_REQ_ID, id)
+                putString(CoreProtocol.KEY_IN, reqFile.absolutePath)
+            }
             replyTo = incoming
         }
         try {
             svc.send(msg)
         } catch (e: android.os.RemoteException) {
+            reqFile.delete()
             pending.remove(id)?.success("core process is not reachable")
         }
     }
@@ -425,9 +454,10 @@ class MainActivity : FlutterActivity() {
         requestNotificationPermission()
         val consent = VpnService.prepare(this)
         if (consent == null) {
-            startForegroundService(intent)
-            result.success(true)
+            val ok = runCatching { startForegroundService(intent) }.isSuccess
+            result.success(ok)
         } else {
+            pendingResult?.let { runCatching { it.success(false) } }
             pendingStart = intent
             pendingResult = result
             @Suppress("DEPRECATION")
@@ -445,8 +475,8 @@ class MainActivity : FlutterActivity() {
         pendingStart = null
         pendingResult = null
         if (resultCode == RESULT_OK && intent != null) {
-            startForegroundService(intent)
-            result?.success(true)
+            val ok = runCatching { startForegroundService(intent) }.isSuccess
+            result?.success(ok)
         } else {
             result?.success(false) // user declined
         }

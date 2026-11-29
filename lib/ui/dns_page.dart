@@ -21,9 +21,15 @@ class DnsTunPage extends ConsumerStatefulWidget {
 
 class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   late final _dns = TextEditingController(
-    text: ref.read(settingsProvider).dnsYaml ?? toYaml(defaultDns()),
+    text: ref.read(settingsProvider).dnsYaml ?? toYaml(defaultDns(ipv6: ref.read(settingsProvider).ipv6)),
   );
   String? _dnsError;
+
+  @override
+  void dispose() {
+    _dns.dispose();
+    super.dispose();
+  }
 
   Future<void> _reapply() async {
     final s = ref.read(appStateProvider);
@@ -49,7 +55,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
       return;
     }
     setState(() => _dnsError = null);
-    st.dnsYaml = text == toYaml(defaultDns()) ? null : text;
+    st.dnsYaml = text == toYaml(defaultDns(ipv6: st.ipv6)) ? null : text;
     await _reapply();
     if (mounted) snack(context, tr('已保存'));
   }

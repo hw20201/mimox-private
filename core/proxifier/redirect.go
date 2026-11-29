@@ -43,9 +43,27 @@ type Rule struct {
 	Target  Target
 }
 
+// selfPrograms are never captured by the process proxy (SPEC F-PXF-6 / §6.5.4),
+// even if a user adds a broad wildcard rule like "*.exe".
+func isSelfProgram(path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "mimox.exe", "mimox-core.exe", "xray.exe", "mimox-svc.exe":
+		return true
+	}
+	return false
+}
+
+func isNonRoutableDst(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.IsLoopback() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	return ip.Is4() && ip == netip.AddrFrom4([4]byte{255, 255, 255, 255})
+}
+
 // Match returns the first rule matching the program at [path], or nil.
 func Match(rules []Rule, path string) *Rule {
-	if path == "" {
+	if path == "" || isSelfProgram(path) {
 		return nil
 	}
 	name := filepath.Base(path)
@@ -82,22 +100,31 @@ func wildcard(pat, s string) bool { return procmatch.Wildcard(pat, s) }
 // natEntry is one reflected flow: the app's flow, the NAT port standing in
 // for it towards the listener, and what to do with it.
 type natEntry struct {
-	Key    FlowKey
-	Port   uint16
-	Target Target
-	Owner  Owner
-	seen   atomic.Int64
+	Key      FlowKey
+	Port     uint16
+	Target   Target
+	Owner    Owner
+	started  time.Time
+	seen     atomic.Int64
+	tcpState atomic.Int32
 	// Bytes the application sent and received through the proxy.
 	up, down atomic.Int64
 }
 
+// Finished streams retain their translation briefly for final TCP packets.
+const (
+	tcpPending int32 = iota
+	tcpActive
+	tcpFinished
+)
+
 // FlowInfo is one flow taken over, for the connections page (F-PXF-5).
 type FlowInfo struct {
-	Key      FlowKey
-	Target   Target
-	Owner    Owner
-	Up, Down int64
-	Seen     time.Time
+	Key           FlowKey
+	Target        Target
+	Owner         Owner
+	Up, Down      int64
+	Seen, Started time.Time
 }
 
 // Snapshot lists the flows taken over, most recently active first.
@@ -105,7 +132,10 @@ func (n *NAT) Snapshot() []FlowInfo {
 	n.mu.Lock()
 	out := make([]FlowInfo, 0, len(n.byKey))
 	for _, e := range n.byKey {
-		out = append(out, FlowInfo{Key: e.Key, Target: e.Target, Owner: e.Owner, Up: e.up.Load(), Down: e.down.Load(), Seen: time.Unix(0, e.seen.Load())})
+		if e.tcpState.Load() == tcpFinished {
+			continue
+		}
+		out = append(out, FlowInfo{Started: e.started, Key: e.Key, Target: e.Target, Owner: e.Owner, Up: e.up.Load(), Down: e.down.Load(), Seen: time.Unix(0, e.seen.Load())})
 	}
 	n.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool { return out[i].Seen.After(out[j].Seen) })
@@ -144,8 +174,8 @@ func (n *NAT) Alloc(k FlowKey, t Target, o Owner) (*natEntry, error) {
 			n.next = n.lo
 		}
 		if ports[p] == nil {
-			e := &natEntry{Key: k, Port: p, Target: t, Owner: o}
-			e.seen.Store(time.Now().UnixNano())
+			e := &natEntry{Key: k, Port: p, Target: t, Owner: o, started: time.Now()}
+			e.seen.Store(e.started.UnixNano())
 			ports[p] = e
 			n.byKey[k] = e
 			return e, nil
@@ -158,6 +188,20 @@ func (n *NAT) ByKey(k FlowKey) *natEntry {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.byKey[k]
+}
+
+// A new SYN can reuse the tuple of a closed stream. Re-evaluate its owner
+// and rules; later packets of the old stream still need its translation.
+func (n *NAT) forPacket(k FlowKey, opening bool) *natEntry {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	e := n.byKey[k]
+	if opening && e != nil && e.tcpState.Load() == tcpFinished {
+		delete(n.byKey, k)
+		delete(n.byPort[k.Proto], e.Port)
+		return nil
+	}
+	return e
 }
 
 func (n *NAT) ByPort(proto uint8, p uint16) *natEntry {
@@ -173,7 +217,7 @@ func (n *NAT) Expire(idle time.Duration) int {
 	cut := time.Now().Add(-idle).UnixNano()
 	dropped := 0
 	for k, e := range n.byKey {
-		if e.seen.Load() < cut {
+		if e.tcpState.Load() != tcpActive && e.seen.Load() < cut {
 			delete(n.byKey, k)
 			delete(n.byPort[k.Proto], e.Port)
 			dropped++
@@ -317,6 +361,13 @@ func (r *Redirector) expireSeen(idle time.Duration) {
 	}
 }
 
+// ClearSeen drops all cached UDP decisions (called when rules change).
+func (r *Redirector) ClearSeen() {
+	r.seenMu.Lock()
+	r.seen = nil
+	r.seenMu.Unlock()
+}
+
 // SeenLen: UDP flows remembered (TableFirst).
 func (r *Redirector) SeenLen() int {
 	r.seenMu.Lock()
@@ -338,8 +389,12 @@ func (r *Redirector) Decide(p *Packet, final bool) Action {
 		p.Rewrite(e.Key.Remote.Addr(), e.Key.Remote.Port(), e.Key.Local.Addr(), e.Key.Local.Port())
 		return Reflect
 	}
+	if isNonRoutableDst(p.Dst) {
+		r.Stats.Passed.Add(1)
+		return Pass
+	}
 	k := FlowKey{Proto: p.Proto, Local: netip.AddrPortFrom(p.Src, p.SrcPort), Remote: netip.AddrPortFrom(p.Dst, p.DstPort)}
-	if e := r.NAT.ByKey(k); e != nil {
+	if e := r.NAT.forPacket(k, p.IsSYN()); e != nil {
 		e.seen.Store(time.Now().UnixNano())
 		r.toListener(p, e)
 		return Reflect

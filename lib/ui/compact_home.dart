@@ -162,8 +162,9 @@ class _CompactSwitchState extends State<CompactSwitch> with SingleTickerProvider
       return;
     }
     final card = compactWindowSize.value;
-    if (card == null || await windowManager.isMaximized()) return;
+    if (card == null || await windowManager.isMaximized() || !mounted) return;
     final from = await windowManager.getSize();
+    if (!mounted) return;
     // Just shrunk into compact: settle on the card first. Pulled larger
     // than the card afterwards: back to the pages' size.
     final grown = _atCard && (from.width > card.width + _leaveSlack || from.height > card.height + _leaveSlack);

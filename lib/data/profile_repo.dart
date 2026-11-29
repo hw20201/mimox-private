@@ -160,7 +160,7 @@ class ProfileRepo {
       report.borrowerChanges.addAll(await syncBorrowers(profileId));
       return report;
     } catch (e) {
-      final msg = e is FetchException || e is ProfileRejected || e is FormatException ? '$e' : redact('$e');
+      final msg = e is FetchException || e is ProfileRejected ? '$e' : redact('$e');
       await (db.update(db.profiles)..where((x) => x.id.equals(profileId)))
           .write(ProfilesCompanion(lastError: Value(msg)));
       rethrow;
@@ -694,12 +694,14 @@ class ProfileRepo {
     final borrowers = await borrowersOf(lenderId);
     if (borrowers.isEmpty) return lines;
     final skel = await lenderSkeleton(lenderId);
-    for (final b in borrowers) {
-      final sync = syncMap(skel, await borrowMap(b.id));
-      await _writeMap(b.id, lenderId, sync.map);
-      if (sync.added.isNotEmpty) lines.add(tr('「{0}」借用的规则新增组：{1}', [b.name, sync.added.join(tr('、'))]));
-      if (sync.removed.isNotEmpty) lines.add(tr('「{0}」借用的规则删除组：{1}', [b.name, sync.removed.join(tr('、'))]));
-    }
+    await db.transaction(() async {
+      for (final b in borrowers) {
+        final sync = syncMap(skel, await borrowMap(b.id));
+        await _writeMap(b.id, lenderId, sync.map);
+        if (sync.added.isNotEmpty) lines.add(tr('「{0}」借用的规则新增组：{1}', [b.name, sync.added.join(tr('、'))]));
+        if (sync.removed.isNotEmpty) lines.add(tr('「{0}」借用的规则删除组：{1}', [b.name, sync.removed.join(tr('、'))]));
+      }
+    });
     return lines;
   }
 
@@ -710,6 +712,12 @@ class ProfileRepo {
         for (final b in borrowers) {
           await (db.update(db.profiles)..where((x) => x.id.equals(b.id)))
               .write(const ProfilesCompanion(ruleSource: Value('template:bypass_cn')));
+        }
+        final owned = await (db.select(db.nodes)..where((n) => n.ownerProfile.equals(id))).get();
+        if (owned.isNotEmpty) {
+          final refs = {for (final n in owned) jsonEncode(NodeRef(n.id).toJson())};
+          await (db.delete(db.groupAdditions)..where((a) => a.member.isIn(refs))).go();
+          await (db.delete(db.selections)..where((s) => s.member.isIn(refs))).go();
         }
         await (db.delete(db.profiles)..where((p) => p.id.equals(id))).go();
         return [for (final b in borrowers) b.name];
@@ -826,6 +834,30 @@ class ProfileRepo {
         final t = jsonEncode(NodeRef(toId).toJson());
         await (db.update(db.groupAdditions)..where((a) => a.member.equals(f))).write(GroupAdditionsCompanion(member: Value(t)));
         await (db.update(db.selections)..where((s) => s.member.equals(f))).write(SelectionsCompanion(member: Value(t)));
+        // Preserve library_picks, soloNode and borrow_group_map references before
+        // ON DELETE CASCADE removes fromId.
+        final fromPick = await (db.select(db.libraryPicks)..where((p) => p.nodeId.equals(fromId))).getSingleOrNull();
+        if (fromPick != null) {
+          final toPick = await (db.select(db.libraryPicks)..where((p) => p.nodeId.equals(toId))).getSingleOrNull();
+          await (db.delete(db.libraryPicks)..where((p) => p.nodeId.equals(fromId))).go();
+          if (toPick == null) {
+            await db.into(db.libraryPicks).insert(LibraryPicksCompanion.insert(nodeId: Value(toId), sortOrder: Value(fromPick.sortOrder)));
+          }
+        }
+        await (db.update(db.profiles)..where((p) => p.soloNode.equals(fromId))).write(ProfilesCompanion(soloNode: Value(toId)));
+        for (final row in await db.select(db.borrowGroupMap).get()) {
+          if (row.memberIdsJson == null) continue;
+          final ids = [for (final x in (jsonDecode(row.memberIdsJson!) as List)) (x as num).toInt()];
+          if (!ids.contains(fromId)) continue;
+          final next = <int>[];
+          for (final id in ids) {
+            final mapped = id == fromId ? toId : id;
+            if (!next.contains(mapped)) next.add(mapped);
+          }
+          await (db.update(db.borrowGroupMap)
+                ..where((b) => b.profileId.equals(row.profileId) & b.groupName.equals(row.groupName)))
+              .write(BorrowGroupMapCompanion(memberIdsJson: Value(jsonEncode(next))));
+        }
         await (db.delete(db.nodes)..where((n) => n.id.equals(fromId))).go();
       });
 

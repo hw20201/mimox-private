@@ -28,27 +28,46 @@ Map<String, Node> xrayRetryCandidates(
 Future<Map<String, int>> tryOnXray(
   Map<String, Node> cands, {
   required Future<void> Function(int id, String engine) setEngine,
-  required Future<void> Function() reapply,
+  required Future<bool> Function() reapply,
   required Future<int?> Function(String name) delay,
 }) async {
   if (cands.isEmpty) return const {};
-  for (final n in cands.values) {
-    await setEngine(n.id, engineAutoXray);
-  }
-  await reapply();
-  final names = cands.keys.toList();
-  final results = await Future.wait([for (final name in names) delay(name)]);
-  final ok = <String, int>{};
-  var back = false;
-  for (final (i, name) in names.indexed) {
-    final d = results[i];
-    if (d != null && d > 0) {
-      ok[name] = d;
-    } else {
-      await setEngine(cands[name]!.id, engineAuto);
-      back = true;
+  final switched = <Node>[];
+  try {
+    for (final n in cands.values) {
+      await setEngine(n.id, engineAutoXray);
+      switched.add(n);
     }
+    if (!await reapply()) {
+      for (final n in switched) {
+        await setEngine(n.id, engineAuto);
+      }
+      return const {};
+    }
+    final names = cands.keys.toList();
+    final results = await Future.wait([for (final name in names) delay(name)]);
+    final ok = <String, int>{};
+    var back = false;
+    for (final (i, name) in names.indexed) {
+      final d = results[i];
+      if (d != null && d > 0) {
+        ok[name] = d;
+      } else {
+        await setEngine(cands[name]!.id, engineAuto);
+        back = true;
+      }
+    }
+    if (back) await reapply();
+    return ok;
+  } catch (_) {
+    for (final n in switched) {
+      try {
+        await setEngine(n.id, engineAuto);
+      } catch (_) {}
+    }
+    try {
+      await reapply();
+    } catch (_) {}
+    rethrow;
   }
-  if (back) await reapply();
-  return ok;
 }

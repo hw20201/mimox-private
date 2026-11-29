@@ -137,10 +137,17 @@ class RunningConfigPage extends ConsumerStatefulWidget {
 
 class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
   bool _reveal = false;
+  Future<String?>? _future;
+  (int?, int, bool)? _key;
 
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
+    final key = (s.active?.id, s.dataRevision, s.running);
+    if (_future == null || _key != key) {
+      _key = key;
+      _future = s.runningConfig();
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('生效配置')),
@@ -153,10 +160,10 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
         ],
       ),
       body: FutureBuilder<String?>(
-        future: s.runningConfig(),
+        future: _future,
         builder: (context, snap) {
           final y = snap.data;
-          if (snap.connectionState != ConnectionState.done) {
+          if (snap.connectionState != ConnectionState.done && y == null) {
             return const Center(child: CircularProgressIndicator());
           }
           if (y == null) {
@@ -195,12 +202,24 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
 
 // ================================================================ diagnostics
 
-class DiagnosticsPage extends ConsumerWidget {
+class DiagnosticsPage extends ConsumerStatefulWidget {
   const DiagnosticsPage({super.key});
+  @override
+  ConsumerState<DiagnosticsPage> createState() => _DiagnosticsPageState();
+}
+
+class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
+  Future<List<AppliedConfig>>? _future;
+  (int?, int, bool, String?)? _key;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
+    final key = (s.active?.id, s.dataRevision, s.running, s.lastError);
+    if (_future == null || _key != key) {
+      _key = key;
+      _future = s.recentApplies();
+    }
     return Scaffold(
       appBar: AppBar(
         title: Text(tr('诊断')),
@@ -214,7 +233,7 @@ class DiagnosticsPage extends ConsumerWidget {
         ],
       ),
       body: FutureBuilder<List<AppliedConfig>>(
-        future: s.recentApplies(),
+        future: _future,
         builder: (context, snap) => ListView(
           children: [
             ListTile(

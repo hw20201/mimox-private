@@ -1,6 +1,7 @@
 package proxifier
 
 import (
+	"errors"
 	"io"
 	"net"
 	"net/netip"
@@ -84,8 +85,12 @@ func (r *relay) serve() {
 	go r.expire()
 }
 
-// SetRules swaps the rules (new flows only).
-func (r *relay) SetRules(rs []Rule) { r.rules.Store(rs) }
+// SetRules swaps the rules (new flows only) and clears cached UDP decisions so
+// updated rules or newly spawned child processes take effect immediately.
+func (r *relay) SetRules(rs []Rule) {
+	r.rules.Store(rs)
+	r.redir.ClearSeen()
+}
 
 // Stats for the M6a report.
 func (r *relay) Stats() map[string]int64 {
@@ -160,11 +165,13 @@ func (r *relay) acceptTCP() {
 func (r *relay) handleTCP(c net.Conn) {
 	defer c.Close()
 	peer := unmap(c.RemoteAddr().(*net.TCPAddr).AddrPort())
-	k, t, _, ok := r.redir.Original(ProtoTCP, peer)
-	if !ok {
+	e := r.redir.NAT.ByPort(ProtoTCP, peer.Port())
+	if e == nil || e.Key.Remote.Addr() != peer.Addr() || !e.tcpState.CompareAndSwap(tcpPending, tcpActive) {
 		return // not a reflected flow (someone on the LAN, or expired)
 	}
-	up, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(r.corePort(t)), 5*time.Second)
+	defer e.tcpState.Store(tcpFinished)
+	k := e.Key
+	up, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(r.corePort(e.Target)), 5*time.Second)
 	if err != nil {
 		return
 	}
@@ -174,13 +181,8 @@ func (r *relay) handleTCP(c net.Conn) {
 		return
 	}
 	up.SetDeadline(time.Time{})
-	e := r.redir.NAT.ByPort(ProtoTCP, peer.Port())
-	var sent, recv *atomic.Int64
-	if e != nil {
-		sent, recv = &e.up, &e.down
-	}
-	go func() { io.Copy(counting{up, sent}, c); up.(*net.TCPConn).CloseWrite() }()
-	io.Copy(counting{c, recv}, up)
+	go func() { io.Copy(counting{up, &e.up}, c); up.(*net.TCPConn).CloseWrite() }()
+	io.Copy(counting{c, &e.down}, up)
 }
 
 // counting adds what passes through to n (when set).
@@ -203,6 +205,7 @@ func (r *relay) Flows() []FlowInfo { return r.redir.NAT.Snapshot() }
 // udpSession is one reflected UDP flow (its NAT port) and its socks5 UDP
 // association with the user core.
 type udpSession struct {
+	key   FlowKey
 	ctl   net.Conn
 	relay *net.UDPConn
 	once  sync.Once
@@ -246,9 +249,16 @@ func (r *relay) serveUDP() {
 
 func (r *relay) session(peer netip.AddrPort, k FlowKey, t Target) (*udpSession, error) {
 	r.udpMu.Lock()
-	defer r.udpMu.Unlock()
 	if s := r.udpSes[peer.Port()]; s != nil {
-		return s, nil
+		if s.key == k {
+			r.udpMu.Unlock()
+			return s, nil
+		}
+		delete(r.udpSes, peer.Port())
+		r.udpMu.Unlock()
+		s.close()
+	} else {
+		r.udpMu.Unlock()
 	}
 	ctl, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(r.corePort(t)), 5*time.Second)
 	if err != nil {
@@ -262,7 +272,11 @@ func (r *relay) session(peer netip.AddrPort, k FlowKey, t Target) (*udpSession, 
 	}
 	ctl.SetDeadline(time.Time{})
 	ra := bind.UDPAddr()
-	if ra == nil || ra.IP.IsUnspecified() {
+	if ra == nil {
+		ctl.Close()
+		return nil, errors.New("socks5 udp associate returned no bind address")
+	}
+	if ra.IP == nil || ra.IP.IsUnspecified() {
 		ra = &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: ra.Port}
 	}
 	conn, err := net.DialUDP("udp", nil, ra)
@@ -270,8 +284,25 @@ func (r *relay) session(peer netip.AddrPort, k FlowKey, t Target) (*udpSession, 
 		ctl.Close()
 		return nil, err
 	}
-	s := &udpSession{ctl: ctl, relay: conn}
+	s := &udpSession{key: k, ctl: ctl, relay: conn}
+	r.udpMu.Lock()
+	select {
+	case <-r.done:
+		r.udpMu.Unlock()
+		s.close()
+		return nil, errors.New("proxifier stopped")
+	default:
+	}
+	if prev := r.udpSes[peer.Port()]; prev != nil {
+		if prev.key == k {
+			r.udpMu.Unlock()
+			s.close()
+			return prev, nil
+		}
+		prev.close()
+	}
 	r.udpSes[peer.Port()] = s
+	r.udpMu.Unlock()
 	// Replies from the core go back to the application through the
 	// listener (reflected by the capture loop).
 	go func() {

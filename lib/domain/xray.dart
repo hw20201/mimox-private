@@ -337,8 +337,10 @@ ProxyMap xraySummary(XrayOutbound o, {String? name}) {
   Map? first(String key) => (s[key] is List && (s[key] as List).isNotEmpty) ? (s[key] as List).first as Map? : null;
   final server = first('vnext') ?? first('servers') ?? first('peers') ?? s;
   final user = (server['users'] is List && (server['users'] as List).isNotEmpty) ? (server['users'] as List).first as Map : server;
-  final host = server['address'] ?? server['endpoint']?.toString().split(':').first;
-  final port = server['port'] ?? int.tryParse(server['endpoint']?.toString().split(':').last ?? '');
+  final ep = server['endpoint']?.toString();
+  final (epHost, epPort) = _splitHostPort(ep);
+  final host = server['address'] ?? epHost;
+  final port = server['port'] ?? epPort;
   final type = switch (proto) {
     'shadowsocks' => 'ss',
     'socks' => 'socks5',
@@ -355,6 +357,24 @@ ProxyMap xraySummary(XrayOutbound o, {String? name}) {
     if (user['pass'] != null) 'password': user['pass'],
     if (user['user'] != null) 'username': user['user'],
   };
+}
+
+(String?, int?) _splitHostPort(String? ep) {
+  if (ep == null || ep.isEmpty) return (null, null);
+  if (ep.startsWith('[')) {
+    final close = ep.indexOf(']');
+    if (close > 1) {
+      final host = ep.substring(1, close);
+      final rest = ep.substring(close + 1);
+      final port = rest.startsWith(':') ? int.tryParse(rest.substring(1)) : null;
+      return (host, port);
+    }
+  }
+  final colon = ep.lastIndexOf(':');
+  if (colon > 0 && ep.indexOf(':') == colon) {
+    return (ep.substring(0, colon), int.tryParse(ep.substring(colon + 1)));
+  }
+  return (ep, null);
 }
 
 /// A stable hash of an outbound, for fingerprints of Xray-only nodes.

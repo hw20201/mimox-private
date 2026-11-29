@@ -21,6 +21,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
   static const _max = 2000;
   final _lines = <LogLine>[];
   StreamSubscription<LogLine>? _sub;
+  MihomoApi? _attachedApi;
   String _q = '';
   bool _paused = false;
   String? _error;
@@ -33,8 +34,11 @@ class _LogsPageState extends ConsumerState<LogsPage> {
 
   void _listen() {
     _sub?.cancel();
+    _sub = null;
     final s = ref.read(appStateProvider);
     final api = s.api;
+    _attachedApi = api;
+    _error = null;
     if (api == null) return;
     _sub = api
         .logs(level: s.settings.logLevel)
@@ -68,6 +72,12 @@ class _LogsPageState extends ConsumerState<LogsPage> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
+    if (!identical(s.api, _attachedApi)) {
+      _attachedApi = s.api;
+      scheduleMicrotask(() {
+        if (mounted) _listen();
+      });
+    }
     final q = _q.toLowerCase();
     final shown = [
       for (final l in _lines.reversed)

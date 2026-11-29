@@ -13,6 +13,7 @@ import 'mimo_dropdown.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../app/desktop_shell.dart' show Autostart;
+import '../core_bridge/mihomo_api.dart';
 import '../core_bridge/tun_service.dart';
 import 'tun_page.dart';
 import 'update_ui.dart';
@@ -272,16 +273,7 @@ class SettingsPage extends ConsumerWidget {
         SettingsGroup(
           title: tr('关于'),
           children: [
-            FutureBuilder<String?>(
-              future: s.api?.version(),
-              builder: (context, snap) => ListTile(
-                leading: const LogoMark(size: 32),
-                title: const Text('MimoX $appVersion'),
-                subtitle: Text(
-                  tr('内核 mihomo {0} · GPL-3.0', [snap.data ?? tr('（连接后显示版本）')]),
-                ),
-              ),
-            ),
+            _CoreVersionTile(api: s.api),
             if (UpdateController.supported) UpdateTiles(s: s, icon: (i) => icon(i)),
             ListTile(
               leading: icon(Icons.public_rounded, Mimo.cyan),
@@ -335,5 +327,43 @@ class _AutostartTileState extends State<_AutostartTile> {
                   setState(() => _on = v);
                 }
               },
+      );
+}
+
+class _CoreVersionTile extends StatefulWidget {
+  const _CoreVersionTile({required this.api});
+  final MihomoApi? api;
+
+  @override
+  State<_CoreVersionTile> createState() => _CoreVersionTileState();
+}
+
+class _CoreVersionTileState extends State<_CoreVersionTile> {
+  Future<String?>? _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = widget.api?.version();
+  }
+
+  @override
+  void didUpdateWidget(covariant _CoreVersionTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.api, oldWidget.api)) {
+      _future = widget.api?.version();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String?>(
+        future: _future,
+        builder: (context, snap) => ListTile(
+          leading: const LogoMark(size: 32),
+          title: const Text('MimoX $appVersion'),
+          subtitle: Text(
+            tr('内核 mihomo {0} · GPL-3.0', [snap.data ?? tr('（连接后显示版本）')]),
+          ),
+        ),
       );
 }

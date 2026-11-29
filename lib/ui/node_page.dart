@@ -35,9 +35,16 @@ class _NodePageState extends ConsumerState<NodePage> {
     _load();
   }
 
+  bool _loaded = false;
+
   Future<void> _load() async {
     final n = await ref.read(appStateProvider).repo.node(widget.nodeId);
-    if (mounted) setState(() => _n = n);
+    if (mounted) {
+      setState(() {
+        _n = n;
+        _loaded = true;
+      });
+    }
   }
 
   @override
@@ -47,7 +54,9 @@ class _NodePageState extends ConsumerState<NodePage> {
     if (n == null) {
       return Scaffold(
         appBar: AppBar(),
-        body: const Center(child: CircularProgressIndicator()),
+        body: _loaded
+            ? Empty(Icons.error_outline, tr('节点已不存在'))
+            : const Center(child: CircularProgressIndicator()),
       );
     }
     final spec = s.repo.effectiveSpec(n);

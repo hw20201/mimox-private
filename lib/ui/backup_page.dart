@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,35 +24,41 @@ class _BackupPageState extends ConsumerState<BackupPage> {
   Future<void> _export() async {
     final s = ref.read(appStateProvider);
     final pass = await _askNewPassphrase();
-    if (pass == null) return; // cancelled
+    if (pass == null || !mounted) return; // cancelled
     setState(() => _busy = true);
+    File? tempFile;
     try {
-      final f = await s.exportBackup(passphrase: pass.isEmpty ? null : pass);
+      tempFile = await s.exportBackup(passphrase: pass.isEmpty ? null : pass);
       final stamp = DateTime.now().toIso8601String().substring(0, 10);
       final name = 'MimoX-$stamp.${pass.isEmpty ? 'zip' : 'mimoxbak'}';
-      final bytes = await f.readAsBytes();
+      final bytes = await tempFile.readAsBytes();
       // The picker writes the bytes itself (SAF on Android, a save dialog on desktop).
       final saved = await FilePicker.saveFile(
         dialogTitle: tr('保存备份'),
         fileName: name,
         bytes: bytes,
       );
-      await f.delete();
       if (mounted) snack(context, saved == null ? tr('已取消') : tr('备份已保存'));
     } catch (e) {
       if (mounted) snack(context, tr('备份失败：{0}', [e]));
     } finally {
+      if (tempFile != null) {
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } catch (_) {}
+      }
       if (mounted) setState(() => _busy = false);
     }
   }
 
   /// Empty string = no encryption (after an explicit warning); null = cancel.
-  Future<String?> _askNewPassphrase() {
+  Future<String?> _askNewPassphrase() async {
     final a = TextEditingController();
     final b = TextEditingController();
     var encrypt = true;
     String? err;
-    return showDialog<String>(
+    try {
+      return await showDialog<String>(
       context: context,
       builder: (c) => StatefulBuilder(
         builder: (c, set) => AlertDialog(
@@ -108,6 +116,10 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         ),
       ),
     );
+    } finally {
+      a.dispose();
+      b.dispose();
+    }
   }
 
   Future<void> _import() async {
@@ -115,16 +127,16 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     final file = await FilePicker.pickFile(dialogTitle: tr('选择备份'));
     if (file == null) return;
     final bytes = await file.readAsBytes();
+    if (!mounted) return;
     String? pass;
     if (AppState.isSealedBackup(bytes)) {
-      if (!mounted) return;
       pass = await promptText(
         context,
         tr('输入备份口令'),
         ok: tr('解密'),
         obscure: true,
       );
-      if (pass == null) return;
+      if (pass == null || !mounted) return;
     }
     setState(() => _busy = true);
     BackupContents c;
@@ -155,11 +167,14 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       ok: tr('恢复'),
       danger: true,
     );
-    if (!ok) return;
+    if (!ok || !mounted) return;
     setState(() => _busy = true);
-    await s.restore(c);
+    try {
+      await s.restore(c);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     if (!mounted) return;
-    setState(() => _busy = false);
     snack(
       context,
       s.lastError == null ? tr('已恢复，可以重新连接') : tr('恢复失败：{0}', [s.lastError]),

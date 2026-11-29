@@ -36,6 +36,12 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
     });
   }
 
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
   Future<void> _save() async {
     final s = ref.read(appStateProvider);
     setState(() {

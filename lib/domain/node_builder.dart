@@ -232,8 +232,11 @@ class NodeDraft {
       }
       if (sni.trim().isEmpty) return tr('REALITY 需要填写 SNI（伪装的网站域名）');
     }
-    if (pinSha256.trim().isNotEmpty && !RegExp(r'^[0-9a-fA-F:]+$').hasMatch(pinSha256.trim())) {
-      return tr('证书指纹应为 SHA-256 十六进制');
+    if (pinSha256.trim().isNotEmpty) {
+      final hex = pinSha256.trim().replaceAll(':', '');
+      if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hex)) {
+        return tr('证书指纹应为 SHA-256 十六进制');
+      }
     }
     if (proto == NodeProto.hysteria2) {
       if (hopPorts.trim().isNotEmpty && !RegExp(r'^\d+(-\d+)?(,\d+(-\d+)?)*$').hasMatch(hopPorts.replaceAll(' ', ''))) {

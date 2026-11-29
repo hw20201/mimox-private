@@ -76,7 +76,7 @@ func Open(sealed []byte, passphrase string) ([]byte, error) {
 
 // IsSealed reports whether data starts with the backup header.
 func IsSealed(data []byte) bool {
-	return len(data) > headerLen+16 && bytes.Equal(data[:8], sealMagic)
+	return len(data) >= headerLen+16 && bytes.Equal(data[:8], sealMagic)
 }
 
 func gcmFor(passphrase string, h []byte) (cipher.AEAD, error) {

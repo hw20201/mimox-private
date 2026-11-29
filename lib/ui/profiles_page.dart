@@ -781,8 +781,12 @@ class _NodeList extends StatelessWidget {
               onSelected: (v) async {
                 switch (v) {
                   case 'edit':
-                    await push(context, NodeFormPage(nodeId: n.id));
-                    await s.change(() async {});
+                    if (n.mihomoSpec == null) {
+                      await push(context, NodePage(nodeId: n.id));
+                    } else {
+                      await push(context, NodeFormPage(nodeId: n.id));
+                      await s.change(() async {});
+                    }
                   case 'detail':
                     await push(context, NodePage(nodeId: n.id));
                   case 'lib':
@@ -816,7 +820,8 @@ class _NodeList extends StatelessWidget {
                 }
               },
               itemBuilder: (_) => [
-                PopupMenuItem(value: 'edit', child: Text(tr('修改参数'))),
+                if (n.mihomoSpec != null)
+                  PopupMenuItem(value: 'edit', child: Text(tr('修改参数'))),
                 PopupMenuItem(value: 'detail', child: Text(tr('详情'))),
                 if (list != 'lib' && inLib == false)
                   PopupMenuItem(value: 'lib', child: Text(tr('加入节点库'))),
@@ -1340,17 +1345,20 @@ Future<void> showSubscriptionSettings(
   final name = TextEditingController(text: p.name);
   final url = TextEditingController(text: p.url);
   final customUa = TextEditingController(text: p.userAgent);
-  var ua = p.userAgent == uaClashMeta || p.userAgent == uaV2rayN
-      ? p.userAgent!
-      : 'custom';
+  var ua = p.userAgent == null
+      ? uaClashMeta
+      : (p.userAgent == uaClashMeta || p.userAgent == uaV2rayN
+          ? p.userAgent!
+          : 'custom');
   var auto = p.autoUpdate;
   var hours = ((p.updateIntervalMin ?? 1440) / 60).round();
   var viaProxy = p.useProxyUpdate;
-  final ok = await showModalBottomSheet<bool>(
-    context: context,
-    isScrollControlled: true,
-    showDragHandle: true,
-    builder: (c) => StatefulBuilder(
+  try {
+    final ok = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => StatefulBuilder(
       builder: (c, set) => Padding(
         padding: EdgeInsets.fromLTRB(
           20,
@@ -1430,16 +1438,21 @@ Future<void> showSubscriptionSettings(
       ),
     ),
   );
-  if (ok != true) return;
-  await s.saveProfileSettings(
-    p.id,
-    name: name.text.trim().isEmpty ? null : name.text.trim(),
-    url: url.text.trim().isEmpty ? null : url.text.trim(),
-    userAgent: ua == 'custom' ? customUa.text.trim() : ua,
-    autoUpdate: auto,
-    intervalMin: hours * 60,
-    useProxy: viaProxy,
-  );
+    if (ok != true) return;
+    await s.saveProfileSettings(
+      p.id,
+      name: name.text.trim().isEmpty ? null : name.text.trim(),
+      url: url.text.trim().isEmpty ? null : url.text.trim(),
+      userAgent: ua == 'custom' ? customUa.text.trim() : ua,
+      autoUpdate: auto,
+      intervalMin: hours * 60,
+      useProxy: viaProxy,
+    );
+  } finally {
+    name.dispose();
+    url.dispose();
+    customUa.dispose();
+  }
 }
 
 /// SPEC §3.5 update report: counts, warnings, borrowed-group changes, and a

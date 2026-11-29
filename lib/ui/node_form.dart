@@ -53,7 +53,7 @@ const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
 
 bool _net(ProxyMap m, String n) => (m['network'] ?? 'tcp') == n;
 
-final _schema = <_F>[
+List<_F> get _schema => <_F>[
   _F('name', tr('名称'), _K.text, tr('基础'), required: true),
   _F('server', tr('服务器地址'), _K.text, tr('基础'), required: true),
   _F('port', tr('端口'), _K.int, tr('基础'), required: true),
@@ -354,6 +354,9 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
     }
     setState(() {
       _m = parsed;
+      for (final c in _ctls.values) {
+        c.dispose();
+      }
       _ctls.clear(); // the map changed underneath: rebuild fields from it
       _yaml = false;
       _error = null;
@@ -371,7 +374,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
     }
     final r = generateConfig(
       GenInput(
-        nodes: [GenNode(id: 1, spec: m, displayName: m['name'] as String)],
+        nodes: [GenNode(id: 1, spec: m, displayName: '${m['name'] ?? ''}')],
         groups: const [
           GenGroup(name: 'P', spec: {'type': 'select'}, members: [NodeRef(1)]),
         ],
@@ -392,23 +395,27 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       _m = parsed;
     }
     setState(() => _saving = true);
-    final m = Map<String, Object?>.from(_m);
-    final err = await _check(m);
-    if (!mounted) return;
-    if (err != null) {
-      setState(() {
-        _error = err;
-        _saving = false;
-      });
-      return;
+    try {
+      final m = Map<String, Object?>.from(_m);
+      if (m['name'] != null && m['name'] is! String) m['name'] = '${m['name']}';
+      final err = await _check(m);
+      if (!mounted) return;
+      if (err != null) {
+        setState(() => _error = err);
+        return;
+      }
+      final s = ref.read(appStateProvider);
+      if (widget.nodeId == null) {
+        await s.createNode(m, addToLibrary: _addToLibrary);
+      } else {
+        await s.editNodes(() => s.repo.saveNodeSpec(widget.nodeId!, m));
+      }
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
-    final s = ref.read(appStateProvider);
-    if (widget.nodeId == null) {
-      await s.createNode(m, addToLibrary: _addToLibrary);
-    } else {
-      await s.editNodes(() => s.repo.saveNodeSpec(widget.nodeId!, m));
-    }
-    if (mounted) Navigator.pop(context);
   }
 
   Widget _field(_F f) {

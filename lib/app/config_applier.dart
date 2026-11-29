@@ -62,7 +62,7 @@ class ConfigApplier {
     List<Map<String, Object?>> extraListeners = const [],
   }) async {
     // ①–⑦ candidate + overrides + static checks
-    final built = await build(profileId, managed: managed);
+    final built = await build(profileId, managed: managed, persistOrphans: true);
     if (!built.ok) return built;
     final gen = built.gen!;
     final warnings = built.warnings;
@@ -90,8 +90,9 @@ class ConfigApplier {
         ));
 
     // ⑨ apply
+    final wasRunning = core.isRunning;
     String? err;
-    if (core.isRunning) {
+    if (wasRunning) {
       err = await core.reload(yaml);
     } else if (startRequest != null) {
       err = await _startAndWait(startRequest(yaml));
@@ -120,7 +121,13 @@ class ConfigApplier {
       api?.close();
       if (gen.xrayPlugin != null) xrayPorts.reset();
       await _setStatus(rowId, 'failed', error: err);
-      await _rollback(profileId);
+      if (wasRunning) {
+        await _rollback(profileId);
+      } else if (core.isRunning) {
+        // Cold start failed health check: never leave an unhealthy core running
+        // or silently load an unrelated profile's last_good (SPEC §3.9 ⑪).
+        await core.stop();
+      }
       return ApplyOutcome.fail(tr('应用'), err, gen: gen, warnings: warnings, scriptLogs: logs);
     }
     await db.transaction(() async {
@@ -138,14 +145,26 @@ class ConfigApplier {
   /// (SPEC §3.9 ④) and the static checks. [overrides] replaces the stored
   /// ones (the override editor's preview).
   Future<ApplyOutcome> build(int profileId,
-      {ManagedSettings managed = const ManagedSettings(), List<OverrideItem>? overrides}) async {
+      {ManagedSettings managed = const ManagedSettings(),
+      List<OverrideItem>? overrides,
+      bool persistOrphans = false}) async {
     final input = await repo.buildGenInput(profileId, managed: managed);
-    final xray = await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id]);
+    final xray = persistOrphans
+        ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
+        : null;
     final gen = generateConfig(input, xrayEndpoints: xray);
     final warnings = [for (final w in gen.warnings) '$w'];
-    if (gen.orphanedAdditionIds.isNotEmpty) {
-      await (db.update(db.groupAdditions)..where((a) => a.id.isIn(gen.orphanedAdditionIds)))
-          .write(const GroupAdditionsCompanion(orphaned: Value(true)));
+    if (persistOrphans) {
+      if (gen.orphanedAdditionIds.isNotEmpty) {
+        await (db.update(db.groupAdditions)..where((a) => a.id.isIn(gen.orphanedAdditionIds)))
+            .write(const GroupAdditionsCompanion(orphaned: Value(true)));
+      }
+      await (db.update(db.groupAdditions)
+            ..where((a) =>
+                a.profileId.equals(profileId) &
+                a.orphaned.equals(true) &
+                (gen.orphanedAdditionIds.isEmpty ? const Constant(true) : a.id.isNotIn(gen.orphanedAdditionIds))))
+          .write(const GroupAdditionsCompanion(orphaned: Value(false)));
     }
     if (!gen.ok) {
       return ApplyOutcome.fail(tr('静态检查'), gen.errors.map((e) => e.message).join('\n'), gen: gen, warnings: warnings);

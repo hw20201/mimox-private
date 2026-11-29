@@ -27,6 +27,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
   String _q = '';
   String? _error;
   final _updating = <String>{};
+  (int?, int, bool)? _loadedKey;
 
   @override
   void initState() {
@@ -74,6 +75,13 @@ class _RulesPageState extends ConsumerState<RulesPage> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
+    final key = (s.active?.id, s.dataRevision, s.running);
+    if (_loadedKey != key) {
+      _loadedKey = key;
+      Future.microtask(() {
+        if (mounted) _load();
+      });
+    }
     return DefaultTabController(
       length: 3,
       child: Scaffold(

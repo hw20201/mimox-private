@@ -155,7 +155,7 @@ void main() {
       setEngine: repo.setEngine,
       reapply: () async {
         applies++;
-        await applier.build(lib);
+        return (await applier.build(lib)).ok;
       },
       // Xray reaches reality-vision but not trojan-tls.
       delay: (name) async => name == 'reality-vision' ? 180 : null,

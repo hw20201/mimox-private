@@ -272,7 +272,7 @@ func (p *realProxy) Conns() []msvc.Conn {
 		out = append(out, msvc.Conn{
 			Process: filepath.Base(x.Owner.Path), Path: x.Owner.Path, Host: x.Key.Remote.String(),
 			Network: network, Rule: "PROCESS", Payload: filepath.Base(x.Owner.Path), Target: target,
-			Up: x.Up, Down: x.Down, Start: x.Seen,
+			Up: x.Up, Down: x.Down, Start: x.Started,
 		})
 		if len(out) >= 500 {
 			break

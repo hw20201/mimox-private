@@ -58,7 +58,10 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
   Future<_Data> _load() async {
     final s = ref.read(appStateProvider);
     final repo = s.repo;
-    final p = s.profiles.firstWhere((x) => x.id == widget.profileId);
+    final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
+    if (p == null) {
+      return _Data(const [], null, const {}, const {}, null, const [], const []);
+    }
     final lenders = await repo.lenders();
     final self = await repo.libraryId() == widget.profileId;
     final picked = self ? await repo.libraryPickIds() : const <int>[];
@@ -99,8 +102,9 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
 
   Future<void> _run(Future<void> Function() f) async {
     await f();
+    if (!mounted) return;
     final s = ref.read(appStateProvider);
-    if (mounted && s.lastError != null) snack(context, s.lastError!);
+    if (s.lastError != null) snack(context, s.lastError!);
     setState(() => _data = _load());
   }
 
@@ -111,7 +115,7 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
     if (p == null) return Scaffold(appBar: AppBar());
     return Scaffold(
       appBar: AppBar(
-        title: Text(tr('{0} · 规则来源', [p.kind == 'library' ? '节点库' : p.name])),
+        title: Text(tr('{0} · 规则来源', [p.kind == 'library' ? tr('节点库') : p.name])),
       ),
       body: FutureBuilder<_Data>(
         future: _data,

@@ -276,9 +276,14 @@ func (e *NdisEngine) handle(h ndisapi.Handle, buf *ndisapi.IntermediateBuffer) {
 	}
 	act := e.redir.Decide(p, false)
 	if act == Hold {
+		e.heldMu.Lock()
+		if len(e.held) >= 4096 {
+			e.heldMu.Unlock()
+			e.send(Pass, h, buf)
+			return
+		}
 		c := new(ndisapi.IntermediateBuffer)
 		*c = *buf
-		e.heldMu.Lock()
 		e.held = append(e.held, ndisHeld{buf: c, adapter: h, deadline: time.Now().Add(e.cfg.HoldWait)})
 		e.heldMu.Unlock()
 		return

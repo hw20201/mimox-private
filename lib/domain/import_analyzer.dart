@@ -218,13 +218,15 @@ String redact(String s) {
   var out = s;
   // user-info in URLs
   out = out.replaceAllMapped(RegExp(r'(://)([^@/?#\s]+)@'), (m) => '${m[1]}***@');
-  // sensitive query parameters
+  // sensitive query or semicolon-separated plugin parameters
   out = out.replaceAllMapped(
-    RegExp(r'([?&](?:token|key|password|pass|pwd|auth|uuid|id|pbk|sid|obfs-password|secret|sub|u)=)[^&#\s]*',
+    RegExp(r'([?&;](?:token|key|password|pass|pwd|auth|uuid|id|pbk|sid|obfs-password|presharedkey|pre-shared-key|privatekey|private-key|secret|sub|u)=)[^&#;\s]*',
         caseSensitive: false),
     (m) => '${m[1]}***',
   );
-  // vmess://<base64 json>
-  out = out.replaceAllMapped(RegExp(r'^(vmess://).+$'), (m) => '${m[1]}***');
+  // vmess://<base64 json> (even embedded or multi-line)
+  out = out.replaceAllMapped(RegExp(r'(vmess://)[^\s#]+', caseSensitive: false), (m) => '${m[1]}***');
+  // legacy ss://<base64> (no @)
+  out = out.replaceAllMapped(RegExp(r'(ss://)([^@/?#\s]+)(?=$|[\s#])', caseSensitive: false), (m) => '${m[1]}***');
   return out;
 }

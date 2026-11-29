@@ -24,6 +24,7 @@ class ConnectionsPage extends ConsumerStatefulWidget {
 class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
   List<Connection> _conns = const [];
   Timer? _timer;
+  bool _polling = false;
   String _q = '';
   String? _error;
 
@@ -43,34 +44,49 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
   }
 
   Future<void> _poll() async {
-    final st = ref.read(appStateProvider);
-    if (_view == 'programs' && TunService.supported && (st.tunStatus.running || st.tunStatus.proxify)) {
+    if (_polling || !mounted || !TickerMode.valuesOf(context).enabled) return;
+    _polling = true;
+    try {
+      final st = ref.read(appStateProvider);
+      if (_view == 'programs' && TunService.supported && (st.tunStatus.running || st.tunStatus.proxify)) {
+        try {
+          final c = await st.tunService.conns();
+          if (mounted) {
+            setState(() {
+              _svc = c;
+              _error = null;
+            });
+          }
+        } catch (e) {
+          if (mounted) setState(() => _error = '$e');
+        }
+        return;
+      }
+      final api = st.api;
+      if (api == null) {
+        if (_conns.isNotEmpty || _svc.isNotEmpty) {
+          setState(() {
+            _conns = const [];
+            _svc = const [];
+            _error = null;
+          });
+        }
+        return;
+      }
       try {
-        final c = await st.tunService.conns();
+        final c = await api.connections();
+        c.sort((a, b) => (b.start ?? DateTime(0)).compareTo(a.start ?? DateTime(0)));
         if (mounted) {
           setState(() {
-            _svc = c;
+            _conns = c;
             _error = null;
           });
         }
       } catch (e) {
         if (mounted) setState(() => _error = '$e');
       }
-      return;
-    }
-    final api = st.api;
-    if (api == null) return;
-    try {
-      final c = await api.connections();
-      c.sort((a, b) => (b.start ?? DateTime(0)).compareTo(a.start ?? DateTime(0)));
-      if (mounted) {
-        setState(() {
-          _conns = c;
-          _error = null;
-        });
-      }
-    } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+    } finally {
+      _polling = false;
     }
   }
 

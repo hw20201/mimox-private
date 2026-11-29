@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"sync"
@@ -203,8 +204,7 @@ func (h *Handler) Handle(r Request) Response {
 			h.Proxy.SetRules(t.Rules)
 		default:
 			if h.preq != nil {
-				h.Proxy.Stop()
-				h.preq = nil
+				h.stopLocked("")
 			}
 			if err := h.Proxy.Start(t); err != nil {
 				return resp(err)
@@ -350,7 +350,7 @@ func (h *Handler) Serve(l net.Listener) error {
 func (h *Handler) serveConn(c net.Conn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(30 * time.Second))
-	line, err := bufio.NewReader(c).ReadBytes('\n')
+	line, err := bufio.NewReader(io.LimitReader(c, (1<<20)+1)).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
 		return
 	}

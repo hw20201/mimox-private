@@ -273,8 +273,8 @@ Future<void> toggleTakeover(BuildContext context, AppState s, String id) async {
       if (!await ensureService(context, s)) return;
       // The process proxy runs on Windows Packet Filter.
       if (!context.mounted || !await ensureNdis(context, s)) return;
-      if ((await s.processRules.all()).isEmpty && context.mounted) {
-        if (await addProgramsFlow(context, s) == 0) return;
+      if ((await s.processRules.all()).isEmpty) {
+        if (!context.mounted || await addProgramsFlow(context, s) == 0) return;
       }
       await s.setDesktopCapture('proc');
   }

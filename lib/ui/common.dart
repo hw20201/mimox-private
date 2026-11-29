@@ -85,28 +85,32 @@ Future<String?> promptText(
   String? hint,
   String? ok,
   bool obscure = false,
-}) {
+}) async {
   ok ??= tr('保存');
   final ctl = TextEditingController(text: initial);
-  return showDialog<String>(
-    context: context,
-    builder: (c) => AlertDialog(
-      title: Text(title),
-      content: TextField(
-        controller: ctl,
-        autofocus: true,
-        obscureText: obscure,
-        decoration: InputDecoration(hintText: hint),
-      ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
-        FilledButton(
-          onPressed: () => Navigator.pop(c, ctl.text),
-          child: Text(ok!),
+  try {
+    return await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text(title),
+        content: TextField(
+          controller: ctl,
+          autofocus: true,
+          obscureText: obscure,
+          decoration: InputDecoration(hintText: hint),
         ),
-      ],
-    ),
-  );
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, ctl.text),
+            child: Text(ok!),
+          ),
+        ],
+      ),
+    );
+  } finally {
+    ctl.dispose();
+  }
 }
 
 Future<T?> push<T>(BuildContext context, Widget page) =>

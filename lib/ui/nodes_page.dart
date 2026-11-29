@@ -22,14 +22,24 @@ class NodesPage extends ConsumerStatefulWidget {
 
 class _NodesPageState extends ConsumerState<NodesPage> {
   String _q = '';
+  Future<List<Node>>? _future;
+  int? _rev;
+
+  void _reload(AppState s) {
+    _rev = s.dataRevision;
+    _future = s.repo.nodesOf(widget.profileId);
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
+    if (_future == null || _rev != s.dataRevision) {
+      _reload(s);
+    }
     final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
     final isLib = p?.kind == 'library';
     return FutureBuilder<List<Node>>(
-      future: s.repo.nodesOf(widget.profileId),
+      future: _future,
       builder: (context, snap) {
         final all = snap.data ?? const <Node>[];
         final review = all.where((n) => n.needsReview).toList();
@@ -45,7 +55,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
         ];
         return Scaffold(
           appBar: AppBar(
-            title: Text(isLib ? '节点库' : tr('{0} 的节点', [p?.name ?? ''])),
+            title: Text(isLib ? tr('节点库') : tr('{0} 的节点', [p?.name ?? ''])),
             actions: [
               if (stale.isNotEmpty)
                 TextButton(
@@ -62,7 +72,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                       await s.editNodes(
                         () => s.repo.purgeStale(widget.profileId),
                       );
-                      setState(() {});
+                      if (mounted) setState(() => _reload(s));
                     }
                   },
                   child: Text(tr('清理已移除（{0}）', [stale.length])),
@@ -73,7 +83,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               ? FloatingActionButton.extended(
                   onPressed: () async {
                     await push(context, const NodeBuilderPage());
-                    setState(() {});
+                    if (mounted) setState(() => _reload(s));
                   },
                   icon: const Icon(Icons.add),
                   label: Text(tr('新建节点')),
@@ -110,7 +120,9 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                       for (final c in all)
                         if (!c.stale) c,
                     ],
-                    onDone: () => setState(() {}),
+                    onDone: () {
+                      if (mounted) setState(() => _reload(s));
+                    },
                   ),
               ],
               SectionTitle(tr('{0} 个节点', [shown.length])),
@@ -154,7 +166,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
                   ),
                   onTap: () async {
                     await push(context, NodePage(nodeId: n.id));
-                    setState(() {});
+                    if (mounted) setState(() => _reload(s));
                   },
                 ),
             ],

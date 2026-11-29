@@ -128,6 +128,10 @@ class DesktopCore extends CoreController {
     _emit(const CoreStatus(CoreState.stopping));
     _proc = null;
     _endpoint = null;
+    for (final c in _replies.values) {
+      if (!c.isCompleted) c.complete('core stopped');
+    }
+    _replies.clear();
     // Closing stdin is the graceful stop signal (see cmd/mimox-core).
     await p.stdin.close();
     final code = await p.exitCode.timeout(const Duration(seconds: 5), onTimeout: () {
@@ -143,8 +147,10 @@ class DesktopCore extends CoreController {
   @override
   bool get isRunning => _proc != null && _endpoint != null;
 
+  var _candSeq = 0;
+
   Future<File> _candidate(String yaml) async {
-    final f = File('${(await _dataDir()).path}${Platform.pathSeparator}candidate.yaml');
+    final f = File('${(await _dataDir()).path}${Platform.pathSeparator}candidate-${++_candSeq}.yaml');
     await f.writeAsString(yaml);
     return f;
   }
@@ -153,9 +159,19 @@ class DesktopCore extends CoreController {
   Future<String?> validate(String configYaml) async {
     final dir = await _dataDir();
     final f = await _candidate(configYaml);
-    final r = await Process.run(_coreExe(), ['validate', '-home', '${dir.path}${Platform.pathSeparator}mihomo', '-config', f.path]);
-    final out = '${r.stdout}'.trim();
-    return out == 'OK' ? null : out.replaceFirst(RegExp(r'^ERROR '), '');
+    try {
+      final r = await Process.run(
+        _coreExe(),
+        ['validate', '-home', '${dir.path}${Platform.pathSeparator}mihomo', '-config', f.path],
+        stdoutEncoding: utf8,
+      );
+      final out = '${r.stdout}'.trim();
+      return out == 'OK' ? null : out.replaceFirst(RegExp(r'^ERROR '), '');
+    } finally {
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
   }
 
   @override
@@ -166,19 +182,25 @@ class DesktopCore extends CoreController {
     final p = _proc;
     if (p == null) return 'core is not running';
     final f = await _candidate(configYaml);
-    final c = Completer<String?>();
-    final id = ++_nextReload;
-    _replies[id] = c;
-    p.stdin.writeln('RELOAD#$id ${f.path}');
-    final err = await c.future.timeout(const Duration(seconds: 15), onTimeout: () {
-      // Forgotten: its late reply (by id) is then ignored.
-      _replies.remove(id);
-      return 'core did not answer the reload';
-    });
-    if (err == null) {
-      await f.copy('${(await _dataDir()).path}${Platform.pathSeparator}config.yaml');
+    try {
+      final c = Completer<String?>();
+      final id = ++_nextReload;
+      _replies[id] = c;
+      p.stdin.writeln('RELOAD#$id ${f.path}');
+      final err = await c.future.timeout(const Duration(seconds: 15), onTimeout: () {
+        // Forgotten: its late reply (by id) is then ignored.
+        _replies.remove(id);
+        return 'core did not answer the reload';
+      });
+      if (err == null) {
+        await f.copy('${(await _dataDir()).path}${Platform.pathSeparator}config.yaml');
+      }
+      return err;
+    } finally {
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
-    return err;
   }
 
   @override

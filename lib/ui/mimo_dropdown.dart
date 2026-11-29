@@ -335,6 +335,14 @@ class _MimoDropdownFieldState<T> extends State<MimoDropdownField<T>> {
   late T? _value = widget.initialValue;
   bool _open = false;
 
+  @override
+  void didUpdateWidget(covariant MimoDropdownField<T> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.initialValue != oldWidget.initialValue) {
+      _value = widget.initialValue;
+    }
+  }
+
   Future<void> _tap() async {
     setState(() => _open = true);
     final pick = await _openMenu<T>(context, widget.items, _value);

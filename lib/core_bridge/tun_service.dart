@@ -279,17 +279,28 @@ class TunService {
           }
         }
       } catch (_) {}
-      final msi = File('${dir.path}${Platform.pathSeparator}${url.split('/').last}');
-      final res = await (await c.getUrl(Uri.parse(url))).close();
+      final uri = Uri.parse(url);
+      if (uri.scheme != 'https' ||
+          !(uri.host == 'github.com' || uri.host.endsWith('.githubusercontent.com'))) {
+        return tr('下载失败：意外的下载地址');
+      }
+      final rawName = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : 'ndis.msi';
+      final safeName = rawName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      final msi = File('${dir.path}${Platform.pathSeparator}${safeName.endsWith('.msi') ? safeName : '$safeName.msi'}');
+      final res = await (await c.getUrl(uri)).close().timeout(const Duration(seconds: 30));
       if (res.statusCode != 200) return tr('下载失败：HTTP {0}', [res.statusCode]);
       final sink = msi.openWrite();
       var got = 0;
-      await for (final b in res) {
-        sink.add(b);
-        got += b.length;
-        if (res.contentLength > 0) onProgress?.call(got / res.contentLength);
+      try {
+        await for (final b in res.timeout(const Duration(seconds: 60))) {
+          sink.add(b);
+          got += b.length;
+          if (res.contentLength > 0) onProgress?.call(got / res.contentLength);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
       }
-      await sink.close();
       onProgress?.call(1);
       // Only a correctly signed installer is run.
       final path = msi.path.replaceAll("'", "''");
@@ -374,7 +385,7 @@ class TunService {
 
   /// Running programs for the process picker.
   Future<List<({String name, String? path})>> processes() async {
-    final r = await Process.run(DesktopCore.coreExe(), ['procs']);
+    final r = await Process.run(DesktopCore.coreExe(), ['procs'], stdoutEncoding: utf8);
     final j = jsonDecode('${r.stdout}'.trim()) as List;
     return [
       for (final p in j)

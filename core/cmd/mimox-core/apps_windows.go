@@ -203,9 +203,14 @@ func steamGames() []appInfo {
 			continue
 		}
 		done[strings.ToLower(lib)] = true
-		files, _ := filepath.Glob(filepath.Join(lib, "steamapps", "appmanifest_*.acf"))
-		for _, f := range files {
-			b, err := os.ReadFile(f)
+		steamapps := filepath.Join(lib, "steamapps")
+		entries, _ := os.ReadDir(steamapps)
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasPrefix(strings.ToLower(name), "appmanifest_") || !strings.HasSuffix(strings.ToLower(name), ".acf") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(steamapps, name))
 			if err != nil {
 				continue
 			}
@@ -250,22 +255,38 @@ func epicGames() []appInfo {
 // mainExe guesses a folder's main program (for its icon): the largest exe
 // at the top, else one level down, leaving out installers and helpers.
 func mainExe(dir string) string {
-	for _, pat := range []string{"*.exe", `*\*.exe`} {
-		files, _ := filepath.Glob(filepath.Join(dir, pat))
+	pick := func(dirs []string) string {
 		best, size := "", int64(-1)
-		for _, f := range files {
-			if helperExe.MatchString(filepath.Base(f)) {
+		for _, d := range dirs {
+			entries, err := os.ReadDir(d)
+			if err != nil {
 				continue
 			}
-			if st, err := os.Stat(f); err == nil && st.Size() > size {
-				best, size = f, st.Size()
+			for _, e := range entries {
+				if e.IsDir() || !strings.EqualFold(filepath.Ext(e.Name()), ".exe") || helperExe.MatchString(e.Name()) {
+					continue
+				}
+				if info, err := e.Info(); err == nil && info.Size() > size {
+					best, size = filepath.Join(d, e.Name()), info.Size()
+				}
 			}
 		}
-		if best != "" {
-			return best
+		return best
+	}
+	if best := pick([]string{dir}); best != "" {
+		return best
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	var subs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			subs = append(subs, filepath.Join(dir, e.Name()))
 		}
 	}
-	return ""
+	return pick(subs)
 }
 
 // ---- icons: the exe's own icon as a PNG (GDI), for the picker lists

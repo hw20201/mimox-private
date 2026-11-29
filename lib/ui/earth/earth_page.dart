@@ -58,9 +58,14 @@ Future<void> loadGeoIp() => _geoLoad ??= () async {
 }();
 
 final _serverCache = <int, String?>{};
+var _serverCacheRev = -1;
 
 /// Region of a proxy by name, else by its server's GeoIP country.
 Region? nodeRegion(AppState s, String name) {
+  if (_serverCacheRev != s.dataRevision) {
+    _serverCache.clear();
+    _serverCacheRev = s.dataRevision;
+  }
   final node = s.nodeByName[name];
   String? server;
   if (node != null) {

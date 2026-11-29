@@ -151,8 +151,11 @@ class AppState extends ChangeNotifier {
     }
     if (s.state != CoreState.running) {
       _detach();
-      // The core died or stopped: never leave the system pointing at it.
-      if (_sysProxyPort != null && !core.isRunning) unawaited(_syncSystemProxy());
+      // The core died or stopped: never leave the system proxy or TUN pointing at it.
+      if (!core.isRunning) {
+        if (_sysProxyPort != null) unawaited(_syncSystemProxy());
+        if (tunStatus.running || tunStatus.proxify) unawaited(_stopTun());
+      }
     }
     notifyListeners();
   }
@@ -201,18 +204,27 @@ class AppState extends ChangeNotifier {
 
   // ---------------------------------------------------------------- run
 
-  Future<void> _guard(Future<void> Function() body) async {
-    busy = true;
-    lastError = null;
-    notifyListeners();
-    try {
-      await body();
-    } catch (e) {
-      lastError = e is StateError ? e.message : '$e';
-    } finally {
-      busy = false;
+  Future<void> _guardTail = Future<void>.value();
+  var _guardDepth = 0;
+
+  Future<void> _guard(Future<void> Function() body) {
+    final run = _guardTail.then((_) async {
+      _guardDepth++;
+      busy = true;
+      lastError = null;
       notifyListeners();
-    }
+      try {
+        await body();
+      } catch (e) {
+        lastError = e is StateError ? e.message : '$e';
+      } finally {
+        _guardDepth--;
+        busy = _guardDepth > 0;
+        notifyListeners();
+      }
+    });
+    _guardTail = run.catchError((_) {});
+    return run;
   }
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
@@ -347,9 +359,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _stopTun() async {
+  Future<void> _stopTun({bool force = false}) async {
     if (demoMode) return;
-    if (!TunService.supported || !(tunStatus.running || tunStatus.proxify)) return;
+    if (!TunService.supported) return;
+    if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
       tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
     } catch (_) {}
@@ -602,10 +615,25 @@ class AppState extends ChangeNotifier {
   Future<void> unfix(String group) async {
     final a = api;
     final p = active;
-    if (a == null || p == null) return;
-    await a.unfix(group);
+    if (p == null) return;
+    if (a != null) {
+      try {
+        await a.unfix(group);
+      } on MihomoApiException catch (e) {
+        lastError = tr('恢复自动失败：{0}', [e.message]);
+        notifyListeners();
+        return;
+      }
+    }
     await (db.delete(db.selections)..where((s) => s.profileId.equals(p.id) & s.groupName.equals(group))).go();
-    await refreshGroups();
+    if (a != null) {
+      await refreshGroups();
+    } else {
+      groups = [
+        for (final x in groups) x.name == group ? ProxyGroup(x.name, x.type, x.now, x.members, fixed: null) : x,
+      ];
+      notifyListeners();
+    }
   }
 
   /// Specs of the current profile's proxies, by name, for testing while
@@ -682,7 +710,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> testOne(String proxy) async {
+  Future<void> testOne(String proxy, {bool autoSwitch = true}) async {
     final a = api;
     if (a == null) return _testOffline([proxy]);
     testing.add(proxy);
@@ -690,7 +718,7 @@ class AppState extends ChangeNotifier {
     try {
       final d = await a.delay(proxy, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
       delays[proxy] = d ?? -1;
-      if ((d ?? -1) <= 0) await _autoEngine([proxy]);
+      if (autoSwitch && (d ?? -1) <= 0) await _autoEngine([proxy]);
     } finally {
       testing.remove(proxy);
       notifyListeners();
@@ -851,8 +879,10 @@ class AppState extends ChangeNotifier {
     if (api == null) return _testOffline(names);
     final k = settings.testConcurrency.clamp(1, 64);
     for (var i = 0; i < names.length; i += k) {
-      await Future.wait([for (final n in names.skip(i).take(k)) testOne(n)]);
+      await Future.wait([for (final n in names.skip(i).take(k)) testOne(n, autoSwitch: false)]);
     }
+    final failed = [for (final n in names) if ((delays[n] ?? -1) <= 0) n];
+    if (failed.isNotEmpty) await _autoEngine(failed);
   }
 
   // ---------------------------------------------------------------- profiles
@@ -973,10 +1003,11 @@ class AppState extends ChangeNotifier {
     await _guard(() async {
       if (id == libraryId) throw StateError(tr('节点库不能删除'));
       final wasActive = active?.id == id;
+      final affected = wasActive || await _affectsActive(id);
       reverted = await repo.deleteProfile(id);
       if (wasActive && libraryId != null) await repo.setActive(libraryId!);
       await refreshProfiles();
-      if (wasActive || reverted.contains(active?.name)) await _apply();
+      if (affected || reverted.contains(active?.name)) await _apply();
     });
     return reverted;
   }
@@ -1061,7 +1092,7 @@ class AppState extends ChangeNotifier {
   Future<String> confirmImport(List<ImportItem> items, {bool addToLibrary = false, Set<int> ambiguousAsProxy = const {}}) async {
     final nodes = <NodeInput>[
       for (final i in items)
-        if (i.kind == ImportKind.node) NodeInput(i.node!, xray: i.xray, xrayOnly: i.xrayOnly),
+        if (i.kind == ImportKind.node) NodeInput(i.node!, raw: i.source, xray: i.xray, xrayOnly: i.xrayOnly),
       // SPEC F-IMP-6: the outbounds of an Xray config run on Xray by default;
       // the ones mihomo can also read can be switched over.
       for (final i in items)
@@ -1223,13 +1254,23 @@ class AppState extends ChangeNotifier {
 
   /// Replaces everything with the backup. The core is stopped first.
   Future<void> restore(BackupContents c) => _guard(() async {
+        if (_sysProxyPort != null) {
+          try {
+            await core.setSystemProxy(false);
+            _sysProxyPort = null;
+          } catch (_) {}
+        }
+        await _stopTun(force: true);
         if (core.isRunning) {
           await core.stop();
           _detach();
         }
-        await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this));
-        await settings.import(c.settings);
         await ensureGeodata(mihomoHome(this));
+        await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
+        applier.xrayPorts.reset();
+        _tunPorts.reset();
+        _xrayTriedAt.clear();
+        _cardSent = null;
         gen = null;
         libraryId = await repo.libraryId();
         await refreshProfiles();

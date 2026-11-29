@@ -55,9 +55,10 @@ var (
 )
 
 var (
-	mu      sync.Mutex
-	running bool
-	current Options
+	mu         sync.Mutex
+	running    bool
+	current    Options
+	currentTun = config.General{}.Tun
 )
 
 // ErrNotRunning is returned by Reload when Start has not succeeded.
@@ -75,25 +76,41 @@ func Start(opts Options, configYAML []byte) error {
 	if err := os.MkdirAll(opts.HomeDir, 0o700); err != nil {
 		return fmt.Errorf("create home dir: %w", err)
 	}
+	prevHome := C.Path.HomeDir()
+	prevCfg := C.Path.Config()
 	C.SetHomeDir(opts.HomeDir)
 	C.SetConfig(filepath.Join(opts.HomeDir, "config.yaml"))
 
 	cfg, err := parse(configYAML)
 	if err != nil {
+		if running {
+			C.SetHomeDir(prevHome)
+			C.SetConfig(prevCfg)
+		}
 		return err
 	}
 	sel, err := extractSelections(configYAML)
 	if err != nil {
+		if running {
+			C.SetHomeDir(prevHome)
+			C.SetConfig(prevCfg)
+		}
 		return err
 	}
 	if err := applyXray(opts, configYAML); err != nil {
+		if running {
+			C.SetHomeDir(prevHome)
+			C.SetConfig(prevCfg)
+		}
 		return err
 	}
 	applyManaged(cfg, opts)
 	applySelections(cfg, sel)
 	hub.ApplyConfig(cfg)
+	applySelections(cfg, sel)
 
 	current = opts
+	currentTun = cfg.General.Tun
 	running = true
 	return nil
 }
@@ -118,8 +135,18 @@ func Reload(configYAML []byte) error {
 		return err
 	}
 	applyManaged(cfg, current)
+	// On Android VpnService (TunFd > 0), changing any TUN field causes mihomo's
+	// ReCreateTun to close the existing TunFd and try to reopen that same closed
+	// fd. Keep the active Tun config unchanged across hot reloads; TUN changes on
+	// Android go through a full VpnService restart (SPEC §6.1).
+	if current.TunFd > 0 {
+		cfg.General.Tun = currentTun
+	}
 	applySelections(cfg, sel)
-	hub.ApplyConfig(cfg)
+	// Keep the managed controller servers running instead of tearing down and
+	// recreating them asynchronously on every reload.
+	executor.ApplyConfig(cfg, true)
+	applySelections(cfg, sel)
 	return nil
 }
 
@@ -169,18 +196,35 @@ func Validate(homeDir string, configYAML []byte) error {
 	defer mu.Unlock()
 
 	if homeDir != "" {
+		prev := C.Path.HomeDir()
 		C.SetHomeDir(homeDir)
+		if running {
+			defer C.SetHomeDir(prev)
+		}
 	}
 	if _, err := parse(configYAML); err != nil {
 		return err
 	}
-	if _, err := xrayplug.Extract(configYAML); err != nil {
+	x, err := xrayplug.Extract(configYAML)
+	if err != nil {
+		return fmt.Errorf("xray plugin: %w", err)
+	}
+	if err := xrayplug.Validate(x); err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
 	}
 	if _, err := extractSelections(configYAML); err != nil {
 		return err
 	}
 	return nil
+}
+
+// CloseConnections closes all active tracked connections (e.g. on Android
+// network switch, SPEC F-RUN-9 / §6.1).
+func CloseConnections() {
+	statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
+		_ = t.Close()
+		return true
+	})
 }
 
 // Traffic returns the current per-second rates and the totals since start.
@@ -230,6 +274,8 @@ func applyManaged(cfg *config.Config, opts Options) {
 	ctl.Secret = opts.Secret
 	ctl.Cors.AllowOrigins = nil
 	ctl.Cors.AllowPrivateNetwork = false
+	// Strip subscription/override tunnels (SPEC §3.9 ⑥: no unmanaged listeners).
+	cfg.Tunnels = nil
 
 	tun := &cfg.General.Tun
 	switch {
@@ -247,11 +293,9 @@ func applyManaged(cfg *config.Config, opts Options) {
 		if len(tun.DNSHijack) == 0 {
 			tun.DNSHijack = []string{"any:53"}
 		}
-		if tun.Stack == C.TunSystem {
-			// The system stack needs a routable address mihomo owns; gvisor
-			// is the safe default on a VpnService fd.
-			tun.Stack = C.TunGvisor
-		}
+		// Android VpnService fd always uses gVisor stack (SPEC #38): system and
+		// mixed stacks require a routable OS interface mihomo owns.
+		tun.Stack = C.TunGvisor
 	case opts.AllowConfigTun:
 		// keep the config's own tun section
 	default:

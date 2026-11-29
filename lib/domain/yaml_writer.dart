@@ -82,7 +82,7 @@ String _scalar(Object? v, {required bool emptyCollections, bool inFlow = false})
   if (v is List) return '[]';
   final s = v.toString();
   final flowUnsafe = inFlow && (s.contains(',') || s.contains('[') || s.contains(']'));
-  if (s.isNotEmpty && _plainValue.hasMatch(s) && !_ambiguous.hasMatch(s) && !flowUnsafe && !s.contains(': ')) {
+  if (s.isNotEmpty && _plainValue.hasMatch(s) && !_ambiguous.hasMatch(s) && !flowUnsafe && !s.contains(': ') && !s.endsWith(':')) {
     return s;
   }
   // JSON string syntax is valid YAML double-quoted scalar syntax.

@@ -107,6 +107,11 @@ func mimoxTraffic(out *C.int64_t) {
 	arr[0], arr[1], arr[2], arr[3] = C.int64_t(up), C.int64_t(down), C.int64_t(upTotal), C.int64_t(downTotal)
 }
 
+//export mimoxCloseConnections
+func mimoxCloseConnections() {
+	engine.CloseConnections()
+}
+
 //export mimoxVersion
 func mimoxVersion() *C.char {
 	return C.CString(engine.Version())

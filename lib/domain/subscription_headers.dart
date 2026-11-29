@@ -24,7 +24,7 @@ SubscriptionInfo? parseUserInfo(String? header) {
     if (eq < 0) continue;
     final k = part.substring(0, eq).trim().toLowerCase();
     final v = num.tryParse(part.substring(eq + 1).trim());
-    if (v != null) values[k] = v.toInt();
+    if (v != null && v.isFinite) values[k] = v.toInt();
   }
   final info = SubscriptionInfo(
     upload: values['upload'],

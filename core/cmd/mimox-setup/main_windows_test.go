@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"os"
 	"os/exec"
+	"time"
+
 	"path/filepath"
 	"strings"
 	"testing"
@@ -152,14 +154,11 @@ func TestUninstallKeepsOtherFiles(t *testing.T) {
 	if !ok {
 		t.Fatal("manifest not read")
 	}
-	script, err := removalScript(dir, files)
-	if err != nil {
-		t.Fatal(err)
+	selfListed, err := removeInstalledFiles(dir, files, "uninstall.exe")
+	if err != nil || !selfListed {
+		t.Fatalf("remove files: self listed=%t, err=%v", selfListed, err)
 	}
-	if out, err := exec.Command("cmd.exe", "/c", script).CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
-	}
-	for _, f := range ours {
+	for _, f := range ours[:len(ours)-1] {
 		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {
 			t.Errorf("%s not removed", f)
 		}
@@ -174,5 +173,101 @@ func TestUninstallKeepsOtherFiles(t *testing.T) {
 	os.MkdirAll(other, 0o755)
 	if _, ok := installedFiles(other); ok {
 		t.Error("would delete from a folder without a list")
+	}
+}
+
+func TestLegacyInstallPreservesUnknownFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "MimoX")
+	if err := os.MkdirAll(filepath.Join(dir, "data"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"user_plugin.dll", filepath.Join("data", "notes")} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("keep"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, ok := installedFiles(dir)
+	if !ok {
+		t.Fatal("legacy detection failed")
+	}
+	if _, err := removeInstalledFiles(dir, files, "uninstall.exe"); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"user_plugin.dll", filepath.Join("data", "notes")} {
+		if _, err := os.Stat(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestExtractPreservesNonemptyConflicts(t *testing.T) {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	f, _ := w.Create("file")
+	f.Write([]byte("payload"))
+	w.Close()
+	zr, _ := zip.NewReader(bytes.NewReader(b.Bytes()), int64(b.Len()))
+	dir := t.TempDir()
+	nested := filepath.Join(dir, "file")
+	if err := os.Mkdir(nested, 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(nested, "notes")
+	if err := os.WriteFile(path, []byte("keep"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := extract(zr.File[0], dir); err == nil {
+		t.Fatal("replaced a nonempty directory")
+	}
+	if err := mkdirIn(dir, path); err == nil {
+		t.Fatal("replaced a nonempty file")
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "keep" {
+		t.Fatalf("lost content: %v", err)
+	}
+}
+
+// Launch only the delayed cleanup helper from a short-lived child process.
+// The fixture has a Unicode path and a neighbouring file that must survive.
+func TestDelayedSelfRemoval(t *testing.T) {
+	if exe := os.Getenv("MIMOX_TEST_REMOVE_FIXTURE"); exe != "" {
+		if err := scheduleSelfRemoval(exe); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(150 * time.Millisecond)
+		if _, err := os.Stat(exe); err != nil {
+			t.Fatal("helper did not wait:", err)
+		}
+		return
+	}
+	dir := filepath.Join(t.TempDir(), "测试 & 100%")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "uninstall.exe")
+	keep := filepath.Join(dir, "keep")
+	for _, f := range []string{exe, filepath.Join(dir, manifestName), keep} {
+		if err := os.WriteFile(f, []byte("test fixture"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestDelayedSelfRemoval$")
+	child.Env = append(os.Environ(), "MIMOX_TEST_REMOVE_FIXTURE="+exe)
+	if msg, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("fixture: %v: %s", err, msg)
+	}
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(filepath.Join(dir, manifestName)); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	for _, f := range []string{exe, filepath.Join(dir, manifestName)} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("remaining file %s: %v", f, err)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -27,6 +27,9 @@ object NativeCore {
 
     external fun nativeStop()
 
+    /** Closes active connections after a network switch (SPEC F-RUN-9 / §6.1). */
+    external fun nativeCloseConnections()
+
     external fun nativeValidate(homeDir: String, configPath: String): String?
 
     /** Tools request file -> response file (core/tools/call.go). */

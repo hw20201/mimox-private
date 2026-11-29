@@ -301,7 +301,7 @@ class MihomoApi {
       final j = await _json('GET', '/proxies/${Uri.encodeComponent(proxy)}/delay',
           query: {'url': url, 'timeout': '$timeoutMs'}) as Map<String, dynamic>;
       return (j['delay'] as num?)?.toInt();
-    } on MihomoApiException {
+    } catch (_) {
       return null;
     }
   }

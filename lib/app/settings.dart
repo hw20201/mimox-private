@@ -25,20 +25,19 @@ class AppSettings extends ChangeNotifier {
   T _get<T>(String k, T def) => (_p.get(k) as T?) ?? def;
 
   Future<void> _set(String k, Object? v) async {
-    switch (v) {
-      case null:
-        await _p.remove(k);
-      case bool b:
-        await _p.setBool(k, b);
-      case int i:
-        await _p.setInt(k, i);
-      case String s:
-        await _p.setString(k, s);
-      case List<String> l:
-        await _p.setStringList(k, l);
-    }
+    await _write(k, v);
     notifyListeners();
   }
+
+  Future<bool> _write(String key, Object? value) => switch (value) {
+        null => _p.remove(key),
+        bool b => _p.setBool(key, b),
+        int i => _p.setInt(key, i),
+        double d => _p.setDouble(key, d),
+        String s => _p.setString(key, s),
+        List l when l.every((v) => v is String) => _p.setStringList(key, l.cast<String>()),
+        _ => throw FormatException('Unsupported preference type for $key'),
+      };
 
   // ---- appearance (F-SET-5, F-SET-7)
   ThemeMode get themeMode => ThemeMode.values.byName(_get('ui.theme', ThemeMode.system.name));
@@ -221,10 +220,14 @@ class AppSettings extends ChangeNotifier {
   Map<String, Object?> export() => {for (final k in _p.getKeys()) k: _p.get(k)};
 
   Future<void> import(Map<String, Object?> m) async {
+    final previousKeys = _p.getKeys();
     for (final e in m.entries) {
-      final v = e.value;
-      await _set(e.key, v is List ? [for (final x in v) '$x'] : v);
+      if (!await _write(e.key, e.value)) throw StateError('Could not restore preference ${e.key}');
     }
+    for (final key in previousKeys.difference(m.keys.toSet())) {
+      if (!await _p.remove(key)) throw StateError('Could not clear preference $key');
+    }
+    notifyListeners();
   }
 
   // ---- per-app (F-RUN-4); keys kept from M0 so earlier choices survive

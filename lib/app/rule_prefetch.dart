@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:io';
 
 import 'app_state.dart';
+import 'demo.dart';
 
 /// mihomo's home directory, where relative provider paths resolve.
 Directory mihomoHome(AppState s) {
   if (Platform.isWindows) {
-    final base = Platform.environment['APPDATA'] ?? Directory.systemTemp.path;
+    final base = demoMode
+        ? '${Directory.systemTemp.path}${Platform.pathSeparator}mimox-demo-core'
+        : (Platform.environment['APPDATA'] ?? Directory.systemTemp.path);
     return Directory('$base\\MimoX\\mihomo');
   }
   return Directory('${s.dataDir.path}/mihomo'); // Android: CoreProtocol.homeDir

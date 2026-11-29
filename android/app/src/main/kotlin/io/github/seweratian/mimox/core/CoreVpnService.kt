@@ -62,21 +62,25 @@ class CoreVpnService : VpnService() {
         val callIn = msg.data.getString(CoreProtocol.KEY_IN)
         val callOut = msg.data.getString(CoreProtocol.KEY_OUT)
         worker.execute {
-            val candidate = CoreProtocol.candidateFile(this)
-            val error = runCatching {
-                when (what) {
-                    CoreProtocol.MSG_CALL ->
-                        if (callIn == null || callOut == null) "bad call" else NativeCore.nativeCall(callIn, callOut)
-                    CoreProtocol.MSG_VALIDATE ->
-                        NativeCore.nativeValidate(CoreProtocol.homeDir(this).absolutePath, candidate.absolutePath)
-                    else -> if (!coreRunning) {
-                        "core is not running"
-                    } else {
-                        NativeCore.nativeReload(candidate.absolutePath)
-                            ?: run { candidate.copyTo(CoreProtocol.configFile(this), overwrite = true); null }
+            val candidate = if (callIn != null && what != CoreProtocol.MSG_CALL) java.io.File(callIn) else CoreProtocol.candidateFile(this)
+            val error = try {
+                runCatching {
+                    when (what) {
+                        CoreProtocol.MSG_CALL ->
+                            if (callIn == null || callOut == null) "bad call" else NativeCore.nativeCall(callIn, callOut)
+                        CoreProtocol.MSG_VALIDATE ->
+                            NativeCore.nativeValidate(CoreProtocol.homeDir(this).absolutePath, candidate.absolutePath)
+                        else -> if (!coreRunning) {
+                            "core is not running"
+                        } else {
+                            NativeCore.nativeReload(candidate.absolutePath)
+                                ?: run { candidate.copyTo(CoreProtocol.configFile(this), overwrite = true); null }
+                        }
                     }
-                }
-            }.getOrElse { it.message ?: it.toString() }
+                }.getOrElse { it.message ?: it.toString() }
+            } finally {
+                if (callIn != null && what != CoreProtocol.MSG_CALL) runCatching { candidate.delete() }
+            }
             val reply = Message.obtain(null, what + CoreProtocol.REPLY_OFFSET).apply {
                 data = Bundle().apply {
                     putInt(CoreProtocol.KEY_REQ_ID, reqId)
@@ -93,10 +97,12 @@ class CoreVpnService : VpnService() {
 
     private var mtu = MTU
     private var state = State.IDLE
+    private var runSeq = 0
     private var lastError: String? = null
     private var secret: String = ""
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var activeNetwork: Network? = null
     /** The card's node (its group's choice), read every few seconds. */
     @Volatile private var cardNode: String? = null
     private var lastUp = 0L
@@ -106,15 +112,17 @@ class CoreVpnService : VpnService() {
     private val trafficTick = object : Runnable {
         override fun run() {
             if (state != State.RUNNING) return
+            val seq = runSeq
             val readNode = ticks++ % 5 == 0
             worker.execute {
                 if (readNode) {
-                    CardNodes.load(this@CoreVpnService)?.let { c ->
-                        cardNode = CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode
-                    }
+                    val c = CardNodes.load(this@CoreVpnService)
+                    cardNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
                 }
                 val t = runCatching { NativeCore.nativeTraffic() }.getOrNull() ?: return@execute
-                main.post { updateNotification(t[0], t[1]) }
+                main.post {
+                    if (seq == runSeq && state == State.RUNNING) updateNotification(t[0], t[1])
+                }
             }
             main.postDelayed(this, 1000)
         }
@@ -144,16 +152,20 @@ class CoreVpnService : VpnService() {
             CoreProtocol.ACTION_NODE_PREV, CoreProtocol.ACTION_NODE_NEXT -> {
                 val delta = if (intent.action == CoreProtocol.ACTION_NODE_NEXT) 1 else -1
                 if (state == State.RUNNING) {
+                    val seq = runSeq
                     worker.execute {
                         val n = CardNodes.step(this, secret, delta)
                         if (n != null) cardNode = n
-                        main.post { updateNotification(lastUp, lastDown) }
+                        main.post {
+                            if (seq == runSeq && state == State.RUNNING) updateNotification(lastUp, lastDown)
+                        }
                     }
                 }
             }
             CoreProtocol.ACTION_HIDE_CARD -> {
                 getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
                 if (state == State.IDLE || state == State.ERROR) {
+                    session?.isActive = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -210,7 +222,9 @@ class CoreVpnService : VpnService() {
 
     /** Starting while running is a full restart: per-app changes need a new TUN. */
     private fun start(o: Options) {
+        val seq = ++runSeq
         mtu = o.mtu
+        cardNode = null
         setState(State.STARTING)
         worker.execute {
             if (coreRunning) {
@@ -219,6 +233,7 @@ class CoreVpnService : VpnService() {
             }
             val err = runCatching { startCore(o) }.getOrElse { it.message ?: it.toString() }
             main.post {
+                if (seq != runSeq) return@post
                 if (err == null) {
                     setState(State.RUNNING)
                     registerNetworkCallback()
@@ -341,6 +356,9 @@ class CoreVpnService : VpnService() {
 
     private fun stop(error: String?) {
         if (state == State.STOPPING) return
+        if (state == State.IDLE && error == null) return
+        val seq = ++runSeq
+        cardNode = null
         setState(State.STOPPING)
         main.removeCallbacks(trafficTick)
         unregisterNetworkCallback()
@@ -350,6 +368,7 @@ class CoreVpnService : VpnService() {
                 coreRunning = false
             }
             main.post {
+                if (seq != runSeq) return@post
                 lastError = error
                 setState(if (error == null) State.IDLE else State.ERROR)
                 if (mediaCard) {
@@ -361,6 +380,7 @@ class CoreVpnService : VpnService() {
                     }
                 } else {
                     // The plain notification goes with the connection.
+                    session?.isActive = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
@@ -390,21 +410,36 @@ class CoreVpnService : VpnService() {
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
+        activeNetwork = runCatching { cm.activeNetwork }.getOrNull()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 update(network)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                update(network)
+                if (network != activeNetwork) update(network)
             }
 
             override fun onLost(network: Network) {
-                setUnderlyingNetworks(null)
+                if (network == activeNetwork) {
+                    activeNetwork = null
+                    setUnderlyingNetworks(null)
+                    worker.execute {
+                        if (coreRunning) runCatching { NativeCore.nativeCloseConnections() }
+                    }
+                }
             }
 
             private fun update(network: Network) {
+                val switched = activeNetwork != null && activeNetwork != network
+                activeNetwork = network
                 setUnderlyingNetworks(arrayOf(network))
+                // SPEC F-RUN-9 / §6.1: close stale connections when switching networks.
+                if (switched) {
+                    worker.execute {
+                        if (coreRunning) runCatching { NativeCore.nativeCloseConnections() }
+                    }
+                }
             }
         }
         // Our uid is excluded from our own VPN in every AppMode, so the default
@@ -416,6 +451,7 @@ class CoreVpnService : VpnService() {
         val cb = networkCallback ?: return
         runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) }
         networkCallback = null
+        activeNetwork = null
     }
 
     // --- state fan-out ---
@@ -425,7 +461,7 @@ class CoreVpnService : VpnService() {
         current = s
         // The quick settings tile shows the new state.
         runCatching { TileService.requestListeningState(this, ComponentName(this, CoreTileService::class.java)) }
-        if (s != State.ERROR) lastError = if (s == State.IDLE) null else lastError
+        if (s == State.IDLE || s == State.STARTING || s == State.RUNNING) lastError = null
         clients.toList().forEach { pushState(it) }
     }
 
@@ -471,6 +507,7 @@ class CoreVpnService : VpnService() {
     }
 
     private fun updateNotification(up: Long, down: Long) {
+        if (state != State.RUNNING) return
         lastUp = up
         lastDown = down
         val rates = "↑ ${formatRate(up)}   ↓ ${formatRate(down)}"
@@ -513,16 +550,28 @@ class CoreVpnService : VpnService() {
             }
             return
         }
-        enterForeground()
+        val fgOk = runCatching { enterForeground() }.isSuccess
+        if (!fgOk) {
+            runCatching {
+                startActivity(
+                    Intent(this, MainActivity::class.java).setAction(CoreProtocol.ACTION_TILE_CONNECT)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                )
+            }
+            return
+        }
         start(Options.load(this))
     }
 
     private fun stepNode(delta: Int) {
         if (state != State.RUNNING) return
+        val seq = runSeq
         worker.execute {
             val n = CardNodes.step(this, secret, delta)
             if (n != null) cardNode = n
-            main.post { updateNotification(lastUp, lastDown) }
+            main.post {
+                if (seq == runSeq && state == State.RUNNING) updateNotification(lastUp, lastDown)
+            }
         }
     }
 

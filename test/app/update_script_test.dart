@@ -1,18 +1,33 @@
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/updater.dart';
 
 void main() {
-  test('the update script runs without a console and always restarts MimoX', () {
-    // Before 0.7.5 Expand-Archive's progress bar failed with no console and
-    // ended the script before anything was copied.
-    expect(windowsUpdateScript, contains(r"$ProgressPreference = 'SilentlyContinue'"));
-    expect(windowsUpdateScript, isNot(contains('Expand-Archive')));
-    expect(windowsUpdateScript, contains('ZipFile]::ExtractToDirectory'));
-    // The restart comes after the try / catch, so it happens either way.
-    expect(windowsUpdateScript.lastIndexOf('Start-Process -FilePath \$Exe'), greaterThan(windowsUpdateScript.lastIndexOf('} catch {')));
-  });
+  test('Windows stages the release and relaunches the requested executable', () async {
+    final dir = await Directory.systemTemp.createTemp('MimoX update ');
+    addTearDown(() => dir.delete(recursive: true));
+    final dest = await Directory('${dir.path}/install').create();
+    await File('${dest.path}/.mimox-files').writeAsString('mimox.exe\r\n');
+    final marker = File('${dest.path}/restarted.txt');
+    final app = File('${dest.path}/restart.cmd');
+    await app.writeAsString('@echo off\r\necho restarted > "%~dp0restarted.txt"\r\n');
+    final archive = Archive()
+      ..addFile(ArchiveFile.string('mimox.exe', 'test payload'))
+      ..addFile(ArchiveFile.string('data/app.so', 'new version'))
+      ..addFile(ArchiveFile.string('extra.dll', 'new dll'));
+    final zip = File('${dir.path}/release.zip');
+    await zip.writeAsBytes(ZipEncoder().encode(archive));
+    expect(await startWindowsUpdate(zip, executable: app.path, appPid: 2147483647), isNull);
+    for (var i = 0; i < 150 && !await marker.exists(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(await marker.exists(), isTrue);
+    expect(await File('${dest.path}/data/app.so').readAsString(), 'new version');
+    expect(await File('${dest.path}/.mimox-files').readAsString(), contains('extra.dll'));
+    expect(await lastWindowsUpdateFailure(dir), isNull);
+  }, skip: !Platform.isWindows);
 
   test('a failed update is reported once, a good one not at all', () async {
     final dir = await Directory.systemTemp.createTemp('mimox-upd');

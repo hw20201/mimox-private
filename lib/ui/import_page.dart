@@ -104,11 +104,15 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   }
 
   void _setText(String v) {
+    if (!mounted) return;
     _text.text = _text.text.trim().isEmpty ? v : '${_text.text.trim()}\n$v';
     _analyze();
   }
 
-  void _analyze() => setState(() => _items = analyzeImport(_text.text));
+  void _analyze() => setState(() {
+        _asProxy.clear();
+        _items = analyzeImport(_text.text);
+      });
 
   String? _fileName;
 
@@ -311,7 +315,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                 ListTile(
                   leading: IconBadge(srcIcon),
                   title: Text(
-                    lines.first,
+                    redact(lines.first),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(

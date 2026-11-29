@@ -110,3 +110,30 @@ func TestReloadBeforeStart(t *testing.T) {
 		t.Fatalf("got %v, want ErrNotRunning", err)
 	}
 }
+
+func TestValidateChecksXrayInboundsAndApplyManaged(t *testing.T) {
+	home := t.TempDir()
+	badXray := `mixed-port: 0
+mode: rule
+rules:
+  - MATCH,DIRECT
+x-mimox-xray:
+  inbounds:
+    - listen: 0.0.0.0
+      port: 20001
+`
+	if err := Validate(home, []byte(badXray)); err == nil {
+		t.Fatal("Validate accepted non-loopback xray inbound")
+	}
+	cfg, err := parse([]byte("mixed-port: 0\nmode: rule\ntun:\n  stack: mixed\ntunnels:\n  - tcp,127.0.0.1:12345,127.0.0.1:80,DIRECT\nrules:\n  - MATCH,DIRECT\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyManaged(cfg, Options{TunFd: 42})
+	if len(cfg.Tunnels) != 0 {
+		t.Fatalf("tunnels not stripped: %v", cfg.Tunnels)
+	}
+	if cfg.General.Tun.Stack.String() != "gVisor" {
+		t.Fatalf("android stack=%v, want gVisor", cfg.General.Tun.Stack)
+	}
+}

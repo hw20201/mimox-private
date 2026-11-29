@@ -5,6 +5,7 @@ import '../app/app_state.dart';
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../core_bridge/mihomo_api.dart';
+import '../domain/member_ref.dart';
 import 'common.dart';
 import 'node_page.dart';
 import 'theme.dart';
@@ -22,6 +23,7 @@ class ProxiesPage extends ConsumerStatefulWidget {
 class _ProxiesPageState extends ConsumerState<ProxiesPage> {
   final _open = <String>{};
   bool _seeded = false;
+  int? _seededProfile;
   String _q = '';
 
   @override
@@ -45,8 +47,14 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     if (s.settings.uiMode == UiMode.earth && s.primaryGroup != null) {
       groups = [s.primaryGroup!];
     }
-    // Open the default exit group once, on first show; after that the
+    // Open the default exit group once per active profile; after that the
     // user's choice stands (collapsing the last open group used to reopen it).
+    final pid = s.active?.id;
+    if (_seededProfile != pid) {
+      _seededProfile = pid;
+      _seeded = false;
+      _open.clear();
+    }
     if (!_seeded && groups.isNotEmpty) {
       _seeded = true;
       _open.add(s.primaryGroup?.name ?? groups.first.name);
@@ -422,14 +430,13 @@ class _MemberTile extends StatelessWidget {
                   children: [
                     if (stale)
                       Tag(tr('已移除'), color: mm.muted)
+                    else if (node == null && !isGroup && !builtinOutbounds.contains(m))
+                      Tag(tr('动态'), color: cs.secondary)
                     else
                       Text(
                         isGroup
                             ? tr('策略组')
-                            : (node?.type ??
-                                  (m == 'DIRECT' || m == 'REJECT'
-                                      ? tr('内置')
-                                      : '')),
+                            : (node?.type ?? (builtinOutbounds.contains(m) ? tr('内置') : '')),
                         style: TextStyle(fontSize: 11, color: mm.muted),
                       ),
                     if (node != null) ...[

@@ -15,6 +15,8 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         if (!CoreProtocol.bootFlag(ctx).exists() || !CoreProtocol.configFile(ctx).exists()) return
         if (VpnService.prepare(ctx) != null) return
-        ctx.startForegroundService(Intent(ctx, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST))
+        runCatching {
+            ctx.startForegroundService(Intent(ctx, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST))
+        }
     }
 }

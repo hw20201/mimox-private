@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,16 +63,27 @@ type inbound struct {
 	Port   int    `json:"port"`
 }
 
-// inboundPorts checks the plugin config and returns the ports to wait for.
-// Inbounds must be loopback-only: the plugin never opens anything to the LAN.
-func inboundPorts(cfg []byte) ([]int, error) {
+// Validate checks the extracted plugin config (loopback-only inbounds and
+// valid ports) without starting Xray.
+func Validate(cfg []byte) error {
+	if len(cfg) == 0 {
+		return nil
+	}
+	_, err := inboundAddrs(cfg)
+	return err
+}
+
+// inboundAddrs checks the plugin config and returns the host:port endpoints to
+// wait for. Inbounds must be loopback-only: the plugin never opens anything to
+// the LAN.
+func inboundAddrs(cfg []byte) ([]string, error) {
 	var c struct {
 		Inbounds []inbound `json:"inbounds"`
 	}
 	if err := json.Unmarshal(cfg, &c); err != nil {
 		return nil, fmt.Errorf("xray config: %w", err)
 	}
-	ports := make([]int, 0, len(c.Inbounds))
+	addrs := make([]string, 0, len(c.Inbounds))
 	for _, in := range c.Inbounds {
 		ip := net.ParseIP(in.Listen)
 		if ip == nil || !ip.IsLoopback() {
@@ -80,9 +92,9 @@ func inboundPorts(cfg []byte) ([]int, error) {
 		if in.Port <= 0 || in.Port > 65535 {
 			return nil, fmt.Errorf("xray inbound has no port")
 		}
-		ports = append(ports, in.Port)
+		addrs = append(addrs, net.JoinHostPort(ip.String(), strconv.Itoa(in.Port)))
 	}
-	return ports, nil
+	return addrs, nil
 }
 
 // Supervisor owns at most one Xray process.
@@ -108,8 +120,10 @@ var Default = &Supervisor{}
 
 // Apply makes the running plugin match cfg (JSON). An empty cfg stops it.
 // Same config and a live process: nothing happens. Otherwise the old process
-// is stopped (its ports are reused) and a new one must have every inbound
-// listening before Apply returns.
+// is stopped (its ports may be reused) and a new one must have every inbound
+// listening before Apply returns; if starting the new config fails while an
+// older config was running, the old process is restored so active traffic stays
+// intact (SPEC §3.9).
 func (s *Supervisor) Apply(bin string, cfg []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,7 +133,7 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 		s.cfg = nil
 		return nil
 	}
-	ports, err := inboundPorts(cfg)
+	addrs, err := inboundAddrs(cfg)
 	if err != nil {
 		return err
 	}
@@ -132,15 +146,25 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 	if _, err := os.Stat(bin); err != nil {
 		return fmt.Errorf("%w (%s)", ErrNoBinary, bin)
 	}
+	hadPrev := s.proc != nil && len(s.cfg) > 0
+	prevBin, prevCfg := s.bin, s.cfg
 	s.stopLocked()
-	s.bin, s.cfg, s.restarts = bin, cfg, 0
-	p, err := s.spawn(ports)
+	p, err := spawnProcess(bin, cfg, addrs, nil)
 	if err != nil {
+		if hadPrev {
+			if prevAddrs, perr := inboundAddrs(prevCfg); perr == nil {
+				if restored, rerr := spawnProcess(prevBin, prevCfg, prevAddrs, nil); rerr == nil {
+					s.bin, s.cfg, s.proc = prevBin, prevCfg, restored
+					go s.watch(restored, prevAddrs)
+					return err
+				}
+			}
+		}
 		s.cfg = nil
 		return err
 	}
-	s.proc = p
-	go s.watch(p, ports)
+	s.bin, s.cfg, s.restarts, s.proc = bin, cfg, 0, p
+	go s.watch(p, addrs)
 	return nil
 }
 
@@ -200,10 +224,11 @@ func (p *process) exited() bool {
 	}
 }
 
-// spawn starts Xray with the config on stdin and waits for its ports.
-func (s *Supervisor) spawn(ports []int) (*process, error) {
-	cmd := exec.Command(s.bin, "run", "-config", "stdin:")
-	cmd.Stdin = bytes.NewReader(s.cfg)
+// spawnProcess starts Xray with cfg on stdin and waits for every addr to listen,
+// aborting early if quit is closed.
+func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) (*process, error) {
+	cmd := exec.Command(bin, "run", "-config", "stdin:")
+	cmd.Stdin = bytes.NewReader(cfg)
 	tail := &tailBuffer{max: 30}
 	cmd.Stdout = tail
 	cmd.Stderr = tail
@@ -220,9 +245,15 @@ func (s *Supervisor) spawn(ports []int) (*process, error) {
 	}()
 
 	deadline := time.Now().Add(ReadyTimeout)
-	for _, port := range ports {
-		addr := fmt.Sprintf("127.0.0.1:%d", port)
+	for _, addr := range addrs {
 		for {
+			select {
+			case <-quit:
+				_ = cmd.Process.Kill()
+				<-p.done
+				return nil, errors.New("xray start cancelled")
+			default:
+			}
 			if p.exited() {
 				return nil, fmt.Errorf("xray exited: %s", p.reason())
 			}
@@ -236,10 +267,16 @@ func (s *Supervisor) spawn(ports []int) (*process, error) {
 				<-p.done
 				return nil, fmt.Errorf("xray did not open %s in time: %s", addr, p.tail.String())
 			}
-			time.Sleep(50 * time.Millisecond)
+			select {
+			case <-quit:
+				_ = cmd.Process.Kill()
+				<-p.done
+				return nil, errors.New("xray start cancelled")
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
 	}
-	log.Infoln("[Xray] plugin started (pid %d, %d node(s))", cmd.Process.Pid, len(ports))
+	log.Infoln("[Xray] plugin started (pid %d, %d node(s))", cmd.Process.Pid, len(addrs))
 	return p, nil
 }
 
@@ -253,7 +290,7 @@ func (p *process) reason() string {
 
 // watch restarts the process when it dies on its own, with a back-off that
 // resets once it has stayed up for a while.
-func (s *Supervisor) watch(p *process, ports []int) {
+func (s *Supervisor) watch(p *process, addrs []string) {
 	backoff := 500 * time.Millisecond
 	for {
 		started := time.Now()
@@ -285,11 +322,26 @@ func (s *Supervisor) watch(p *process, ports []int) {
 				s.mu.Unlock()
 				return
 			}
-			np, err := s.spawn(ports)
+			bin, cfg := s.bin, append([]byte(nil), s.cfg...)
+			s.mu.Unlock()
+
+			// Spawn outside s.mu so Stop() / Apply() never stall for ReadyTimeout.
+			np, err := spawnProcess(bin, cfg, addrs, p.quit)
 			if err != nil {
-				s.mu.Unlock()
+				select {
+				case <-p.quit:
+					return
+				default:
+				}
 				log.Errorln("[Xray] restart failed: %v", err)
 				continue
+			}
+			s.mu.Lock()
+			if s.proc != p {
+				s.mu.Unlock()
+				_ = np.cmd.Process.Kill()
+				<-np.done
+				return
 			}
 			// The new process inherits the quit channel of the slot.
 			np.quit = p.quit

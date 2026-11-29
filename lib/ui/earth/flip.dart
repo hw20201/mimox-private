@@ -47,7 +47,7 @@ const _shrinkEnd = 0.38;
 /// Size of the globe at its smallest, relative to the smaller of the two.
 const _small = 0.15;
 
-class _FlipOnLayoutState extends State<FlipOnLayout> with SingleTickerProviderStateMixin {
+class _FlipOnLayoutState extends State<FlipOnLayout> with TickerProviderStateMixin {
   late final _c = AnimationController(vsync: this, duration: widget.duration, value: 1)..addListener(_onTick);
   late final _glide = AnimationController(vsync: this, duration: const Duration(milliseconds: 460), value: 1);
   bool _glideQueued = false;

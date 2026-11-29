@@ -13,6 +13,7 @@ import 'theme.dart';
 /// "A newer version is out": notes, then 稍后 / 跳过此版本 / 立即更新.
 Future<void> showUpdateDialog(BuildContext context, AppState s, Release r) => showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (c) => _UpdateDialog(s: s, r: r),
     );
 
@@ -48,7 +49,9 @@ class _UpdateDialog extends StatelessWidget {
       listenable: s.updates,
       builder: (context, _) {
         final p = s.updates.progress;
-        return AlertDialog(
+        return PopScope(
+          canPop: p == null,
+          child: AlertDialog(
           title: Text(tr('有新版本 {0}', [r.version])),
           content: SizedBox(
             width: 420,
@@ -81,6 +84,7 @@ class _UpdateDialog extends StatelessWidget {
                   TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('稍后'))),
                   FilledButton(onPressed: () => _install(context), child: Text(tr('立即更新'))),
                 ],
+        ),
         );
       },
     );

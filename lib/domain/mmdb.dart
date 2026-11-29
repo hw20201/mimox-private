@@ -27,6 +27,7 @@ class MmdbReader {
   Object? lookup(String ip) {
     final addr = InternetAddress.tryParse(ip);
     if (addr == null) return null;
+    if (addr.type == InternetAddressType.IPv6 && _ipVersion == 4) return null;
     final raw = addr.rawAddress;
     var node = 0;
     var bits = raw.length * 8;

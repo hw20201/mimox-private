@@ -1,3 +1,4 @@
+import 'clash_profile.dart' show ClashProfile, convertRelayGroups;
 import 'member_ref.dart';
 import 'share_link.dart';
 import 'xray.dart';
@@ -157,7 +158,7 @@ class GenResult {
 const managedKeys = {
   'external-controller', 'external-controller-tls', 'external-controller-unix', 'external-controller-pipe',
   'external-controller-cors', 'external-ui', 'external-ui-url', 'external-ui-name', 'external-doh-server',
-  'secret', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'mixed-port', 'listeners', 'allow-lan',
+  'secret', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'mixed-port', 'listeners', 'tunnels', 'allow-lan',
   'bind-address', 'authentication', 'skip-auth-prefixes', 'lan-allowed-ips', 'lan-disallowed-ips', 'tun',
   'profile', 'ipv6', 'mode', xrayPluginKey, selectKey,
 };
@@ -316,7 +317,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   final hasDns = input.baseExtra['dns'] != null;
   r.config = <String, Object?>{
     for (final e in input.baseExtra.entries)
-      if (!managedKeys.contains(e.key) && !(e.key == 'dns' && m.dnsForce)) e.key: e.value,
+      if (!managedKeys.contains(e.key.toLowerCase()) && !(e.key.toLowerCase() == 'dns' && m.dnsForce)) e.key: e.value,
     // F-SET-2: sources without their own DNS (node library, Base64, borrowed
     // rules) get the default template; Android's TUN hijacks :53 into mihomo.
     if (!hasDns || m.dnsForce) 'dns': m.dns ?? defaultDns(ipv6: m.ipv6),
@@ -327,7 +328,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
     if (input.ruleProviders.isNotEmpty) 'rule-providers': input.ruleProviders,
     if (rules.isNotEmpty) 'rules': rules,
   };
-  final adv = {for (final e in m.advanced.entries) if (!managedKeys.contains(e.key)) e.key: e.value};
+  final adv = {for (final e in m.advanced.entries) if (!managedKeys.contains(e.key.toLowerCase())) e.key: e.value};
   if (adv.isNotEmpty) r.config = deepMerge(r.config, adv);
   if (m.allowLan && m.lanUser == null) {
     r.errors.add(GenIssue(tr('托管层'), tr('允许局域网连接时必须设置认证（SPEC F-SET-1）')));
@@ -358,32 +359,61 @@ Map<String, Object?> managedLayer(Map<String, Object?> config, ManagedSettings m
       'mtu': tun['mtu'] ?? m.tunMtu,
     },
     for (final e in config.entries)
-      if (!managedKeys.contains(e.key)) e.key: e.value,
+      if (!managedKeys.contains(e.key.toLowerCase())) e.key: e.value,
     xrayPluginKey: ?xray,
   };
 }
 
-/// After the override layer (SPEC §3.9 ④ → ⑥ ⑦): re-applies the managed
-/// layer and re-runs the static checks on the overridden config.
+/// After the override layer (SPEC §3.9 ④ → ⑤ ⑥ ⑦): converts any relay groups
+/// introduced by overrides, re-applies the managed layer, and re-runs the
+/// static checks (including group cycle detection and unreachable rules).
 void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m) {
+  // SPEC §3.9 ⑤: convert any relay groups added by overrides.
+  final rawGroups = config['proxy-groups'];
+  if (rawGroups is List && rawGroups.any((g) => g is Map && '${g['type']}'.toLowerCase() == 'relay')) {
+    final cp = ClashProfile(
+      proxies: [for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) Map<String, Object?>.from(p)],
+      groups: [for (final g in rawGroups) if (g is Map) Map<String, Object?>.from(g)],
+      rules: [for (final x in (config['rules'] as List? ?? const [])) '$x'],
+      proxyProviders: const {},
+      ruleProviders: const {},
+      extra: const {},
+      warnings: <String>[],
+    );
+    try {
+      convertRelayGroups(cp);
+      config['proxies'] = cp.proxies;
+      config['proxy-groups'] = cp.groups;
+      for (final w in cp.warnings) {
+        r.warnings.add(GenIssue(tr('覆写后检查'), w));
+      }
+    } on FormatException catch (e) {
+      r.errors.add(GenIssue(tr('覆写后检查'), e.message));
+    }
+  }
   r.config = config;
   final groups = [for (final g in (config['proxy-groups'] as List? ?? const [])) if (g is Map) g];
   final proxies = [for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) '${p['name']}'];
   final groupNames = [for (final g in groups) '${g['name']}'];
+  final groupSet = groupNames.toSet();
   final all = <String>{};
   for (final n in [...proxies, ...groupNames]) {
     if (!all.add(n) || builtinOutbounds.contains(n)) r.errors.add(GenIssue(tr('覆写后检查'), tr('名称「{0}」重复', [n])));
   }
   final targets = {...builtinOutbounds, ...all};
+  final edges = <String, List<String>>{};
   for (final g in groups) {
+    final gName = '${g['name']}';
     final members = [for (final x in (g['proxies'] as List? ?? const [])) '$x'];
+    edges[gName] = [for (final x in members) if (groupSet.contains(x)) x];
     for (final x in members) {
-      if (!targets.contains(x)) r.errors.add(GenIssue(tr('覆写后检查'), tr('策略组「{0}」引用了不存在的「{1}」', [g['name'], x])));
+      if (!targets.contains(x)) r.errors.add(GenIssue(tr('覆写后检查'), tr('策略组「{0}」引用了不存在的「{1}」', [gName, x])));
     }
     if (members.isEmpty && !_hasDynamicMembers(g.cast<String, Object?>())) {
-      r.errors.add(GenIssue(tr('覆写后检查'), tr('策略组「{0}」为空', [g['name']])));
+      r.errors.add(GenIssue(tr('覆写后检查'), tr('策略组「{0}」为空', [gName])));
     }
   }
+  _checkEdgesCycles(groupNames, edges, r, tr('覆写后检查'));
   final rules = [for (final x in (config['rules'] as List? ?? const [])) '$x'];
   for (final (i, rule) in rules.indexed) {
     final t = ruleTarget(rule);
@@ -391,6 +421,9 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
   }
   final terminal = rules.indexWhere(_isTerminal);
   r.matchTarget = terminal >= 0 ? ruleTarget(rules[terminal]) : null;
+  if (terminal >= 0 && terminal < rules.length - 1) {
+    r.warnings.add(GenIssue(tr('覆写后检查'), tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [rules.length - terminal - 1])));
+  }
   r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin));
 }
 
@@ -445,11 +478,15 @@ void _checkGroupCycles(List<GenGroup> groups, GenResult r) {
   final edges = {
     for (final g in groups) g.name: [for (final m in g.members) if (m is GroupRef) m.name],
   };
+  _checkEdgesCycles([for (final g in groups) g.name], edges, r, tr('静态检查'));
+}
+
+void _checkEdgesCycles(List<String> names, Map<String, List<String>> edges, GenResult r, String layer) {
   final state = <String, int>{}; // 1 visiting, 2 done
   bool visit(String n, List<String> path) {
     if (state[n] == 2) return false;
     if (state[n] == 1) {
-      r.errors.add(GenIssue(tr('静态检查'), tr('策略组循环引用：{0}', [[...path, n].join(' → ')])));
+      r.errors.add(GenIssue(layer, tr('策略组循环引用：{0}', [[...path, n].join(' → ')])));
       return true;
     }
     state[n] = 1;
@@ -460,8 +497,8 @@ void _checkGroupCycles(List<GenGroup> groups, GenResult r) {
     return false;
   }
 
-  for (final g in groups) {
-    if (visit(g.name, [])) break;
+  for (final name in names) {
+    if (visit(name, [])) break;
   }
 }
 

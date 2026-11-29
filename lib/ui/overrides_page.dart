@@ -261,23 +261,36 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
     });
   }
 
+  @override
+  void dispose() {
+    _name.dispose();
+    _content.dispose();
+    super.dispose();
+  }
+
   Future<void> _save() async {
+    if (_busy) return;
     final s = ref.read(appStateProvider);
     final name = _name.text.trim();
     if (name.isEmpty) {
       snack(context, tr('请填写名称'));
       return;
     }
-    await s.change(() async {
-      await s.repo.saveOverride(
-        id: widget.existing?.id,
-        name: name,
-        kind: _kind,
-        content: _content.text,
-        profileId: _profileId,
-        enabled: widget.existing?.enabled ?? true,
-      );
-    });
+    setState(() => _busy = true);
+    try {
+      await s.change(() async {
+        await s.repo.saveOverride(
+          id: widget.existing?.id,
+          name: name,
+          kind: _kind,
+          content: _content.text,
+          profileId: _profileId,
+          enabled: widget.existing?.enabled ?? true,
+        );
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
     if (!mounted) return;
     if (s.lastError != null) {
       snack(context, tr('已保存，但生效失败：{0}', [s.lastError]));

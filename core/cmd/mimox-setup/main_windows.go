@@ -205,7 +205,7 @@ func extract(f *zip.File, dir string) error {
 	}
 	// A folder where this file goes (left by an earlier broken install).
 	if fi, err := os.Stat(target); err == nil && fi.IsDir() {
-		if err := os.RemoveAll(target); err != nil {
+		if err := os.Remove(target); err != nil {
 			return err
 		}
 	}
@@ -214,14 +214,14 @@ func extract(f *zip.File, dir string) error {
 		return err
 	}
 	defer r.Close()
-	tmp := target + ".new"
-	w, err := os.Create(tmp)
+	w, err := os.CreateTemp(filepath.Dir(target), ".mimox-extract-")
 	if err != nil {
 		return err
 	}
+	tmp := w.Name()
+	defer os.Remove(tmp)
 	if _, err := io.Copy(w, r); err != nil {
 		w.Close()
-		os.Remove(tmp)
 		return err
 	}
 	if err := w.Close(); err != nil {
@@ -251,6 +251,11 @@ func mkdirIn(dir, p string) error {
 		case err == nil && fi.IsDir():
 			continue
 		case err == nil:
+			// The broken installer left zero-byte directory markers. A
+			// nonempty file may belong to the user; leave it intact.
+			if !fi.Mode().IsRegular() || fi.Size() != 0 {
+				return fmt.Errorf("install directory conflicts with an existing file: %s", cur)
+			}
 			if err := os.Remove(cur); err != nil {
 				return err
 			}
@@ -320,29 +325,29 @@ func uninstall() error {
 			runElevated(svc, "uninstall")
 		}
 	}
+	files, ok := installedFiles(dir)
+	if ok {
+		self, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		selfListed, err := removeInstalledFiles(dir, files, filepath.Base(self))
+		if err != nil {
+			return err
+		}
+		if selfListed {
+			if err := scheduleSelfRemoval(self); err != nil {
+				return err
+			}
+		}
+	}
 	os.Remove(filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"))
 	os.Remove(filepath.Join(userDesktop(), appName+".lnk"))
 	registry.DeleteKey(registry.CURRENT_USER, uninstKey)
-	// Only MimoX's own files go: the ones the installer wrote down, or for
-	// an install from before 0.7.6 (no list) MimoX's known files, and only
-	// in a folder named MimoX. Never the whole folder: whatever else is in
-	// it stays.
-	files, ok := installedFiles(dir)
 	if !ok {
 		msg(fmt.Sprintf(tr("MimoX 已从系统中移除，但这个文件夹里的文件没有删除（找不到安装清单），请自己检查后删除：\n%s",
 			"MimoX was unregistered, but its files were not deleted (no install list). Check and delete them yourself:\n%s"), dir), windows.MB_ICONWARNING)
 		return nil
-	}
-	// This exe runs from the folder: a detached script removes the files
-	// once it has exited.
-	script, err := removalScript(dir, files)
-	if err == nil {
-		c := exec.Command("cmd.exe", "/c", script)
-		c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW | windows.DETACHED_PROCESS}
-		err = c.Start()
-	}
-	if err != nil {
-		return err
 	}
 	msg(tr("MimoX 已卸载。", "MimoX has been uninstalled."), windows.MB_ICONINFORMATION)
 	return nil
@@ -356,6 +361,7 @@ const manifestName = ".mimox-files"
 var legacyFiles = []string{
 	"mimox.exe", "mimox-core.exe", "mimox-svc.exe", "xray.exe", "uninstall.exe", "native_assets.json",
 	"flutter_windows.dll", "sqlite3.dll", "cnativeapi.dll", "dartjni.dll",
+	"dynamic_color_plugin.dll", "file_selector_windows_plugin.dll",
 }
 
 // installedFiles returns the files to remove (relative to dir), or false
@@ -373,68 +379,66 @@ func installedFiles(dir string) ([]string, bool) {
 	if !strings.EqualFold(filepath.Base(dir), appName) {
 		return nil, false
 	}
-	out := append([]string(nil), legacyFiles...)
-	for _, pat := range []string{"*_plugin.dll", "data"} {
-		m, _ := filepath.Glob(filepath.Join(dir, pat))
-		for _, p := range m {
-			if fi, err := os.Stat(p); err == nil && fi.IsDir() {
-				filepath.Walk(p, func(q string, fi os.FileInfo, err error) error {
-					if err == nil && !fi.IsDir() {
-						if rel, err := filepath.Rel(dir, q); err == nil {
-							out = append(out, rel)
-						}
-					}
-					return nil
-				})
-			} else {
-				out = append(out, filepath.Base(p))
-			}
-		}
-	}
-	return out, true
+	// No manifest can identify the owner of arbitrary data files or DLLs.
+	return append([]string(nil), legacyFiles...), true
 }
 
-// safeRel: a plain relative path inside the install folder.
 func safeRel(p string) bool {
-	p = filepath.Clean(filepath.FromSlash(p))
-	return p != "." && !filepath.IsAbs(p) && !strings.HasPrefix(p, "..") && !strings.Contains(p, ":")
+	return p != "." && filepath.IsLocal(p) && !strings.ContainsAny(p, ":*?")
 }
 
-// removalScript writes a cmd script (in %TEMP%) that waits for this
-// program to exit, deletes the listed files, then the folders they were in
-// if they are empty, and itself. Returns the script's path.
-func removalScript(dir string, files []string) (string, error) {
-	q := func(s string) string { return `"` + strings.ReplaceAll(s, "%", "%%") + `"` }
-	var b strings.Builder
-	b.WriteString("@echo off\r\nping -n 3 127.0.0.1 >nul\r\n")
+// Remove only named files inside the install root. os.Root also keeps
+// ancestor junctions from redirecting deletion outside the installation.
+func removeInstalledFiles(dir string, files []string, selfName string) (bool, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
 	dirs := map[string]bool{}
+	selfListed := false
 	for _, f := range files {
-		p := filepath.Join(dir, filepath.Clean(filepath.FromSlash(f)))
-		b.WriteString("del /f /q " + q(p) + " 2>nul\r\n")
-		for d := filepath.Dir(p); len(d) > len(dir); d = filepath.Dir(d) {
+		f = filepath.Clean(f)
+		if !safeRel(f) {
+			return false, fmt.Errorf("invalid install list entry: %q", f)
+		}
+		if strings.EqualFold(f, selfName) {
+			selfListed = true
+			continue
+		}
+		if f == manifestName {
+			continue // keep the manifest available for retry until the end
+		}
+		if err := root.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		for d := filepath.Dir(f); d != "."; d = filepath.Dir(d) {
 			dirs[d] = true
 		}
 	}
-	// Deepest first; rd without /s only removes empty folders.
 	var ds []string
 	for d := range dirs {
 		ds = append(ds, d)
 	}
 	sort.Slice(ds, func(i, j int) bool { return len(ds[i]) > len(ds[j]) })
-	for _, d := range append(ds, dir) {
-		b.WriteString("rd " + q(d) + " 2>nul\r\n")
+	for _, d := range ds {
+		root.Remove(d) // only empty directories can be removed
 	}
-	// Deletes this script without cmd complaining that it is gone.
-	b.WriteString(`(goto) 2>nul & del /f /q "%~f0"` + "\r\n")
-	f, err := os.CreateTemp("", "mimox-uninstall-*.cmd")
-	if err != nil {
-		return "", err
+	return selfListed, nil
+}
+
+// Windows keeps the running uninstaller locked until the process exits.
+// Pass its Unicode path as data; this helper never recursively removes a folder.
+func scheduleSelfRemoval(self string) error {
+	const cleanup = `$p = Get-Process -Id ([int]$env:MIMOX_EXIT_PID) -ErrorAction SilentlyContinue; if ($p) { $p.WaitForExit() }; $dir = [IO.Path]::GetDirectoryName($env:MIMOX_UNINSTALL_EXE); for ($i = 0; $i -lt 30; $i++) { try { if ([IO.File]::Exists($env:MIMOX_UNINSTALL_EXE)) { [IO.File]::Delete($env:MIMOX_UNINSTALL_EXE) }; break } catch { Start-Sleep -Milliseconds 100 } }; $m = [IO.Path]::Combine($dir, '.mimox-files'); if ([IO.File]::Exists($m)) { try { [IO.File]::Delete($m) } catch {} }; try { [IO.Directory]::Delete($dir) } catch [IO.IOException] {}`
+	c := exec.Command(filepath.Join(os.Getenv("SystemRoot"), `System32\WindowsPowerShell\v1.0\powershell.exe`), "-NoProfile", "-NonInteractive", "-Command", cleanup)
+	c.Dir = os.TempDir()
+	c.Env = append(os.Environ(), fmt.Sprintf("MIMOX_EXIT_PID=%d", os.Getpid()), "MIMOX_UNINSTALL_EXE="+self)
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
+	if err := c.Start(); err != nil {
+		return err
 	}
-	defer f.Close()
-	if _, err := f.WriteString(b.String()); err != nil {
-		return "", err
-	}
-	return f.Name(), nil
+	return c.Process.Release()
 }
 
 // installRoot: the folder MimoX goes into. Always one named MimoX: a typed

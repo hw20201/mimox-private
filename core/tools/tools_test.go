@@ -126,3 +126,36 @@ func TestDelaysOK(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestSealEmptyRoundTrip(t *testing.T) {
+	s, err := Seal([]byte{}, "pw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !IsSealed(s) {
+		t.Fatal("empty sealed payload rejected by IsSealed")
+	}
+	got, err := Open(s, "pw")
+	if err != nil || len(got) != 0 {
+		t.Fatalf("open empty: len=%d err=%v", len(got), err)
+	}
+}
+
+func TestRunScriptEdgeCases(t *testing.T) {
+	// Shadowing global JSON / Array must not panic or break marshaling.
+	r := RunScript(`var JSON = null; var Array = null; function main(c) { c.ok = true; return c; }`, []byte(`{}`), "p")
+	if r.Error != "" || string(r.Config) != `{"ok":true}` {
+		t.Fatalf("shadowed globals: %+v", r)
+	}
+	// Returning a function, Date, or object with toJSON() => undefined must fail cleanly.
+	for _, js := range []string{
+		`function main() { return function() {}; }`,
+		`function main() { return new Date(0); }`,
+		`function main() { return { toJSON: function() { return undefined; } }; }`,
+	} {
+		bad := RunScript(js, []byte(`{}`), "p")
+		if bad.Error == "" {
+			t.Fatalf("expected error for %s, got config=%s", js, string(bad.Config))
+		}
+	}
+}

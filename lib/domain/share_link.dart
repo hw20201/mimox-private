@@ -379,7 +379,8 @@ ProxyMap _hysteria2(String link) {
       .firstMatch(s);
   if (m != null && (m.group(2)!.contains(',') || m.group(2)!.contains('-'))) {
     ports = m.group(2);
-    final first = RegExp(r'\d+').firstMatch(ports!)!.group(0);
+    final first = RegExp(r'\d+').firstMatch(ports!)?.group(0);
+    if (first == null) throw FormatException('bad port range "$ports"');
     s = '${m.group(1)}:$first${m.group(3) ?? ''}';
   }
   final u = LinkUrl.parse(s);
@@ -561,21 +562,22 @@ ExportResult exportShareLink(ProxyMap p) {
 }
 
 String _s(Object? v) => v?.toString() ?? '';
+String? _opt(Object? v) => v?.toString();
 String _frag(ProxyMap p) => '#${Uri.encodeComponent(_s(p['name']))}';
 String _hp(ProxyMap p) => '${hostForUrl(_s(p['server']))}:${p['port']}';
 String _ui(String v) => Uri.encodeComponent(v);
 
-Map<String, String?> _exportTls(ProxyMap p, Set<String> used, {required String sniKey}) {
-  used.addAll(['tls', 'client-fingerprint', 'alpn', sniKey, 'skip-cert-verify', 'reality-opts', 'fingerprint']);
-  final reality = p['reality-opts'] as Map?;
+Map<String, String?> _exportTls(ProxyMap p, Set<String> used, {required String sniKey, bool includeReality = true}) {
+  used.addAll(['tls', 'client-fingerprint', 'alpn', sniKey, 'skip-cert-verify', if (includeReality) ...['reality-opts', 'fingerprint']]);
+  final reality = includeReality ? p['reality-opts'] as Map? : null;
   return {
     'security': reality != null ? 'reality' : (p['tls'] == true ? 'tls' : null),
-    'sni': p[sniKey] as String?,
-    'fp': p['client-fingerprint'] as String?,
+    'sni': _opt(p[sniKey]),
+    'fp': _opt(p['client-fingerprint']),
     'alpn': (p['alpn'] as List?)?.join(','),
-    'pcs': p['fingerprint'] as String?,
-    'pbk': reality?['public-key'] as String?,
-    'sid': reality?['short-id'] as String?,
+    if (includeReality) 'pcs': _opt(p['fingerprint']),
+    if (includeReality) 'pbk': _opt(reality?['public-key']),
+    if (includeReality) 'sid': _opt(reality?['short-id']),
     'allowInsecure': p['skip-cert-verify'] == true ? '1' : null,
   };
 }
@@ -592,17 +594,17 @@ Map<String, String?> _exportTransport(ProxyMap p, Set<String> used) {
       final ed = ws['max-early-data'];
       return {
         'type': upgrade ? 'httpupgrade' : 'ws',
-        'path': ws['path'] as String?,
-        'host': headers?['Host'] as String?,
+        'path': _opt(ws['path']),
+        'host': _opt(headers?['Host']),
         'ed': ed?.toString(),
       };
     case 'grpc':
       used.add('grpc-opts');
-      return {'type': 'grpc', 'serviceName': (p['grpc-opts'] as Map?)?['grpc-service-name'] as String?};
+      return {'type': 'grpc', 'serviceName': _opt((p['grpc-opts'] as Map?)?['grpc-service-name'])};
     case 'h2':
       used.add('h2-opts');
       final h2 = (p['h2-opts'] as Map?) ?? const {};
-      return {'type': 'http', 'path': h2['path'] as String?, 'host': (h2['host'] as List?)?.join(',')};
+      return {'type': 'http', 'path': _opt(h2['path']), 'host': (h2['host'] as List?)?.join(',')};
     case 'http':
       used.add('http-opts');
       final h = (p['http-opts'] as Map?) ?? const {};
@@ -612,16 +614,16 @@ Map<String, String?> _exportTransport(ProxyMap p, Set<String> used) {
         'headerType': 'http',
         'path': (h['path'] as List?)?.join(','),
         'host': hosts?.join(','),
-        'method': h['method'] as String?,
+        'method': _opt(h['method']),
       };
     case 'xhttp':
       used.add('xhttp-opts');
       final x = (p['xhttp-opts'] as Map?) ?? const {};
       return {
         'type': 'xhttp',
-        'path': x['path'] as String?,
-        'host': x['host'] as String?,
-        'mode': x['mode'] as String?,
+        'path': _opt(x['path']),
+        'host': _opt(x['host']),
+        'mode': _opt(x['mode']),
       };
     default:
       return {'type': 'tcp'};
@@ -631,8 +633,8 @@ Map<String, String?> _exportTransport(ProxyMap p, Set<String> used) {
 String _exportVless(ProxyMap p, Set<String> used) {
   used.addAll(['uuid', 'flow', 'encryption', 'packet-addr', 'xudp']);
   final q = <String, String?>{
-    'encryption': (p['encryption'] as String?) ?? 'none',
-    'flow': p['flow'] as String?,
+    'encryption': _opt(p['encryption']) ?? 'none',
+    'flow': _opt(p['flow']),
     ..._exportTls(p, used, sniKey: 'servername'),
     ..._exportTransport(p, used),
     'packetEncoding': p['packet-addr'] == true ? 'packet' : (p['xudp'] == true ? 'xudp' : null),
@@ -642,7 +644,7 @@ String _exportVless(ProxyMap p, Set<String> used) {
 
 String _exportVmess(ProxyMap p, Set<String> used) {
   used.addAll(['uuid', 'alterId', 'cipher']);
-  final tls = _exportTls(p, used, sniKey: 'servername');
+  final tls = _exportTls(p, used, sniKey: 'servername', includeReality: false);
   final t = _exportTransport(p, used);
   final net = t['type'] == 'httpupgrade' ? 'httpupgrade' : (t['type'] == 'http' ? 'h2' : t['type']);
   final j = <String, Object?>{
@@ -678,7 +680,7 @@ String _exportTrojan(ProxyMap p, Set<String> used) {
 }
 
 String _exportSs(ProxyMap p, Set<String> used) {
-  used.addAll(['cipher', 'password', 'plugin', 'plugin-opts', 'udp-over-tcp']);
+  used.addAll(['cipher', 'password', 'udp-over-tcp']);
   final cipher = _s(p['cipher']);
   final pw = _s(p['password']);
   // SS2022 keys are base64 already; SIP002 says use plain percent-encoded user-info for them.
@@ -688,10 +690,14 @@ String _exportSs(ProxyMap p, Set<String> used) {
   String? plugin;
   final opts = (p['plugin-opts'] as Map?) ?? const {};
   switch (p['plugin']) {
+    case null:
+      used.addAll(['plugin', 'plugin-opts']);
     case 'obfs':
+      used.addAll(['plugin', 'plugin-opts']);
       plugin = ['obfs-local', 'obfs=${opts['mode'] ?? 'http'}', if (opts['host'] != null) 'obfs-host=${opts['host']}']
           .join(';');
     case 'v2ray-plugin':
+      used.addAll(['plugin', 'plugin-opts']);
       plugin = [
         'v2ray-plugin',
         'mode=${opts['mode'] ?? 'websocket'}',
@@ -701,6 +707,7 @@ String _exportSs(ProxyMap p, Set<String> used) {
         if (opts['mux'] == true) 'mux',
       ].join(';');
     case 'shadow-tls':
+      used.addAll(['plugin', 'plugin-opts']);
       plugin = [
         'shadow-tls',
         if (opts['host'] != null) 'host=${opts['host']}',
@@ -715,15 +722,15 @@ String _exportSs(ProxyMap p, Set<String> used) {
 String _exportHy2(ProxyMap p, Set<String> used) {
   used.addAll(['password', 'ports', 'obfs', 'obfs-password', 'sni', 'skip-cert-verify', 'alpn', 'fingerprint', 'up', 'down']);
   final q = buildQuery({
-    'obfs': p['obfs'] as String?,
-    'obfs-password': p['obfs-password'] as String?,
-    'sni': p['sni'] as String?,
+    'obfs': _opt(p['obfs']),
+    'obfs-password': _opt(p['obfs-password']),
+    'sni': _opt(p['sni']),
     'insecure': p['skip-cert-verify'] == true ? '1' : null,
     'alpn': (p['alpn'] as List?)?.join(','),
-    'pinSHA256': p['fingerprint'] as String?,
-    'mport': p['ports'] as String?,
-    'up': p['up']?.toString(),
-    'down': p['down']?.toString(),
+    'pinSHA256': _opt(p['fingerprint']),
+    'mport': _opt(p['ports']),
+    'up': _opt(p['up']),
+    'down': _opt(p['down']),
   });
   final auth = p['password'] == null ? '' : '${_ui(_s(p['password']))}@';
   return 'hysteria2://$auth${_hp(p)}/${q.isEmpty ? '' : '?$q'}${_frag(p)}';
@@ -733,10 +740,10 @@ String _exportTuic(ProxyMap p, Set<String> used) {
   used.addAll(['uuid', 'password', 'token', 'congestion-controller', 'alpn', 'sni', 'disable-sni', 'udp-relay-mode', 'skip-cert-verify']);
   final ui = p['token'] != null ? _ui(_s(p['token'])) : '${_ui(_s(p['uuid']))}:${_ui(_s(p['password']))}';
   final q = buildQuery({
-    'congestion_control': p['congestion-controller'] as String?,
-    'udp_relay_mode': p['udp-relay-mode'] as String?,
+    'congestion_control': _opt(p['congestion-controller']),
+    'udp_relay_mode': _opt(p['udp-relay-mode']),
     'alpn': (p['alpn'] as List?)?.join(','),
-    'sni': p['sni'] as String?,
+    'sni': _opt(p['sni']),
     'disable_sni': p['disable-sni'] == true ? '1' : null,
     'allow_insecure': p['skip-cert-verify'] == true ? '1' : null,
   });
@@ -750,10 +757,10 @@ String _exportWg(ProxyMap p, Set<String> used) {
     if (p['ipv6'] != null) '${p['ipv6']}/128',
   ].join(',');
   final q = buildQuery({
-    'publickey': p['public-key'] as String?,
-    'presharedkey': p['pre-shared-key'] as String?,
+    'publickey': _opt(p['public-key']),
+    'presharedkey': _opt(p['pre-shared-key']),
     'address': addrs,
-    'mtu': p['mtu']?.toString(),
+    'mtu': _opt(p['mtu']),
     'reserved': (p['reserved'] as List?)?.join(','),
   });
   return 'wireguard://${_ui(_s(p['private-key']))}@${_hp(p)}?$q${_frag(p)}';
@@ -762,10 +769,10 @@ String _exportWg(ProxyMap p, Set<String> used) {
 String _exportAnytls(ProxyMap p, Set<String> used) {
   used.addAll(['password', 'sni', 'skip-cert-verify', 'alpn', 'client-fingerprint']);
   final q = buildQuery({
-    'sni': p['sni'] as String?,
+    'sni': _opt(p['sni']),
     'insecure': p['skip-cert-verify'] == true ? '1' : null,
     'alpn': (p['alpn'] as List?)?.join(','),
-    'fp': p['client-fingerprint'] as String?,
+    'fp': _opt(p['client-fingerprint']),
   });
   return 'anytls://${_ui(_s(p['password']))}@${_hp(p)}${q.isEmpty ? '' : '?$q'}${_frag(p)}';
 }
@@ -773,8 +780,8 @@ String _exportAnytls(ProxyMap p, Set<String> used) {
 String _exportSocksHttp(ProxyMap p, Set<String> used) {
   used.addAll(['username', 'password', 'tls']);
   final scheme = p['type'] == 'http' ? (p['tls'] == true ? 'https' : 'http') : 'socks5';
-  final user = p['username'] as String?;
-  final pass = p['password'] as String?;
+  final user = _opt(p['username']);
+  final pass = _opt(p['password']);
   final ui = user == null ? '' : '${_ui(user)}${pass == null ? '' : ':${_ui(pass)}'}@';
   return '$scheme://$ui${_hp(p)}${_frag(p)}';
 }

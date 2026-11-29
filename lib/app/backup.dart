@@ -6,6 +6,7 @@ import 'package:drift/drift.dart';
 
 import '../data/db.dart';
 import '../l10n/l10n.dart';
+import 'settings.dart';
 
 /// Backup and restore (SPEC F-SET-8).
 ///
@@ -99,23 +100,52 @@ BackupContents readBackup(List<int> zip) {
 
   final manifestText = text('manifest.json');
   if (manifestText == null) throw BackupException(tr('不是 MimoX 备份（缺少 manifest.json）'));
-  final manifest = Map<String, Object?>.from(jsonDecode(manifestText) as Map);
+  final Map<String, Object?> manifest;
+  try {
+    final m = jsonDecode(manifestText);
+    if (m is! Map) throw BackupException(tr('不是有效的备份文件'));
+    manifest = Map<String, Object?>.from(m);
+  } on BackupException {
+    rethrow;
+  } catch (_) {
+    throw BackupException(tr('不是有效的备份文件'));
+  }
   if (manifest['app'] != 'MimoX') throw BackupException(tr('不是 MimoX 备份'));
-  if ((manifest['format'] as int? ?? 0) > backupFormat) throw BackupException(tr('备份来自更新版本的 MimoX，请先升级'));
+  final fmt = manifest['format'];
+  if (fmt is! int && fmt != null) throw BackupException(tr('不是有效的备份文件'));
+  if ((fmt as int? ?? 0) > backupFormat) throw BackupException(tr('备份来自更新版本的 MimoX，请先升级'));
 
   final tables = <String, List<Map<String, Object?>>>{};
   // A backup without its database would restore as empty tables and wipe
   // everything (review 0.7.5 #3): refuse it.
   final dbText = text('db.json');
   if (dbText == null) throw BackupException(tr('备份不完整：缺少数据库（db.json），没有恢复'));
-  final dbJson = jsonDecode(dbText);
+  final Object? dbJson;
+  try {
+    dbJson = jsonDecode(dbText);
+  } catch (_) {
+    throw BackupException(tr('不是有效的备份文件'));
+  }
   if (dbJson is! Map || !dbJson.containsKey('profiles') || !dbJson.containsKey('nodes')) {
     throw BackupException(tr('备份不完整：数据库里缺少配置或节点表，没有恢复'));
   }
   for (final e in dbJson.entries) {
-    tables['${e.key}'] = [for (final r in e.value as List) Map<String, Object?>.from(r as Map)];
+    final rows = e.value;
+    if (rows is! List || rows.any((r) => r is! Map)) throw BackupException(tr('不是有效的备份文件'));
+    tables['${e.key}'] = [for (final r in rows) Map<String, Object?>.from(r as Map)];
   }
-  final settings = Map<String, Object?>.from(jsonDecode(text('settings.json') ?? '{}') as Map);
+  final settingsText = text('settings.json');
+  if (settingsText == null) throw BackupException(tr('不是有效的备份文件'));
+  final Map<String, Object?> settings;
+  try {
+    final s = jsonDecode(settingsText);
+    if (s is! Map) throw BackupException(tr('不是有效的备份文件'));
+    settings = Map<String, Object?>.from(s);
+  } on BackupException {
+    rethrow;
+  } catch (_) {
+    throw BackupException(tr('不是有效的备份文件'));
+  }
   final files = <String, List<int>>{};
   for (final f in a.files) {
     if (!f.isFile || !f.name.startsWith('files/')) continue;
@@ -129,7 +159,7 @@ BackupContents readBackup(List<int> zip) {
   // Every subscription's raw file the database points at must be there.
   for (final p in tables['profiles'] ?? const <Map<String, Object?>>[]) {
     final rel = p['rawRelPath'];
-    if (rel is String && rel.isNotEmpty && !files.containsKey(rel)) {
+    if (rel is String && rel.isNotEmpty && (!rel.startsWith('raw/') || !files.containsKey(rel))) {
       throw BackupException(tr('备份不完整：缺少文件 {0}，没有恢复', [rel]));
     }
   }
@@ -142,53 +172,133 @@ Future<void> restoreBackup(
   required AppDb db,
   required Directory dataDir,
   required Directory mihomoHome,
+  AppSettings? settings,
 }) async {
-  // All or nothing (review 0.7.5 #3): the files are written to a staging
-  // folder first (a full disk or a bad file stops here, nothing replaced);
-  // the raw folder is then swapped in by renames, and put back if the
-  // database cannot be loaded (its transaction leaves the old data).
-  final stage = Directory('${dataDir.path}/restore-staging');
-  if (await stage.exists()) await stage.delete(recursive: true);
+  final schema = c.manifest['schema'];
+  if (schema is! int || schema < 1 || schema > db.schemaVersion) {
+    throw BackupException(tr('不是有效的备份文件'));
+  }
+  for (final table in _tables(db)) {
+    // These two tables were added after the initial backup schema.
+    if (schema < 2 && table == db.libraryPicks || schema < 6 && table == db.proxifierRules) continue;
+    if (!c.tables.containsKey(table.actualTableName)) throw BackupException(tr('不是有效的备份文件'));
+  }
+  await dataDir.create(recursive: true);
+  final stage = await dataDir.createTemp('restore-');
+  Directory? homeStage;
+  final undo = <Future<void> Function()>[];
+  var keepRecoveryFiles = false;
+
+  // Record only directories that this restore created. Never follow a link
+  // while installing provider files into the live home.
+  Future<void> ensureDirectory(Directory dir) async {
+    final type = await FileSystemEntity.type(dir.path, followLinks: false);
+    if (type == FileSystemEntityType.directory) return;
+    if (type != FileSystemEntityType.notFound) throw FileSystemException('Expected a directory', dir.path);
+    await ensureDirectory(dir.parent);
+    await dir.create();
+    undo.add(() async { await dir.delete(); });
+  }
+
   try {
+    final stagedRaw = await Directory('${stage.path}/raw').create();
+    final homeFiles = <String, File>{};
     for (final e in c.files.entries) {
-      if (!e.key.startsWith('raw/') && !e.key.startsWith('mihomo/')) continue;
-      final f = File('${stage.path}/${e.key}');
-      await f.parent.create(recursive: true);
-      await f.writeAsBytes(e.value, flush: true);
-    }
-    final raw = Directory('${dataDir.path}/raw');
-    final old = Directory('${dataDir.path}/raw.before-restore');
-    if (await old.exists()) await old.delete(recursive: true);
-    final hadRaw = await raw.exists();
-    if (hadRaw) await raw.rename(old.path);
-    final stagedRaw = Directory('${stage.path}/raw');
-    try {
-      if (await stagedRaw.exists()) {
-        await stagedRaw.rename(raw.path);
+      final parts = e.key.split('/');
+      if (parts.length < 2 || parts.any((part) => part.isEmpty || part == '.' || part == '..') ||
+          e.key.contains('\\') || e.key.contains(':')) {
+        throw BackupException(tr('不是有效的备份文件'));
+      }
+      final File file;
+      if (parts.first == 'raw') {
+        file = File('${stage.path}/${e.key}');
+      } else if (parts.first == 'mihomo') {
+        // Keep provider swaps on their destination volume, including when
+        // the app data and the core home are on separate disks.
+        if (homeStage == null) {
+          var parent = mihomoHome.parent;
+          while (await FileSystemEntity.type(parent.path, followLinks: false) == FileSystemEntityType.notFound) {
+            parent = parent.parent;
+          }
+          homeStage = await parent.createTemp('mihomo-restore-');
+        }
+        final name = parts.skip(1).join('/');
+        file = File('${homeStage.path}/new/$name');
+        homeFiles[name] = file;
       } else {
-        await raw.create(recursive: true);
+        continue;
       }
+      await file.parent.create(recursive: true);
+      await file.writeAsBytes(e.value, flush: true);
+    }
+
+    await db.transaction(() async {
       await loadDb(db, c.tables);
-      if ((c.manifest['schema'] as int? ?? 0) < 4) await db.ownNodesIntoLibrary();
-    } catch (_) {
-      if (await raw.exists()) await raw.delete(recursive: true);
-      if (hadRaw) await old.rename(raw.path);
-      rethrow;
-    }
-    if (hadRaw) await old.delete(recursive: true);
-    // The core's own files: copied over the ones of the same name.
-    final stagedHome = Directory('${stage.path}/mihomo');
-    if (await stagedHome.exists()) {
-      await for (final e in stagedHome.list(recursive: true)) {
-        if (e is! File) continue;
-        final rel = e.path.substring(stagedHome.path.length + 1);
-        final to = File('${mihomoHome.path}/$rel');
-        await to.parent.create(recursive: true);
-        await e.copy(to.path);
+      if (schema < 4) await db.ownNodesIntoLibrary();
+      if (schema < 5) await db.customStatement("UPDATE nodes SET engine = 'auto' WHERE engine = 'mihomo'");
+      final raw = Directory('${dataDir.path}/raw');
+      if (await raw.exists()) {
+        final old = await raw.rename('${stage.path}/previous-raw');
+        undo.add(() async { await old.rename(raw.path); });
+      }
+      await stagedRaw.rename(raw.path);
+      undo.add(() async { await raw.rename(stagedRaw.path); });
+
+      for (final e in homeFiles.entries) {
+        var parent = mihomoHome;
+        await ensureDirectory(parent);
+        final parts = e.key.split('/');
+        for (final part in parts.take(parts.length - 1)) {
+          parent = Directory('${parent.path}/$part');
+          await ensureDirectory(parent);
+        }
+        final target = File('${parent.path}/${parts.last}');
+        final type = await FileSystemEntity.type(target.path, followLinks: false);
+        if (type == FileSystemEntityType.file) {
+          final old = File('${homeStage!.path}/previous/${e.key}');
+          await old.parent.create(recursive: true);
+          await target.rename(old.path);
+          undo.add(() async { await old.rename(target.path); });
+        } else if (type != FileSystemEntityType.notFound) {
+          throw FileSystemException('Expected a regular provider file', target.path);
+        }
+        await e.value.rename(target.path);
+        undo.add(() async { await target.delete(); });
+      }
+      if (settings != null) {
+        final previous = settings.export();
+        undo.add(() => settings.import(previous));
+        await settings.import(c.settings);
+      }
+    });
+  } catch (_) {
+    // Try every undo, even if an external process locks one file. Preserve
+    // the recovery directories if anything could not be put back.
+    Object? rollbackError;
+    for (final revert in undo.reversed) {
+      try {
+        await revert();
+      } catch (error) {
+        rollbackError ??= error;
       }
     }
+    if (rollbackError != null) {
+      keepRecoveryFiles = true;
+      throw BackupException('Restore rollback failed ($rollbackError). Recovery files: ${stage.path}, ${homeStage?.path ?? stage.path}');
+    }
+    rethrow;
   } finally {
-    if (await stage.exists()) await stage.delete(recursive: true);
+    if (!keepRecoveryFiles) {
+      for (final dir in [stage, ?homeStage]) {
+        try {
+          await dir.delete(recursive: true);
+        } on FileSystemException catch (error) {
+          // The transaction is already settled. A locked temp file must
+          // not report a successful restore as a failure.
+          stderr.writeln('Could not clean up restore directory: $error');
+        }
+      }
+    }
   }
 }
 

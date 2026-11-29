@@ -41,30 +41,46 @@ func table(proc *windows.LazyProc, af uint32, class uint32) []byte {
 // ownerPID finds the process owning a local endpoint in the system tables
 // (§6.5.2 fallback when no SOCKET event arrived in time).
 func ownerPID(k FlowKey) (uint32, bool) {
-	v6 := k.Local.Addr().Is6() && !k.Local.Addr().Is4In6()
+	local := k.Local.Addr().Unmap()
+	remote := k.Remote.Addr().Unmap()
+	v6 := local.Is6()
 	port := k.Local.Port()
 	if k.Proto == ProtoTCP {
 		if !v6 {
 			// MIB_TCPROW_OWNER_PID: state, local addr, local port, remote addr, remote port, pid (6 × 4 bytes).
+			l4, r4 := local.As4(), remote.As4()
 			b := table(getExtendedTcpTable, afInet, tcpTableOwnerPidAll)
 			return scan(b, 24, func(r []byte) bool {
-				return portOf(r[8:12]) == port && portOf(r[16:20]) == k.Remote.Port()
+				return portOf(r[8:12]) == port && portOf(r[16:20]) == k.Remote.Port() &&
+					[4]byte(r[4:8]) == l4 && [4]byte(r[12:16]) == r4
 			}, 20)
 		}
 		// MIB_TCP6ROW_OWNER_PID: local addr(16) scope(4) port(4) remote(16) scope(4) port(4) state(4) pid(4).
+		l16, r16 := local.As16(), remote.As16()
 		b := table(getExtendedTcpTable, afInet6, tcpTableOwnerPidAll)
 		return scan(b, 56, func(r []byte) bool {
-			return portOf(r[20:24]) == port && portOf(r[44:48]) == k.Remote.Port()
+			return portOf(r[20:24]) == port && portOf(r[44:48]) == k.Remote.Port() &&
+				[16]byte(r[0:16]) == l16 && [16]byte(r[24:40]) == r16
 		}, 52)
 	}
 	if !v6 {
 		// MIB_UDPROW_OWNER_PID: local addr, local port, pid.
+		l4 := local.As4()
+		var zero4 [4]byte
 		b := table(getExtendedUdpTable, afInet, udpTableOwnerPid)
-		return scan(b, 12, func(r []byte) bool { return portOf(r[4:8]) == port }, 8)
+		if pid, ok := scan(b, 12, func(r []byte) bool { return portOf(r[4:8]) == port && [4]byte(r[0:4]) == l4 }, 8); ok {
+			return pid, true
+		}
+		return scan(b, 12, func(r []byte) bool { return portOf(r[4:8]) == port && [4]byte(r[0:4]) == zero4 }, 8)
 	}
 	// MIB_UDP6ROW_OWNER_PID: local addr(16) scope(4) port(4) pid(4).
+	l16 := local.As16()
+	var zero16 [16]byte
 	b := table(getExtendedUdpTable, afInet6, udpTableOwnerPid)
-	return scan(b, 28, func(r []byte) bool { return portOf(r[20:24]) == port }, 24)
+	if pid, ok := scan(b, 28, func(r []byte) bool { return portOf(r[20:24]) == port && [16]byte(r[0:16]) == l16 }, 24); ok {
+		return pid, true
+	}
+	return scan(b, 28, func(r []byte) bool { return portOf(r[20:24]) == port && [16]byte(r[0:16]) == zero16 }, 24)
 }
 
 // Ports in these tables are in network byte order in the low 16 bits.

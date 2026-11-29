@@ -119,14 +119,25 @@ Future<File> download(ReleaseAsset a, Directory dir, {int? proxyPort, void Funct
     final hash = AccumulatorSink<Digest>();
     final hasher = sha256.startChunkedConversion(hash);
     var got = 0;
-    await for (final chunk in resp) {
-      sink.add(chunk);
-      hasher.add(chunk);
-      got += chunk.length;
-      onProgress?.call(got, total);
+    var ok = false;
+    try {
+      await for (final chunk in resp) {
+        sink.add(chunk);
+        hasher.add(chunk);
+        got += chunk.length;
+        onProgress?.call(got, total);
+      }
+      await sink.flush();
+      ok = true;
+    } finally {
+      await sink.close();
+      hasher.close();
+      if (!ok && await out.exists()) {
+        try {
+          await out.delete();
+        } catch (_) {}
+      }
     }
-    await sink.close();
-    hasher.close();
     final want = a.sha256;
     if (want != null && hash.events.single.toString() != want) {
       await out.delete();
@@ -158,35 +169,65 @@ param([string]$Zip, [string]$Dest, [int]$AppPid, [string]$Exe)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $log = Join-Path (Split-Path -Parent $Zip) 'mimox-update.log'
-function Log([string]$m) { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) }
-Set-Content -LiteralPath $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update ' + $Zip + ' -> ' + $Dest)
+function Log([string]$m) { Add-Content -LiteralPath $log -Encoding UTF8 -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) }
+Set-Content -LiteralPath $log -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update ' + $Zip + ' -> ' + $Dest)
 try {
-  try { Wait-Process -Id $AppPid -Timeout 60 -ErrorAction SilentlyContinue } catch {}
+  $tmp = Join-Path $env:TEMP ('mimox-update-' + [guid]::NewGuid())
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $tmp)
+  foreach ($required in 'mimox.exe', 'data/app.so') {
+    if (-not (Test-Path -LiteralPath (Join-Path $tmp $required) -PathType Leaf)) { throw "Missing $required" }
+  }
+  Log 'READY'
+  $app = Get-Process -Id $AppPid -ErrorAction SilentlyContinue
+  if ($app -and -not $app.WaitForExit(120000)) { throw 'Application did not exit' }
+  $restart = $true
   # Paths compared in one form (8.3 short names), whichever form each came in.
   $fso = New-Object -ComObject Scripting.FileSystemObject
   $prefix = $fso.GetFolder($Dest).ShortPath.TrimEnd('\') + '\'
   foreach ($p in Get-CimInstance Win32_Process) {
-    if (-not $p.ExecutablePath) { continue }
-    try { $exe = $fso.GetFile($p.ExecutablePath).ShortPath } catch { continue }
-    if ($exe.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+    if ($p.Name -notin 'mimox-core.exe', 'xray.exe' -or -not $p.ExecutablePath) { continue }
+    try { $helperPath = $fso.GetFile($p.ExecutablePath).ShortPath } catch { continue }
+    if ($helperPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
       Log ('stopping ' + $p.Name + ' ' + $p.ProcessId)
       Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
     }
   }
   Start-Sleep -Milliseconds 800
-  $tmp = Join-Path $env:TEMP ('mimox-update-' + [guid]::NewGuid())
-  Add-Type -AssemblyName System.IO.Compression.FileSystem
-  [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $tmp)
-  Log ('unpacked ' + (Get-ChildItem -LiteralPath $tmp -Recurse -File).Count + ' files')
-  robocopy $tmp $Dest /E /R:10 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+  $unpacked = Get-ChildItem -LiteralPath $tmp -Recurse -File
+  Log ('unpacked ' + $unpacked.Count + ' files')
+  $destClean = $Dest.TrimEnd('\')
+  robocopy $tmp $destClean /E /R:10 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
   $rc = $LASTEXITCODE
-  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
   if ($rc -ge 8) { throw ('copying into ' + $Dest + ' failed (robocopy ' + $rc + ')') }
+  $manifest = Join-Path $Dest '.mimox-files'
+  if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    try {
+      $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+      $lines = New-Object System.Collections.Generic.List[string]
+      foreach ($l in Get-Content -LiteralPath $manifest) {
+        $t = $l.Trim()
+        if ($t -and $seen.Add($t)) { $lines.Add($t) }
+      }
+      $tmpPrefix = $tmp.TrimEnd('\') + '\'
+      foreach ($f in $unpacked) {
+        $rel = $f.FullName.Substring($tmpPrefix.Length)
+        if ($rel -and $seen.Add($rel)) { $lines.Add($rel) }
+      }
+      Set-Content -LiteralPath $manifest -Encoding UTF8 -Value $lines
+    } catch {}
+  }
   Log 'OK'
 } catch {
   Log ('FAILED: ' + $_.Exception.Message)
+} finally {
+  if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
-Start-Process -FilePath $Exe
+if ($restart) {
+  try {
+    Start-Process -FilePath $Exe -WorkingDirectory $Dest
+  } catch { Log ('FAILED: restart: ' + $_.Exception.Message) }
+}
 ''';
 
 /// The result of the last update attempt (Windows), read once at start:
@@ -197,14 +238,15 @@ Future<String?> lastWindowsUpdateFailure(Directory updatesDir) async {
   final lines = await log.readAsLines();
   await log.delete();
   final failed = lines.where((l) => l.contains('FAILED: ')).firstOrNull;
-  return failed?.substring(failed.indexOf('FAILED: ') + 8);
+  if (failed != null) return failed.substring(failed.indexOf('FAILED: ') + 8);
+  return lines.any((line) => line.endsWith(' OK')) ? null : 'Windows update interrupted';
 }
 
 /// Windows: after the app quits, a script unpacks [zip] over the install
 /// folder and starts MimoX again. Returns an error, or null when the script
 /// is running (the caller then quits).
-Future<String?> startWindowsUpdate(File zip) async {
-  final exe = Platform.resolvedExecutable;
+Future<String?> startWindowsUpdate(File zip, {String? executable, int? appPid}) async {
+  final exe = executable ?? Platform.resolvedExecutable;
   final dest = File(exe).parent.path;
   // The install folder must be writable without elevation (portable zip).
   try {
@@ -215,12 +257,43 @@ Future<String?> startWindowsUpdate(File zip) async {
     return 'not writable: $dest';
   }
   final script = File('${zip.parent.path}${Platform.pathSeparator}mimox-update.ps1');
+  final log = File('${zip.parent.path}${Platform.pathSeparator}mimox-update.log');
+  if (await log.exists()) await log.delete();
   await script.writeAsString(windowsUpdateScript);
-  await Process.start(
-    'powershell',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script.path,
-      '-Zip', zip.path, '-Dest', dest, '-AppPid', '$pid', '-Exe', exe],
-    mode: ProcessStartMode.detached,
+  // Windows PowerShell 5.1 requires valid standard handles at startup.
+  final helper = await Process.start(
+    '${Platform.environment['SystemRoot']}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-WindowStyle', 'Hidden', '-File', script.path,
+      '-Zip', zip.path, '-Dest', dest, '-AppPid', '${appPid ?? pid}', '-Exe', exe],
   );
-  return null;
+  final earlyError = StringBuffer();
+  helper.stderr.transform(systemEncoding.decoder).listen(earlyError.write);
+  unawaited(helper.stdout.drain<void>());
+  int? exitCode;
+  unawaited(helper.exitCode.then<void>((code) { exitCode = code; }));
+  await helper.stdin.close();
+  final timer = Stopwatch()..start();
+  while (timer.elapsed < const Duration(minutes: 2)) {
+    if (await log.exists()) {
+      try {
+        final lines = await log.readAsLines();
+        for (final line in lines) {
+          if (line.contains('FAILED: ')) {
+            helper.kill();
+            return line;
+          }
+          if (line.endsWith(' READY')) return null;
+        }
+      } on FileSystemException {
+        // PowerShell may hold the log briefly while appending; retry next tick.
+      }
+    }
+    if (exitCode != null) {
+      final err = earlyError.toString().trim();
+      return err.isNotEmpty ? err : 'Windows updater exited before it was ready (code $exitCode)';
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+  }
+  helper.kill();
+  return 'Windows updater did not become ready: ${log.path}';
 }
