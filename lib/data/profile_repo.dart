@@ -44,6 +44,14 @@ class ProfileRejected implements Exception {
   String toString() => issues.join('\n');
 }
 
+/// Thrown when an in-flight subscription refresh was invalidated by a backup
+/// restore or profile deletion/URL change before its result could be written.
+class StaleRefreshException implements Exception {
+  const StaleRefreshException();
+  @override
+  String toString() => 'stale subscription refresh';
+}
+
 /// Validates a candidate config with the real core (`mihomo -t`), returning
 /// an error message or null. Optional so pure-Dart tests can skip it.
 typedef CoreValidator = Future<String?> Function(String yaml);
@@ -54,6 +62,16 @@ class ProfileRepo {
   final AppDb db;
   final Directory dataDir;
   final CoreValidator? validator;
+
+  int _generation = 0;
+  int _rawSeq = 0;
+
+  /// Monotonic counter bumped whenever a backup restore replaces the database.
+  int get generation => _generation;
+
+  /// Invalidates any in-flight subscription refreshes so stale responses
+  /// cannot overwrite newly restored profiles.
+  void invalidateInFlight() => _generation++;
 
   // ================================================================ library
 
@@ -152,14 +170,30 @@ class ProfileRepo {
   /// Downloads and applies a subscription. On any failure the old data is
   /// kept and the (redacted) error is stored in `last_error`.
   Future<UpdateReport> refreshSubscription(int profileId, {String? viaProxy}) async {
+    final gen = _generation;
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+    final expectedUrl = p.url;
     try {
-      final res = await fetchSubscription(Uri.parse(p.url!),
+      final res = await fetchSubscription(Uri.parse(expectedUrl!),
           userAgent: p.userAgent ?? uaClashMeta, viaProxy: p.useProxyUpdate ? viaProxy : null);
-      final report = await applySubscriptionContent(profileId, res);
+      if (_generation != gen) throw const StaleRefreshException();
+      final report = await applySubscriptionContent(
+        profileId,
+        res,
+        expectedGeneration: gen,
+        expectedUrl: expectedUrl,
+      );
+      if (_generation != gen) throw const StaleRefreshException();
       report.borrowerChanges.addAll(await syncBorrowers(profileId));
       return report;
+    } on StaleRefreshException {
+      rethrow;
     } catch (e) {
+      if (_generation != gen) throw const StaleRefreshException();
+      final cur = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
+      if (cur == null || cur.kind != 'subscription' || cur.url != expectedUrl) {
+        throw const StaleRefreshException();
+      }
       final msg = e is FetchException || e is ProfileRejected ? '$e' : redact('$e');
       await (db.update(db.profiles)..where((x) => x.id.equals(profileId)))
           .write(ProfilesCompanion(lastError: Value(msg)));
@@ -168,7 +202,12 @@ class ProfileRepo {
   }
 
   /// Applies downloaded content (SPEC §5.3 + §3.5) in one transaction.
-  Future<UpdateReport> applySubscriptionContent(int profileId, FetchResult res) async {
+  Future<UpdateReport> applySubscriptionContent(
+    int profileId,
+    FetchResult res, {
+    int? expectedGeneration,
+    String? expectedUrl,
+  }) async {
     final items = analyzeImport(res.body);
     ClashProfile? clash;
     final linkNodes = <ProxyMap>[];
@@ -201,9 +240,28 @@ class ProfileRepo {
     final incomingXray = clash == null ? linkXray : List<XrayOutbound?>.filled(incoming.length, null);
     final ClashProfile? cp = clash; // final, so it stays promoted inside the closure
 
-    final rawRel = 'raw/$profileId.txt';
-    final p0 = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
-    await db.transaction(() async {
+    // Stage an immutable raw copy before committing the DB so nodes and raw
+    // text never come from different updates (and a failed DB commit leaves
+    // the previous raw file untouched).
+    final rawRel = 'raw/$profileId-${DateTime.now().millisecondsSinceEpoch}-${_rawSeq++}.txt';
+    final rawFile = File('${dataDir.path}/$rawRel');
+    await rawFile.parent.create(recursive: true);
+    final tmpRaw = File('${rawFile.path}.tmp');
+    await tmpRaw.writeAsString(res.body, flush: true);
+    await tmpRaw.rename(rawFile.path);
+
+    String? prevRawRel;
+    try {
+      await db.transaction(() async {
+        if (expectedGeneration != null && _generation != expectedGeneration) {
+          throw const StaleRefreshException();
+        }
+        final p0 = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
+        if (p0 == null ||
+            (expectedUrl != null && (p0.kind != 'subscription' || p0.url != expectedUrl))) {
+          throw const StaleRefreshException();
+        }
+        prevRawRel = p0.rawRelPath;
       // ---- nodes (SPEC §3.5)
       final oldRows = await (db.select(db.nodes)
             ..where((n) => n.ownerProfile.equals(profileId) & n.source.equals('subscription')))
@@ -343,12 +401,20 @@ class ProfileRepo {
         if (err != null) throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
       }
       report.warnings.addAll(candidate.warnings.map((w) => '$w'));
-    });
+      });
+    } catch (_) {
+      try {
+        if (await rawFile.exists()) await rawFile.delete();
+      } catch (_) {}
+      rethrow;
+    }
 
-    // Raw copy for offline rebuild / diagnostics (outside the transaction).
-    final raw = File('${dataDir.path}/$rawRel');
-    await raw.parent.create(recursive: true);
-    await raw.writeAsString(res.body);
+    if (prevRawRel != null && prevRawRel != rawRel) {
+      try {
+        final oldRaw = File('${dataDir.path}/$prevRawRel');
+        if (await oldRaw.exists()) await oldRaw.delete();
+      } catch (_) {}
+    }
     return report;
   }
 

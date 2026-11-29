@@ -15,6 +15,8 @@ object CoreProtocol {
     const val ACTION_NODE_NEXT = "io.github.seweratian.mimox.core.NODE_NEXT"
     // Notification "隐藏": take the connect / disconnect card away.
     const val ACTION_HIDE_CARD = "io.github.seweratian.mimox.core.HIDE_CARD"
+    // Backup restore: invalidate cached config/options so tile/boot never start a pre-restore snapshot.
+    const val ACTION_CLEAR_SNAPSHOT = "io.github.seweratian.mimox.core.CLEAR_SNAPSHOT"
     // Tile -> MainActivity: connect from the foreground (the background start was refused).
     const val ACTION_TILE_CONNECT = "io.github.seweratian.mimox.TILE_CONNECT"
     // Bind action for the state Messenger (distinct from VpnService.SERVICE_INTERFACE)

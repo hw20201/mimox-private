@@ -297,7 +297,114 @@ func register(dir, exe string, size int64) error {
 	if err := registerURLScheme("mimox", "URL:MimoX Protocol", exe); err != nil {
 		return err
 	}
+	backupExistingClashHandler(k)
 	return registerURLScheme("clash", "URL:Clash Protocol", exe)
+}
+
+type savedScheme struct {
+	Desc string
+	Icon string
+	Cmd  string
+}
+
+func isMimoXCommand(cmd string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" {
+		return false
+	}
+	var bin string
+	if strings.HasPrefix(cmd, `"`) {
+		if end := strings.Index(cmd[1:], `"`); end >= 0 {
+			bin = cmd[1 : 1+end]
+		}
+	} else if fields := strings.Fields(cmd); len(fields) > 0 {
+		bin = fields[0]
+	}
+	return strings.EqualFold(filepath.Base(filepath.Clean(bin)), "mimox.exe")
+}
+
+func readURLScheme(scheme string) (savedScheme, bool) {
+	base := `Software\Classes\` + scheme
+	cmdKey, err := registry.OpenKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.QUERY_VALUE)
+	if err != nil {
+		return savedScheme{}, false
+	}
+	cmd, _, err := cmdKey.GetStringValue("")
+	cmdKey.Close()
+	if err != nil || strings.TrimSpace(cmd) == "" {
+		return savedScheme{}, false
+	}
+	out := savedScheme{Cmd: cmd}
+	if k, err := registry.OpenKey(registry.CURRENT_USER, base, registry.QUERY_VALUE); err == nil {
+		out.Desc, _, _ = k.GetStringValue("")
+		k.Close()
+	}
+	if k, err := registry.OpenKey(registry.CURRENT_USER, base+`\DefaultIcon`, registry.QUERY_VALUE); err == nil {
+		out.Icon, _, _ = k.GetStringValue("")
+		k.Close()
+	}
+	return out, true
+}
+
+// backupExistingClashHandler saves another client's HKCU clash:// handler in
+// our Uninstall key before we take it over, so uninstalling MimoX can restore it.
+func backupExistingClashHandler(uninst registry.Key) {
+	if prev, _, err := uninst.GetStringValue("PrevClashCommand"); err == nil && strings.TrimSpace(prev) != "" {
+		return // already saved an earlier non-MimoX handler
+	}
+	cur, ok := readURLScheme("clash")
+	if !ok || isMimoXCommand(cur.Cmd) {
+		return
+	}
+	_ = uninst.SetStringValue("PrevClashCommand", cur.Cmd)
+	if cur.Desc != "" {
+		_ = uninst.SetStringValue("PrevClashDesc", cur.Desc)
+	}
+	if cur.Icon != "" {
+		_ = uninst.SetStringValue("PrevClashIcon", cur.Icon)
+	}
+}
+
+func loadSavedClashHandler() (savedScheme, bool) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, uninstKey, registry.QUERY_VALUE)
+	if err != nil {
+		return savedScheme{}, false
+	}
+	defer k.Close()
+	cmd, _, err := k.GetStringValue("PrevClashCommand")
+	if err != nil || strings.TrimSpace(cmd) == "" {
+		return savedScheme{}, false
+	}
+	desc, _, _ := k.GetStringValue("PrevClashDesc")
+	icon, _, _ := k.GetStringValue("PrevClashIcon")
+	return savedScheme{Desc: desc, Icon: icon, Cmd: cmd}, true
+}
+
+func restoreURLScheme(scheme string, s savedScheme) error {
+	base := `Software\Classes\` + scheme
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, base, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if s.Desc != "" {
+		_ = k.SetStringValue("", s.Desc)
+	}
+	_ = k.SetStringValue("URL Protocol", "")
+	if s.Icon != "" {
+		if ik, _, err := registry.CreateKey(registry.CURRENT_USER, base+`\DefaultIcon`, registry.SET_VALUE); err == nil {
+			_ = ik.SetStringValue("", s.Icon)
+			ik.Close()
+		}
+	} else {
+		_ = registry.DeleteKey(registry.CURRENT_USER, base+`\DefaultIcon`)
+	}
+	ck, _, err := registry.CreateKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer ck.Close()
+	return ck.SetStringValue("", s.Cmd)
 }
 
 func urlSchemeCommand(exe string) string {
@@ -352,7 +459,7 @@ func registerURLScheme(scheme, desc, exe string) error {
 	return cmdKey.SetStringValue("", urlSchemeCommand(exe))
 }
 
-func unregisterURLScheme(scheme, exe string, force bool) {
+func unregisterURLScheme(scheme, exe string, force bool, restore *savedScheme) {
 	base := `Software\Classes\` + scheme
 	if !force {
 		cmdKey, err := registry.OpenKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.QUERY_VALUE)
@@ -362,6 +469,11 @@ func unregisterURLScheme(scheme, exe string, force bool) {
 		cmd, _, err := cmdKey.GetStringValue("")
 		cmdKey.Close()
 		if err != nil || !commandOwnedByExe(cmd, exe) {
+			return
+		}
+	}
+	if restore != nil && strings.TrimSpace(restore.Cmd) != "" {
+		if err := restoreURLScheme(scheme, *restore); err == nil {
 			return
 		}
 	}
@@ -425,10 +537,14 @@ func uninstall() error {
 	}
 	os.Remove(filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"))
 	os.Remove(filepath.Join(userDesktop(), appName+".lnk"))
+	var prevClash *savedScheme
+	if s, ok := loadSavedClashHandler(); ok {
+		prevClash = &s
+	}
 	registry.DeleteKey(registry.CURRENT_USER, uninstKey)
 	exe := filepath.Join(dir, "mimox.exe")
-	unregisterURLScheme("mimox", exe, true)
-	unregisterURLScheme("clash", exe, false)
+	unregisterURLScheme("mimox", exe, true, nil)
+	unregisterURLScheme("clash", exe, false, prevClash)
 	if !ok {
 		msg(fmt.Sprintf(tr("MimoX 已从系统中移除，但这个文件夹里的文件没有删除（找不到安装清单），请自己检查后删除：\n%s",
 			"MimoX was unregistered, but its files were not deleted (no install list). Check and delete them yourself:\n%s"), dir), windows.MB_ICONWARNING)
@@ -453,9 +569,10 @@ var legacyFiles = []string{
 // when it is not safe to say which they are.
 func installedFiles(dir string) ([]string, bool) {
 	if b, err := os.ReadFile(filepath.Join(dir, manifestName)); err == nil {
+		b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 		var out []string
 		for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
-			if l = strings.TrimSpace(l); l != "" && safeRel(l) {
+			if l = strings.TrimSpace(strings.TrimPrefix(l, "\uFEFF")); l != "" && safeRel(l) {
 				out = append(out, l)
 			}
 		}
@@ -550,9 +667,11 @@ func writeManifest(dir string, zr *zip.Reader) error {
 		}
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, manifestName)); err == nil {
+		b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
 		for _, l := range strings.Split(strings.ReplaceAll(string(b), "\r", ""), "\n") {
-			if safeRel(strings.TrimSpace(l)) {
-				add(strings.TrimSpace(l))
+			l = strings.TrimSpace(strings.TrimPrefix(l, "\uFEFF"))
+			if safeRel(l) {
+				add(l)
 			}
 		}
 	}

@@ -38,8 +38,23 @@ std::string FindDeepLinkArg(const std::vector<std::string>& args) {
 }
 
 bool ForwardToRunningInstance(const std::string& deep_link) {
+  // Wait for the primary instance's explicit ready signal (window + channel
+  // initialized) so slow startup or restore never drops an incoming link.
+  HANDLE ready_event = nullptr;
+  for (int i = 0; i < 20; ++i) {
+    ready_event = ::OpenEventW(SYNCHRONIZE, FALSE, kReadyEventName);
+    if (ready_event != nullptr) {
+      break;
+    }
+    ::Sleep(50);
+  }
+  if (ready_event != nullptr) {
+    ::WaitForSingleObject(ready_event, 15000);
+    ::CloseHandle(ready_event);
+  }
+
   HWND existing = nullptr;
-  for (int attempt = 0; attempt < 20; ++attempt) {
+  for (int attempt = 0; attempt < 30; ++attempt) {
     existing = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kMainWindowTitle);
     if (existing != nullptr) {
       break;
@@ -67,11 +82,17 @@ bool ForwardToRunningInstance(const std::string& deep_link) {
     cds.lpData = nullptr;
   }
 
-  DWORD_PTR result = 0;
-  ::SendMessageTimeoutW(existing, WM_COPYDATA, 0,
-                        reinterpret_cast<LPARAM>(&cds), SMTO_ABORTIFHUNG, 5000,
-                        &result);
-  return true;
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    DWORD_PTR result = 0;
+    if (::SendMessageTimeoutW(existing, WM_COPYDATA, 0,
+                              reinterpret_cast<LPARAM>(&cds),
+                              SMTO_ABORTIFHUNG, 10000, &result) != 0 &&
+        result == TRUE) {
+      return true;
+    }
+    ::Sleep(250);
+  }
+  return false;
 }
 
 }  // namespace
@@ -91,14 +112,24 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                                  command_line_arguments.end(),
                                  "--demo") != command_line_arguments.end();
   HANDLE instance_mutex = nullptr;
+  HANDLE ready_event = nullptr;
   if (!is_demo) {
     instance_mutex = ::CreateMutexW(nullptr, FALSE, kSingleInstanceMutex);
     if (instance_mutex != nullptr &&
         ::GetLastError() == ERROR_ALREADY_EXISTS) {
-      ForwardToRunningInstance(FindDeepLinkArg(command_line_arguments));
+      const std::string link = FindDeepLinkArg(command_line_arguments);
+      const bool delivered = ForwardToRunningInstance(link);
       ::CloseHandle(instance_mutex);
+      if (!delivered && !link.empty()) {
+        ::MessageBoxW(
+            nullptr,
+            L"MimoX did not respond in time to open the link. Please bring MimoX to the foreground and try again.",
+            kMainWindowTitle, MB_OK | MB_ICONWARNING);
+        return EXIT_FAILURE;
+      }
       return EXIT_SUCCESS;
     }
+    ready_event = ::CreateEventW(nullptr, TRUE, FALSE, kReadyEventName);
   }
 
   // Initialize COM, so that it is available for use in the library and/or
@@ -115,10 +146,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   const wchar_t* title = is_demo ? L"MimoX (Demo)" : kMainWindowTitle;
   if (!window.Create(title, origin, size)) {
     ::CoUninitialize();
+    if (ready_event != nullptr) {
+      ::CloseHandle(ready_event);
+    }
     if (instance_mutex != nullptr) {
       ::CloseHandle(instance_mutex);
     }
     return EXIT_FAILURE;
+  }
+  if (ready_event != nullptr) {
+    ::SetEvent(ready_event);
   }
   window.SetQuitOnClose(true);
 
@@ -129,6 +166,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   }
 
   ::CoUninitialize();
+  if (ready_event != nullptr) {
+    ::CloseHandle(ready_event);
+  }
   if (instance_mutex != nullptr) {
     ::CloseHandle(instance_mutex);
   }

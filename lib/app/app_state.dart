@@ -268,6 +268,7 @@ class AppState extends ChangeNotifier {
       return false;
     }
     gen = out.gen;
+    _cardVersion++;
     await _attach();
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
@@ -515,7 +516,7 @@ class AppState extends ChangeNotifier {
     nodeByName = {for (final e in g.nodeIdByName.entries) if (byId[e.value] != null) e.key: byId[e.value]!};
   }
 
-  Future<void> refreshGroups() async {
+  Future<void> refreshGroups({bool syncCardPick = true}) async {
     final a = api;
     if (a == null) return;
     final (g, d) = await a.proxies();
@@ -524,29 +525,75 @@ class AppState extends ChangeNotifier {
     _syncCard();
     notifyListeners();
     // A node chosen on the notification card becomes the stored choice
-    // (and wins over one a reconnect restored meanwhile).
+    // (only when it belongs to this profile and snapshot version, and acked
+    // only after persistence succeeds).
     final c = core;
-    if (c is AndroidCore) {
-      final pick = await c.takeCardPick();
-      final grp = pick == null ? null : groups.where((x) => x.name == pick.group).firstOrNull;
-      if (pick != null && grp != null && grp.members.contains(pick.node)) await select(pick.group, pick.node);
+    if (syncCardPick && c is AndroidCore) {
+      final pick = await c.peekCardPick();
+      if (pick != null) {
+        final curProfile = active?.id;
+        final matchesProfile = pick.profileId == curProfile && pick.version == _cardVersion;
+        if (!matchesProfile) {
+          await c.ackCardPick(pick.seq);
+          return;
+        }
+        final grp = groups.where((x) => x.name == pick.group).firstOrNull;
+        final resolved = (pick.nodeId != null ? gen?.nameByNodeId[pick.nodeId] : null) ?? pick.node;
+        if (grp == null || !grp.members.contains(resolved)) {
+          await c.ackCardPick(pick.seq);
+          return;
+        }
+        await _persistSelection(active!, pick.group, resolved, applyApi: grp.now != resolved);
+        await c.ackCardPick(pick.seq);
+      }
     }
   }
 
   String? _cardSent;
+  int _cardVersion = 0;
 
   /// Android: the notification card switches nodes in the exit group (its
   /// own node members, not sub-groups or DIRECT / REJECT).
   void _syncCard() {
     final c = core;
     if (c is! AndroidCore) return;
+    final p = active;
     final g = primaryGroup;
     final names = {for (final x in groups) x.name};
     final nodes = g == null ? const <String>[] : [for (final m in g.members) if (!names.contains(m) && !builtinOutbounds.contains(m)) m];
-    final key = g == null || nodes.isEmpty ? '' : '${g.name}\n${nodes.join('\n')}';
+    final nodeIds = [for (final m in nodes) gen?.nodeIdByName[m] ?? -1];
+    final key = p == null || g == null || nodes.isEmpty
+        ? ''
+        : '${p.id}/$_cardVersion/${g.name}\n${nodes.join('\n')}\n${nodeIds.join(',')}';
     if (key == _cardSent) return;
     _cardSent = key;
-    c.setCard(key.isEmpty ? null : g!.name, nodes);
+    c.setCard(
+      key.isEmpty ? null : g!.name,
+      nodes,
+      profileId: p?.id ?? -1,
+      version: _cardVersion,
+      nodeIds: nodeIds,
+    );
+  }
+
+  Future<bool> _persistSelection(Profile p, String group, String member, {bool applyApi = true}) async {
+    final a = api;
+    if (a == null) return false;
+    if (applyApi) {
+      try {
+        await a.select(group, member);
+      } on MihomoApiException catch (e) {
+        lastError = tr('选择失败：{0}', [e.message]);
+        notifyListeners();
+        return false;
+      }
+    }
+    final id = gen?.nodeIdByName[member];
+    final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
+    final auto = groups.where((g) => g.name == group).firstOrNull?.isAuto ?? false;
+    await repo.saveSelection(p.id, group, ref, fixed: auto);
+    await refreshGroups(syncCardPick: false);
+    return true;
   }
 
   /// SPEC §3.6: select through the API and remember the choice by node id.
@@ -556,18 +603,10 @@ class AppState extends ChangeNotifier {
     final p = active;
     if (p == null) return;
     if (a == null) return _selectOffline(p, group, member);
-    try {
-      await a.select(group, member);
-    } on MihomoApiException catch (e) {
-      lastError = tr('选择失败：{0}', [e.message]);
-      notifyListeners();
-      return;
-    }
-    final id = gen?.nodeIdByName[member];
-    final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
-    final auto = groups.where((g) => g.name == group).firstOrNull?.isAuto ?? false;
-    await repo.saveSelection(p.id, group, ref, fixed: auto);
-    await refreshGroups();
+    // An explicit in-app selection supersedes any older unread notification card tap.
+    final c = core;
+    if (c is AndroidCore) await c.ackCardPick(null);
+    await _persistSelection(p, group, member, applyApi: true);
   }
 
   /// Not connected: remember the choice (connecting applies it through
@@ -929,10 +968,14 @@ class AppState extends ChangeNotifier {
         // what the core really uses.
         final prevId = active?.id;
         final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
-        Future<void> rollback() async {
+        final prevGen = gen;
+        Future<void> rollback({bool reloadCore = false}) async {
           if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
           if (prevId != null) await repo.setActive(prevId);
           await refreshProfiles();
+          if (reloadCore && core.isRunning) {
+            await _apply();
+          }
         }
 
         if (id == libraryId) await repo.setSolo(id, solo);
@@ -954,7 +997,11 @@ class AppState extends ChangeNotifier {
           }
           ok = await _apply();
         } catch (_) {
-          if (wasRunning) await rollback();
+          if (wasRunning) {
+            // If _apply already switched the core (gen changed), reload the
+            // previous profile back into the core so UI/DB and core stay aligned.
+            await rollback(reloadCore: !identical(gen, prevGen));
+          }
           rethrow;
         }
         if (!ok && wasRunning) {
@@ -1014,16 +1061,22 @@ class AppState extends ChangeNotifier {
   /// Failures stay on the card (`last_error`); nothing running is touched.
   Future<void> runAutoUpdate() async {
     if (!settings.autoUpdate || busy) return;
+    final gen = repo.generation;
     final due = await repo.dueSubscriptions(DateTime.now());
     var touchedActive = false;
     for (final p in due) {
+      if (repo.generation != gen) return;
       try {
         await repo.refreshSubscription(p.id, viaProxy: _viaProxy);
+        if (repo.generation != gen) return;
         touchedActive |= await _affectsActive(p.id);
+      } on StaleRefreshException {
+        return;
       } catch (_) {
         // recorded in last_error by the repo
       }
     }
+    if (repo.generation != gen) return;
     if (due.isNotEmpty) await refreshProfiles();
     if (touchedActive) await reapply();
   }
@@ -1293,6 +1346,7 @@ class AppState extends ChangeNotifier {
 
   /// Replaces everything with the backup. The core is stopped first.
   Future<void> restore(BackupContents c) => _guard(() async {
+        repo.invalidateInFlight();
         if (_sysProxyPort != null) {
           try {
             await core.setSystemProxy(false);
@@ -1306,10 +1360,15 @@ class AppState extends ChangeNotifier {
         }
         await ensureGeodata(mihomoHome(this));
         await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
+        repo.invalidateInFlight();
+        if (core is AndroidCore) {
+          await (core as AndroidCore).clearSnapshot();
+        }
         applier.xrayPorts.reset();
         _tunPorts.reset();
         _xrayTriedAt.clear();
         _cardSent = null;
+        _cardVersion++;
         gen = null;
         libraryId = await repo.libraryId();
         await refreshProfiles();

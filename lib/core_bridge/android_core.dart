@@ -76,10 +76,26 @@ class AndroidCore extends CoreController {
   @override
   bool get supportsPerApp => true;
 
+  /// Invalidates cached native VPN config/options so tile/boot never start a
+  /// stale pre-restore snapshot.
+  Future<void> clearSnapshot() => _method.invokeMethod('clearSnapshot').catchError((_) => null);
+
   /// The notification card's ◀ ▶ cycle through [nodes] of [group] (null:
   /// no buttons). Read by the VPN process, so it works with the app closed.
-  Future<void> setCard(String? group, List<String> nodes) =>
-      _method.invokeMethod('setCard', {'group': group, 'nodes': nodes}).catchError((_) => null);
+  Future<void> setCard(
+    String? group,
+    List<String> nodes, {
+    int profileId = -1,
+    int version = 0,
+    List<int> nodeIds = const [],
+  }) =>
+      _method.invokeMethod('setCard', {
+        'profileId': profileId,
+        'version': version,
+        'group': group,
+        'nodes': nodes,
+        'nodeIds': nodeIds,
+      }).catchError((_) => null);
 
   /// The notification as a media card (default: pinned to the first page
   /// of the shade, ⏮ ⏭ switch nodes, the middle button connects /
@@ -87,12 +103,22 @@ class AndroidCore extends CoreController {
   Future<bool> mediaCard() async => await _method.invokeMethod<bool>('mediaCard') ?? true;
   Future<void> setMediaCard(bool on) => _method.invokeMethod('setMediaCard', {'on': on});
 
-  /// The node last chosen on the notification card (taken: asked once).
-  Future<({String group, String node})?> takeCardPick() async {
-    final m = await _method.invokeMapMethod<String, Object?>('takeCardPick').catchError((_) => null);
+  /// Reads the pending notification-card pick without deleting it yet.
+  Future<({int profileId, int version, String group, String node, int? nodeId, int seq})?> peekCardPick() async {
+    final m = await _method.invokeMapMethod<String, Object?>('peekCardPick').catchError((_) => null);
     final g = m?['group'], n = m?['node'];
-    return g is String && n is String && g.isNotEmpty && n.isNotEmpty ? (group: g, node: n) : null;
+    if (g is! String || n is! String || g.isEmpty || n.isEmpty) return null;
+    final pid = (m?['profileId'] as num?)?.toInt() ?? -1;
+    final ver = (m?['version'] as num?)?.toInt() ?? 0;
+    final nid = (m?['nodeId'] as num?)?.toInt();
+    final seq = (m?['seq'] as num?)?.toInt() ?? 0;
+    return (profileId: pid, version: ver, group: g, node: n, nodeId: nid, seq: seq);
   }
+
+  /// Clears a processed notification-card pick (matching [seq], or any pick
+  /// when [seq] is null after a newer in-app selection).
+  Future<void> ackCardPick(int? seq) =>
+      _method.invokeMethod('ackCardPick', {'seq': seq}).catchError((_) => null);
 
   /// 开机自动连接 (a flag the boot receiver reads).
   Future<bool> bootConnect() async => await _method.invokeMethod<bool>('bootConnect') ?? false;

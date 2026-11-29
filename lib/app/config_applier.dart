@@ -136,8 +136,26 @@ class ConfigApplier {
           .write(const AppliedConfigsCompanion(status: Value('superseded')));
       await _setStatus(rowId, 'last_good');
     });
-    await restoreSelections(api!, profileId, gen);
-    api.close();
+    // The new config is already live and committed above (with x-mimox-select
+    // applied inside the core). Synchronizing remaining selections via REST is
+    // best-effort and retried once so a transient API error cannot throw past
+    // the commit point and desync UI/DB from the running core.
+    try {
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          await restoreSelections(api!, profileId, gen);
+          break;
+        } catch (e) {
+          if (attempt == 0) {
+            await Future<void>.delayed(const Duration(milliseconds: 200));
+            continue;
+          }
+          warnings.add(tr('恢复策略组选择失败：{0}', ['$e']));
+        }
+      }
+    } finally {
+      api!.close();
+    }
     return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
   }
 

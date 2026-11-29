@@ -325,3 +325,14 @@ func TestConnsFromProcessProxy(t *testing.T) {
 		t.Fatalf("conns: %+v", r.Conns)
 	}
 }
+
+func TestStatusReportsBuildVersion(t *testing.T) {
+	prev := BuildVersion
+	BuildVersion = "0.7.8"
+	t.Cleanup(func() { BuildVersion = prev })
+	h := &Handler{Engine: &fakeEngine{}}
+	r := h.Handle(Request{Cmd: "status"})
+	if !r.OK || r.Version != Version || r.Build != "0.7.8" {
+		t.Fatalf("unexpected status response: %+v", r)
+	}
+}

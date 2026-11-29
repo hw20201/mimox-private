@@ -51,6 +51,7 @@ Future<void> main(List<String> args) async {
     unawaited(state.refreshTunStatus());
   }
   if (!demoMode) {
+    if (DesktopShell.supported) unawaited(UrlSchemes.ensureRegistered());
     await DeepLinks.instance.init(
       args: args,
       onActivate: () async {

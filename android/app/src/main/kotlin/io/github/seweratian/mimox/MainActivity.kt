@@ -224,18 +224,53 @@ class MainActivity : FlutterActivity() {
                 if (call.argument<Boolean>("on") == true) f.delete() else f.writeText("1")
                 result.success(null)
             }
+            "clearSnapshot" -> {
+                runCatching { CoreProtocol.configFile(this).delete() }
+                runCatching { CardNodes.file(this).delete() }
+                runCatching { CardNodes.pickFile(this).delete() }
+                runCatching { CoreProtocol.lastStart(this).edit().clear().commit() }
+                runCatching {
+                    startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_CLEAR_SNAPSHOT))
+                }
+                result.success(null)
+            }
+            "peekCardPick" -> {
+                val pick = CardNodes.peekPick(this)
+                result.success(
+                    pick?.let {
+                        mapOf(
+                            "profileId" to it.profileId,
+                            "version" to it.version,
+                            "group" to it.group,
+                            "node" to it.node,
+                            "nodeId" to it.nodeId,
+                            "seq" to it.seq,
+                        )
+                    }
+                )
+            }
+            "ackCardPick" -> {
+                val seq = call.argument<Number>("seq")?.toLong()
+                CardNodes.ackPick(this, seq)
+                result.success(null)
+            }
             "takeCardPick" -> {
-                val f = CardNodes.pickFile(this)
-                val pick = runCatching { org.json.JSONObject(f.readText()) }.getOrNull()
-                f.delete()
-                result.success(pick?.let { mapOf("group" to it.optString("group"), "node" to it.optString("node")) })
+                val pick = CardNodes.peekPick(this)
+                if (pick != null) CardNodes.ackPick(this, pick.seq)
+                result.success(pick?.let { mapOf("group" to it.group, "node" to it.node) })
             }
             "setCard" -> {
+                val profileId = call.argument<Int>("profileId") ?: -1
+                val version = call.argument<Int>("version") ?: 0
                 val group = call.argument<String>("group")
                 val nodes = call.argument<List<String>>("nodes") ?: emptyList()
+                val nodeIds = call.argument<List<Int>>("nodeIds") ?: emptyList()
                 runCatching {
-                    if (group == null) CardNodes.file(this).delete()
-                    else CardNodes.save(this, group, nodes)
+                    if (group == null) {
+                        CardNodes.file(this).delete()
+                    } else {
+                        CardNodes.save(this, profileId, version, group, nodes, nodeIds)
+                    }
                 }
                 result.success(null)
             }

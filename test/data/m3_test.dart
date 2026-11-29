@@ -411,8 +411,9 @@ function main(config, profileName) {
     final home2 = Directory('${tmp2.path}/mihomo');
     try {
       final c = readBackup(File('${tmp.path}/back.zip').readAsBytesSync());
+      final subRow = await (db.select(db.profiles)..where((p) => p.id.equals(sub))).getSingle();
       expect(c.settings, {'ui.lang': 'en'});
-      expect(c.files.keys, containsAll(['mihomo/ruleset/ads.mrs', 'raw/$sub.txt']));
+      expect(c.files.keys, containsAll(['mihomo/ruleset/ads.mrs', subRow.rawRelPath!]));
       expect(c.files.keys, isNot(contains('mihomo/GeoSite.dat')));
       await restoreBackup(c, db: db2, dataDir: tmp2, mihomoHome: home2);
       expect(File('${home2.path}/ruleset/ads.mrs').readAsStringSync(), 'rules');

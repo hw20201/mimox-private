@@ -140,3 +140,43 @@ class Autostart {
     return r.exitCode == 0 ? null : '${r.stderr}'.trim();
   }
 }
+
+/// Ensures Windows per-user URL scheme handlers exist after an in-app ZIP
+/// upgrade (from pre-0.7.7) or moved portable folder (SPEC F-IMP-7).
+/// Never overwrites another client's `clash://` handler.
+class UrlSchemes {
+  static Future<void> ensureRegistered() async {
+    if (!Platform.isWindows) return;
+    final exe = Platform.resolvedExecutable;
+    if (exe.isEmpty) return;
+    await _ensure('mimox', 'URL:MimoX Protocol', exe, overwriteOther: true);
+    await _ensure('clash', 'URL:Clash Protocol', exe, overwriteOther: false);
+  }
+
+  static Future<void> _ensure(
+    String scheme,
+    String desc,
+    String exe, {
+    required bool overwriteOther,
+  }) async {
+    final base = 'HKCU\\Software\\Classes\\$scheme';
+    final cmdKey = '$base\\shell\\open\\command';
+    final wantCmd = '"$exe" "%1"';
+    try {
+      final q = await Process.run('reg', ['query', cmdKey, '/ve']);
+      if (q.exitCode == 0) {
+        final out = '${q.stdout}';
+        if (out.toLowerCase().contains(wantCmd.toLowerCase())) return;
+        if (!overwriteOther && !out.toLowerCase().contains('mimox.exe')) {
+          return; // preserve another Clash client's registration
+        }
+      }
+      await Process.run('reg', ['add', base, '/ve', '/t', 'REG_SZ', '/d', desc, '/f']);
+      await Process.run('reg', ['add', base, '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f']);
+      await Process.run('reg', ['add', '$base\\DefaultIcon', '/ve', '/t', 'REG_SZ', '/d', '"$exe",0', '/f']);
+      await Process.run('reg', ['add', cmdKey, '/ve', '/t', 'REG_SZ', '/d', wantCmd, '/f']);
+    } catch (_) {
+      // Never block app startup on registry errors.
+    }
+  }
+}

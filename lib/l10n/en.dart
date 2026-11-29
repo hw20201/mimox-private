@@ -1193,4 +1193,5 @@ const en = <String, String>{
   '外部链接「{0}」': 'External link "{0}"',
   '进程代理没有启动，请检查 MimoX 服务状态': 'Process proxy did not start; check the MimoX service status',
   'TUN 没有启动，请检查 MimoX 服务状态': 'TUN did not start; check the MimoX service status',
+  '恢复策略组选择失败：{0}': 'Could not restore group selections: {0}',
 };

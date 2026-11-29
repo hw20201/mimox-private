@@ -30,6 +30,8 @@ type Response struct {
 	// Why the TUN stopped by itself, if it did (core gone).
 	Stopped string `json:"stopped,omitempty"`
 	Version string `json:"version,omitempty"`
+	// Build is the app version this service binary was built from (set via ldflags).
+	Build string `json:"build,omitempty"`
 	// Process proxy (M6a): running, and its counters (§6.5.9).
 	Proxify bool             `json:"proxify,omitempty"`
 	Stats   map[string]int64 `json:"stats,omitempty"`
@@ -63,8 +65,12 @@ type Engine interface {
 	Stop()
 }
 
-// Version of the pipe protocol / service.
+// Version of the pipe protocol.
 const Version = "5"
+
+// BuildVersion is the MimoX release version this service binary was built with
+// (injected via -ldflags "-X github.com/seweratian/mimox/core/svc.BuildVersion=…").
+var BuildVersion = ""
 
 // Handler holds the service state.
 type Handler struct {
@@ -106,7 +112,7 @@ func (h *Handler) Handle(r Request) Response {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	resp := func(err error) Response {
-		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version, Proxify: h.preq != nil}
+		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version, Build: BuildVersion, Proxify: h.preq != nil}
 		if h.req != nil {
 			out.Rules = len(h.req.Rules)
 			out.Only = h.req.Only

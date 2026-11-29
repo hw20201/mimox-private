@@ -3,6 +3,7 @@ package io.github.seweratian.mimox.core
 import android.content.Context
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -16,27 +17,103 @@ import java.net.URLEncoder
  * own selection.
  */
 object CardNodes {
-    data class Card(val group: String, val nodes: List<String>)
+    data class Card(
+        val profileId: Int,
+        val version: Int,
+        val group: String,
+        val nodes: List<String>,
+        val nodeIds: List<Int>,
+    )
+
+    data class Pick(
+        val profileId: Int,
+        val version: Int,
+        val group: String,
+        val node: String,
+        val nodeId: Int?,
+        val seq: Long,
+    )
 
     fun file(ctx: Context) = File(CoreProtocol.runDir(ctx), "card.json")
 
     /**
-     * The last node chosen on the card ({group, node}), for the app to save
-     * as the user's choice: otherwise its stored choice would come back at
-     * the next reload (review 0.7.5 #11).
+     * The last node chosen on the card ({profileId, version, group, node,
+     * nodeId, seq}), for the app to save as the user's choice: otherwise its
+     * stored choice would come back at the next reload (review 0.7.5 #11).
      */
     fun pickFile(ctx: Context) = File(CoreProtocol.runDir(ctx), "card-pick.json")
 
-    fun save(ctx: Context, group: String, nodes: List<String>) {
-        val j = JSONObject().put("group", group).put("nodes", org.json.JSONArray(nodes))
+    fun save(
+        ctx: Context,
+        profileId: Int,
+        version: Int,
+        group: String,
+        nodes: List<String>,
+        nodeIds: List<Int>,
+    ) {
+        val j = JSONObject()
+            .put("profileId", profileId)
+            .put("version", version)
+            .put("group", group)
+            .put("nodes", JSONArray(nodes))
+            .put("nodeIds", JSONArray(nodeIds))
         file(ctx).writeText(j.toString())
     }
 
     fun load(ctx: Context): Card? = runCatching {
         val j = JSONObject(file(ctx).readText())
         val a = j.getJSONArray("nodes")
-        Card(j.getString("group"), List(a.length()) { a.getString(it) })
+        val ids = j.optJSONArray("nodeIds")
+        Card(
+            profileId = j.optInt("profileId", -1),
+            version = j.optInt("version", 0),
+            group = j.getString("group"),
+            nodes = List(a.length()) { a.getString(it) },
+            nodeIds = if (ids != null && ids.length() == a.length()) {
+                List(ids.length()) { ids.optInt(it, -1) }
+            } else {
+                List(a.length()) { -1 }
+            },
+        )
     }.getOrNull()
+
+    fun peekPick(ctx: Context): Pick? = runCatching {
+        val f = pickFile(ctx)
+        if (!f.exists()) return@runCatching null
+        val j = JSONObject(f.readText())
+        val group = j.optString("group")
+        val node = j.optString("node")
+        if (group.isEmpty() || node.isEmpty()) return@runCatching null
+        val nid = j.optInt("nodeId", -1)
+        Pick(
+            profileId = j.optInt("profileId", -1),
+            version = j.optInt("version", 0),
+            group = group,
+            node = node,
+            nodeId = if (nid > 0) nid else null,
+            seq = j.optLong("seq", 0L),
+        )
+    }.getOrNull()
+
+    /**
+     * Clears the pending card pick. When [expectedSeq] is non-null, only clears
+     * if the file still holds that exact pick (so a newer tap on the card while
+     * the app was syncing is preserved).
+     */
+    fun ackPick(ctx: Context, expectedSeq: Long?) {
+        runCatching {
+            val f = pickFile(ctx)
+            if (!f.exists()) return
+            if (expectedSeq == null) {
+                f.delete()
+                return
+            }
+            val cur = peekPick(ctx)
+            if (cur == null || cur.seq == expectedSeq) {
+                f.delete()
+            }
+        }
+    }
 
     /** The group's current choice, or null when the core does not answer. */
     fun now(ctx: Context, secret: String, group: String): String? =
@@ -51,9 +128,26 @@ object CardNodes {
         val cur = c.nodes.indexOf(now(ctx, secret, c.group))
         val i = if (cur < 0) (if (delta > 0) 0 else c.nodes.size - 1) else Math.floorMod(cur + delta, c.nodes.size)
         val name = c.nodes[i]
+        val nodeId = c.nodeIds.getOrNull(i)?.takeIf { it > 0 }
         val body = JSONObject().put("name", name).toString()
         if (request(ctx, secret, "PUT", "/proxies/" + enc(c.group), body) == null) return null
-        runCatching { pickFile(ctx).writeText(JSONObject().put("group", c.group).put("node", name).toString()) }
+        runCatching {
+            val prevSeq = peekPick(ctx)?.seq ?: 0L
+            val nextSeq = maxOf(System.currentTimeMillis(), prevSeq + 1L)
+            val pick = JSONObject()
+                .put("profileId", c.profileId)
+                .put("version", c.version)
+                .put("group", c.group)
+                .put("node", name)
+                .put("seq", nextSeq)
+            if (nodeId != null) pick.put("nodeId", nodeId)
+            val tmp = File(CoreProtocol.runDir(ctx), "card-pick.json.tmp")
+            tmp.writeText(pick.toString())
+            if (!tmp.renameTo(pickFile(ctx))) {
+                pickFile(ctx).writeText(pick.toString())
+                tmp.delete()
+            }
+        }
         return name
     }
 

@@ -287,4 +287,29 @@ func TestURLSchemeCommandMatching(t *testing.T) {
 	if commandOwnedByExe(`"C:\Program Files\Clash Verge\clash-verge.exe" "%1"`, exe) {
 		t.Error("must not claim another app's clash:// registration")
 	}
+	if !isMimoXCommand(cmd) {
+		t.Error("expected MimoX command to be detected")
+	}
+	if isMimoXCommand(`"C:\Program Files\Clash Verge\clash-verge.exe" "%1"`) {
+		t.Error("must not treat another client as MimoX")
+	}
+}
+
+func TestManifestHandlesUTF8BOMAndUnicode(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "MimoX")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bom := []byte{0xEF, 0xBB, 0xBF}
+	body := append(bom, []byte("mimox.exe\r\n资料\\测试.txt\r\nuninstall.exe\r\n")...)
+	if err := os.WriteFile(filepath.Join(dir, manifestName), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	files, ok := installedFiles(dir)
+	if !ok {
+		t.Fatal("failed to read BOM manifest")
+	}
+	if len(files) < 3 || files[0] != "mimox.exe" || files[1] != `资料\测试.txt` {
+		t.Fatalf("unexpected manifest entries: %#v", files)
+	}
 }

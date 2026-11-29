@@ -3,6 +3,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 
+import '../app/updater.dart' show compareVersions;
+import '../app/version.dart';
 import '../l10n/l10n.dart';
 import 'desktop_core.dart';
 
@@ -14,6 +16,7 @@ class TunStatus {
     this.proxify = false,
     this.only = false,
     this.version = 0,
+    this.build,
     this.stats = const {},
     this.rules = 0,
     this.error,
@@ -35,16 +38,31 @@ class TunStatus {
   /// new adapters taken over, a full NAT drops instead of passing).
   final int version;
 
+  /// The MimoX build version embedded in the installed service binary
+  /// (null/empty on services built before 0.7.8).
+  final String? build;
+
   /// Engine of the running process proxy ('ndis').
   final String? engine;
 
   /// The Windows Packet Filter driver answers the service (version 4).
   final bool ndis;
 
-  /// This app needs at least this service version; older ones are
-  /// reinstalled from the app's folder.
+  /// This app needs at least this service protocol version; older protocols
+  /// or older service builds are reinstalled from the app's folder.
   static const wantVersion = 5;
-  bool get outdated => installed && version < wantVersion;
+
+  /// True when the installed service has an older protocol version or was
+  /// built from an older MimoX release than [expectedBuild].
+  bool isOutdated({String expectedBuild = appVersion}) {
+    if (!installed) return false;
+    if (version < wantVersion) return true;
+    final b = build?.trim();
+    if (b == null || b.isEmpty) return true;
+    return compareVersions(b, expectedBuild) < 0;
+  }
+
+  bool get outdated => isOutdated();
   final Map<String, int> stats;
   final int rules;
   final String? error;
@@ -149,6 +167,7 @@ class TunService {
           proxify: j['proxify'] == true,
           only: j['only'] == true,
           version: int.tryParse('${j['version'] ?? 0}') ?? 0,
+          build: j['build'] as String?,
           stats: {for (final e in ((j['stats'] as Map?) ?? const {}).entries) '${e.key}': (e.value as num).toInt()},
           rules: (j['rules'] as num?)?.toInt() ?? 0,
           error: j['ok'] == true ? null : j['error'] as String?,

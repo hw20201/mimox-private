@@ -13,6 +13,8 @@
 
 inline constexpr wchar_t kSingleInstanceMutex[] =
     L"Local\\io.github.seweratian.mimox.single_instance";
+inline constexpr wchar_t kReadyEventName[] =
+    L"Local\\io.github.seweratian.mimox.ready";
 inline constexpr wchar_t kMainWindowTitle[] = L"MimoX";
 inline constexpr ULONG_PTR kCopyDataActivate = 0x4D494D01;
 inline constexpr ULONG_PTR kCopyDataDeepLink = 0x4D494D02;

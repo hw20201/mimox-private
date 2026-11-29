@@ -170,6 +170,19 @@ class CoreVpnService : VpnService() {
                     stopSelf()
                 }
             }
+            CoreProtocol.ACTION_CLEAR_SNAPSHOT -> {
+                CoreProtocol.configFile(this).delete()
+                CardNodes.file(this).delete()
+                CardNodes.pickFile(this).delete()
+                CoreProtocol.lastStart(this).edit().clear().commit()
+                cardNode = null
+                if (state == State.IDLE || state == State.ERROR) {
+                    getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+                    session?.isActive = false
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
             // Restarted by the system with a null intent: nothing to resume yet (M0).
             else -> if (state == State.IDLE) stopSelf()
         }

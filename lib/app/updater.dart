@@ -169,8 +169,14 @@ param([string]$Zip, [string]$Dest, [int]$AppPid, [string]$Exe)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $log = Join-Path (Split-Path -Parent $Zip) 'mimox-update.log'
-function Log([string]$m) { Add-Content -LiteralPath $log -Encoding UTF8 -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) }
-Set-Content -LiteralPath $log -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update ' + $Zip + ' -> ' + $Dest)
+$utf8NoBom = New-Object System.Text.UTF8Encoding $false
+function Log([string]$m) {
+  $line = (Get-Date -Format 'HH:mm:ss') + ' ' + $m + "`r`n"
+  for ($i = 0; $i -lt 5; $i++) {
+    try { [IO.File]::AppendAllText($log, $line, $utf8NoBom); return } catch { Start-Sleep -Milliseconds 50 }
+  }
+}
+[IO.File]::WriteAllText($log, ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' update ' + $Zip + ' -> ' + $Dest + "`r`n"), $utf8NoBom)
 try {
   $tmp = Join-Path $env:TEMP ('mimox-update-' + [guid]::NewGuid())
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -196,32 +202,104 @@ try {
   Start-Sleep -Milliseconds 800
   $unpacked = Get-ChildItem -LiteralPath $tmp -Recurse -File
   Log ('unpacked ' + $unpacked.Count + ' files')
-  $destClean = $Dest.TrimEnd('\')
-  robocopy $tmp $destClean /E /R:10 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
-  $rc = $LASTEXITCODE
-  if ($rc -ge 8) { throw ('copying into ' + $Dest + ' failed (robocopy ' + $rc + ')') }
-  $manifest = Join-Path $Dest '.mimox-files'
+  $destClean = (Get-Item -LiteralPath $Dest).FullName.TrimEnd('\')
+  $tmpPrefix = (Get-Item -LiteralPath $tmp).FullName.TrimEnd('\') + '\'
+  $backup = Join-Path $env:TEMP ('mimox-backup-' + [guid]::NewGuid())
+  $created = New-Object System.Collections.Generic.List[string]
+  $backedUp = $false
+  $manifest = Join-Path $destClean '.mimox-files'
+  $manifestBackedUp = $false
+  New-Item -ItemType Directory -Force -Path $backup | Out-Null
+  $bakPrefix = (Get-Item -LiteralPath $backup).FullName.TrimEnd('\') + '\'
+  foreach ($f in $unpacked) {
+    $rel = $f.FullName.Substring($tmpPrefix.Length)
+    $dstFile = Join-Path $destClean $rel
+    if (Test-Path -LiteralPath $dstFile -PathType Leaf) {
+      $bakFile = Join-Path $backup $rel
+      $bakDir = Split-Path -Parent $bakFile
+      if (-not (Test-Path -LiteralPath $bakDir)) { New-Item -ItemType Directory -Force -Path $bakDir | Out-Null }
+      [IO.File]::Copy($dstFile, $bakFile, $true)
+    } else {
+      $created.Add($rel)
+    }
+  }
+  if (Test-Path -LiteralPath $manifest -PathType Leaf) {
+    [IO.File]::Copy($manifest, (Join-Path $backup '.mimox-files'), $true)
+    $manifestBackedUp = $true
+  }
+  $backedUp = $true
+  foreach ($f in $unpacked) {
+    $rel = $f.FullName.Substring($tmpPrefix.Length)
+    $dstFile = Join-Path $destClean $rel
+    $dstDir = Split-Path -Parent $dstFile
+    if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+    $copied = $false
+    $lastErr = $null
+    for ($try = 0; $try -lt 8; $try++) {
+      try {
+        [IO.File]::Copy($f.FullName, $dstFile, $true)
+        $copied = $true
+        break
+      } catch {
+        $lastErr = $_.Exception.Message
+        Start-Sleep -Milliseconds 250
+      }
+    }
+    if (-not $copied) { throw ('copying ' + $rel + ' failed: ' + $lastErr) }
+  }
+  foreach ($required in 'mimox.exe', 'data/app.so') {
+    if (-not (Test-Path -LiteralPath (Join-Path $destClean $required) -PathType Leaf)) {
+      throw ('verification failed: missing ' + $required)
+    }
+  }
   if (Test-Path -LiteralPath $manifest -PathType Leaf) {
     try {
       $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
       $lines = New-Object System.Collections.Generic.List[string]
-      foreach ($l in Get-Content -LiteralPath $manifest) {
-        $t = $l.Trim()
+      foreach ($l in [IO.File]::ReadAllLines($manifest, [Text.Encoding]::UTF8)) {
+        $t = $l.TrimStart([char]0xFEFF).Trim()
         if ($t -and $seen.Add($t)) { $lines.Add($t) }
       }
-      $tmpPrefix = $tmp.TrimEnd('\') + '\'
       foreach ($f in $unpacked) {
         $rel = $f.FullName.Substring($tmpPrefix.Length)
         if ($rel -and $seen.Add($rel)) { $lines.Add($rel) }
       }
-      Set-Content -LiteralPath $manifest -Encoding UTF8 -Value $lines
+      $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+      [IO.File]::WriteAllLines($manifest, $lines, $utf8NoBom)
     } catch {}
   }
   Log 'OK'
 } catch {
   Log ('FAILED: ' + $_.Exception.Message)
+  if ($backedUp) {
+    Log 'rolling back'
+    try {
+      foreach ($rel in $created) {
+        $p = Join-Path $destClean $rel
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+          Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        }
+      }
+      foreach ($bf in Get-ChildItem -LiteralPath $backup -Recurse -File) {
+        $rel = $bf.FullName.Substring($bakPrefix.Length)
+        $dstFile = Join-Path $destClean $rel
+        try {
+          $dstDir = Split-Path -Parent $dstFile
+          if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+          [IO.File]::Copy($bf.FullName, $dstFile, $true)
+        } catch {}
+      }
+      if ($manifestBackedUp -and (Test-Path -LiteralPath (Join-Path $backup '.mimox-files') -PathType Leaf)) {
+        [IO.File]::Copy((Join-Path $backup '.mimox-files'), $manifest, $true)
+      }
+      Log 'rolled back'
+    } catch {
+      Log ('rollback warning: ' + $_.Exception.Message)
+    }
+  }
 } finally {
   if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($backup -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($restart) {
   try {
