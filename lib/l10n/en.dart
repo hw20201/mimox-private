@@ -994,7 +994,7 @@ const en = <String, String>{
   'TUN 和进程代理由一个受限的 Windows 服务运行，它只接受你这个账户的几条固定命令。安装时 Windows 会弹出一次管理员授权。': 'TUN and the process proxy run in a restricted Windows service that accepts only a few fixed commands from your account. Windows asks for administrator approval once while installing.',
   '「始终开启的 VPN」和「屏蔽未使用 VPN 的连接」在系统里设置': '"Always-on VPN" and "Block connections without VPN" are set in the system',
   '下一步': 'Next',
-  '下拉通知栏就能连接 / 断开，不用打开 MimoX': 'Connect / disconnect from the notification shade without opening MimoX',
+  '下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX': 'Toggle VPN or switch nodes via a popup from Control Center without opening MimoX',
   '从剪贴板导入了 {0} 个已安装的应用': 'Imported {0} installed apps from the clipboard',
   '例如游戏总是走「游戏」组': 'e.g. games always use the "Games" group',
   '允许应用绕过 VPN': 'Allow apps to bypass the VPN',
@@ -1136,7 +1136,6 @@ const en = <String, String>{
   '系统不允许后台连接时，点开关会打开 MimoX 并自动连接。': 'If the system blocks connecting in the background, the tile opens MimoX and connects.',
   '系统没有弹出添加提示，请按下面的步骤手动添加': 'The system showed no prompt. Add the tile with the steps below.',
   '请在应用设置里把 MimoX 的电池使用设为「无限制」。': 'In app settings, set MimoX battery use to Unrestricted.',
-  '请系统添加快捷开关': 'Ask the system to add the tile',
   '这类系统默认不让后台应用被唤醒，快捷开关点了会没反应。请在「自启动」里允许 MimoX，并把电池策略设为「无限制」。': 'This system stops background apps from waking up by default, so the tile does nothing. Allow MimoX under Auto-start and set its battery use to Unrestricted.',
   // ---- 0.6.7: Windows Packet Filter engine
   // ---- 0.6.8: Windows Packet Filter only, compact mode
@@ -1168,12 +1167,7 @@ const en = <String, String>{
   '没有找到 Windows Packet Filter 的卸载信息': 'No uninstall information found for Windows Packet Filter',
   '进程代理会停用，卸载时网卡会重新连接一两秒。以后再开进程代理时可以重新安装。': 'The process proxy stops, and network adapters reconnect for a second or two. You can install it again when you next turn on the process proxy.',
   '进程代理会停用；需要管理员授权，网络会断开一两秒': 'Stops the process proxy; needs administrator approval; the network drops for a second or two',
-  // ---- 0.7.1: media card
-  '下次连接时生效': 'Takes effect on the next connect',
-  // ---- 0.7.2: own card, focus notification
-  // ---- 0.7.3: media card or plain
-  '通知栏媒体卡片': 'Media card in the notification shade',
-  '开：像音乐播放器一样固定在通知栏第一页，⏮ ⏭ 切换节点，中间的按钮连接 / 断开。关：只显示网速的普通通知': 'On: pinned to the first page of the shade like a music player, ⏮ ⏭ switch nodes, the middle button connects / disconnects. Off: a plain notification with the speed only',
+  // ---- 0.7.1–0.7.3: notification control card (replaced by 3-way card mode in 1.0.1)
   // ---- 0.7.5: update script
   '上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。': 'The last update did not finish ({0}). Try updating again, or download the installer from GitHub.',
   // ---- 0.7.6: review fixes
@@ -1203,4 +1197,21 @@ const en = <String, String>{
   '导出诊断包': 'Export diagnostics bundle',
   '导出诊断包（.zip）': 'Export diagnostics bundle (.zip)',
   '包含脱敏后的生效配置、日志、生效记录和设备信息': 'Includes redacted running config, logs, recent applies and device info',
+  // ---- 1.0.1: native control card & node-switcher quick settings tile
+  '通知栏控制卡片': 'Notification control card',
+  '原生卡片': 'Native card',
+  '媒体卡片': 'Media card',
+  '普通通知': 'Plain',
+  '标准系统通知按钮（不抢占音乐播放器、不每秒刷新防折叠），支持断开和切换节点': 'Standard system notification actions (does not hijack media player or spam 1s updates to avoid folding); supports disconnect and node switching',
+  '固定在通知栏媒体区，⏮ ⏭ 切换节点、中间按钮连接 / 断开（会与音乐播放器共用位置）': 'Pinned in the media player slot with ⏮ ⏭ node buttons and connect / disconnect (shares space with music players)',
+  '仅显示实时网速的精简通知，断开即消失': 'Minimal speed-only notification that disappears on disconnect',
+  '通知栏样式已立即生效': 'Notification style updated',
+  '防折叠 / 通知通道设置': 'Anti-folding / notification channel settings',
+  '若被系统归入「不重要通知」或折叠，点此打开通知通道并关闭过滤 / 允许常驻': 'If folded into Unimportant Notifications, open the channel settings here to turn off filtering or allow pinning',
+  '连接 / 断开开关，已连接时副标题显示当前节点': 'Connect / disconnect toggle; subtitle shows the active node when connected',
+  '添加开关磁贴': 'Add toggle tile',
+  '切换节点': 'Switch node',
+  '在控制中心直接弹出原生列表选节点，无需跳回 App': 'Opens a native node picker right over Control Center without leaving your app',
+  '添加切节点磁贴': 'Add node-picker tile',
+  '可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。': 'You can add both the "MimoX" and "Switch node" tiles from the editor.',
 };

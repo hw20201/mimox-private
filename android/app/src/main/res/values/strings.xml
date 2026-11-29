@@ -13,5 +13,14 @@
     <string name="core_off_text">Tap Connect to use the last profile</string>
     <string name="core_prev">Previous node</string>
     <string name="core_next">Next node</string>
+    <string name="core_prev_short">Prev</string>
+    <string name="core_next_short">Next</string>
+    <string name="core_native_connected_text">Tap actions below to control</string>
     <string name="core_channel_plain">Connection speed</string>
+    <string name="node_tile_label">Switch node</string>
+    <string name="node_tile_not_connected">MimoX is not connected yet.</string>
+    <string name="node_tile_empty">No switchable nodes in the active profile.</string>
+    <string name="node_tile_open_app">Open MimoX</string>
+    <string name="node_tile_switched">Switched to %1$s</string>
+    <string name="node_tile_switch_failed">Failed to switch node</string>
 </resources>

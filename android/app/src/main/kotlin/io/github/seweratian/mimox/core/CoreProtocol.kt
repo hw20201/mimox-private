@@ -15,6 +15,8 @@ object CoreProtocol {
     const val ACTION_NODE_NEXT = "io.github.seweratian.mimox.core.NODE_NEXT"
     // Notification "隐藏": take the connect / disconnect card away.
     const val ACTION_HIDE_CARD = "io.github.seweratian.mimox.core.HIDE_CARD"
+    // UI / NodeTile -> service: rebuild notification and refresh tiles immediately.
+    const val ACTION_REFRESH_NOTIFICATION = "io.github.seweratian.mimox.core.REFRESH_NOTIFICATION"
     // Backup restore: invalidate cached config/options so tile/boot never start a pre-restore snapshot.
     const val ACTION_CLEAR_SNAPSHOT = "io.github.seweratian.mimox.core.CLEAR_SNAPSHOT"
     // Tile -> MainActivity: connect from the foreground (the background start was refused).
@@ -65,11 +67,45 @@ object CoreProtocol {
     /** Present when the user wants the VPN started at boot (written by the UI). */
     fun bootFlag(ctx: Context) = File(runDir(ctx), "boot-connect")
 
+    /** Notification channel IDs (shared with MainActivity for channel settings deep-link). */
+    const val CHANNEL_CARD = "card"
+    const val CHANNEL_PLAIN = "status"
+
+    /** Notification card modes: native control card | media player card | plain speed-only. */
+    const val CARD_MODE_NATIVE = "native"
+    const val CARD_MODE_MEDIA = "media"
+    const val CARD_MODE_PLAIN = "plain"
+
     /** Present once the quick settings tile was added (written by the tile). */
     fun tileFlag(ctx: Context) = File(runDir(ctx), "tile-added")
 
-    /** Present when the user turned the media card off (plain notification). */
+    /** Present once the node-switcher quick settings tile was added. */
+    fun nodeTileFlag(ctx: Context) = File(runDir(ctx), "node-tile-added")
+
+    /** Present when the user turned the media card off (legacy flag, pre-1.0.1). */
     fun plainCardFlag(ctx: Context) = File(runDir(ctx), "plain-card")
+
+    /** Stores the selected notification style: native | media | plain. */
+    fun cardModeFile(ctx: Context) = File(runDir(ctx), "card-mode")
+
+    fun readCardMode(ctx: Context): String {
+        val f = cardModeFile(ctx)
+        if (f.exists()) {
+            val v = runCatching { f.readText().trim() }.getOrNull()
+            if (v == CARD_MODE_NATIVE || v == CARD_MODE_MEDIA || v == CARD_MODE_PLAIN) return v
+        }
+        return if (plainCardFlag(ctx).exists()) CARD_MODE_PLAIN else CARD_MODE_NATIVE
+    }
+
+    fun writeCardMode(ctx: Context, mode: String) {
+        val normalized = when (mode) {
+            CARD_MODE_MEDIA -> CARD_MODE_MEDIA
+            CARD_MODE_PLAIN -> CARD_MODE_PLAIN
+            else -> CARD_MODE_NATIVE
+        }
+        runCatching { cardModeFile(ctx).writeText(normalized) }
+        runCatching { plainCardFlag(ctx).delete() }
+    }
 
     /** The last start's options, for the tile and boot (read and written in :core). */
     fun lastStart(ctx: Context) = ctx.getSharedPreferences("core_last_start", Context.MODE_PRIVATE)

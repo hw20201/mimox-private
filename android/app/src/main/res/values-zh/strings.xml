@@ -13,5 +13,14 @@
     <string name="core_off_text">点「连接」用上次的配置连接</string>
     <string name="core_prev">上一个节点</string>
     <string name="core_next">下一个节点</string>
+    <string name="core_prev_short">上一节点</string>
+    <string name="core_next_short">下一节点</string>
+    <string name="core_native_connected_text">已连接 · 可通过下方按钮控制</string>
     <string name="core_channel_plain">连接网速</string>
+    <string name="node_tile_label">切换节点</string>
+    <string name="node_tile_not_connected">MimoX 尚未连接，无法切换节点。</string>
+    <string name="node_tile_empty">当前配置没有可切换的节点列表。</string>
+    <string name="node_tile_open_app">打开 MimoX</string>
+    <string name="node_tile_switched">已切换至 %1$s</string>
+    <string name="node_tile_switch_failed">切换节点失败</string>
 </resources>

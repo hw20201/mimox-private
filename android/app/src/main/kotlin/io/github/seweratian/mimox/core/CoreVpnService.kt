@@ -108,20 +108,53 @@ class CoreVpnService : VpnService() {
     private var lastUp = 0L
     private var lastDown = 0L
     private var ticks = 0
+    private var notifiedRunning = false
+    private var showingNotification = false
 
     private val trafficTick = object : Runnable {
         override fun run() {
             if (state != State.RUNNING) return
             val seq = runSeq
             val readNode = ticks++ % 5 == 0
-            worker.execute {
-                if (readNode) {
-                    val c = CardNodes.load(this@CoreVpnService)
-                    cardNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
+            val mode = cardMode
+            if (mode == CoreProtocol.CARD_MODE_NATIVE) {
+                // Native control card avoids 1s speed-update spam so HyperOS /
+                // ColorOS / OriginOS do not rate-limit or fold the notification.
+                if (readNode || !notifiedRunning) {
+                    worker.execute {
+                        val c = CardNodes.load(this@CoreVpnService)
+                        val nextNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
+                        main.post {
+                            if (seq != runSeq || state != State.RUNNING) return@post
+                            val changed = nextNode != cardNode || !notifiedRunning
+                            cardNode = nextNode
+                            activeNode = nextNode
+                            if (changed) {
+                                notifiedRunning = true
+                                updateNotification(lastUp, lastDown)
+                                refreshTiles(this@CoreVpnService)
+                            }
+                        }
+                    }
                 }
-                val t = runCatching { NativeCore.nativeTraffic() }.getOrNull() ?: return@execute
-                main.post {
-                    if (seq == runSeq && state == State.RUNNING) updateNotification(t[0], t[1])
+            } else {
+                worker.execute {
+                    val prevNode = cardNode
+                    var nextNode = prevNode
+                    if (readNode) {
+                        val c = CardNodes.load(this@CoreVpnService)
+                        nextNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
+                        cardNode = nextNode
+                        activeNode = nextNode
+                    }
+                    val t = runCatching { NativeCore.nativeTraffic() }.getOrNull() ?: return@execute
+                    main.post {
+                        if (seq == runSeq && state == State.RUNNING) {
+                            notifiedRunning = true
+                            updateNotification(t[0], t[1])
+                            if (nextNode != prevNode) refreshTiles(this@CoreVpnService)
+                        }
+                    }
                 }
             }
             main.postDelayed(this, 1000)
@@ -151,18 +184,36 @@ class CoreVpnService : VpnService() {
             CoreProtocol.ACTION_STOP -> stop(null)
             CoreProtocol.ACTION_NODE_PREV, CoreProtocol.ACTION_NODE_NEXT -> {
                 val delta = if (intent.action == CoreProtocol.ACTION_NODE_NEXT) 1 else -1
+                stepNode(delta)
+            }
+            CoreProtocol.ACTION_REFRESH_NOTIFICATION -> {
+                if (cardMode != CoreProtocol.CARD_MODE_MEDIA) {
+                    session?.isActive = false
+                }
                 if (state == State.RUNNING) {
-                    val seq = runSeq
-                    worker.execute {
-                        val n = CardNodes.step(this, secret, delta)
-                        if (n != null) cardNode = n
-                        main.post {
-                            if (seq == runSeq && state == State.RUNNING) updateNotification(lastUp, lastDown)
+                    cardNode = activeNode ?: cardNode
+                    notifiedRunning = true
+                    updateNotification(lastUp, lastDown)
+                    refreshTiles(this)
+                } else if (state == State.IDLE || state == State.ERROR) {
+                    if (cardMode == CoreProtocol.CARD_MODE_PLAIN) {
+                        showingNotification = false
+                        session?.isActive = false
+                        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else if (showingNotification) {
+                        ensureChannels()
+                        runCatching {
+                            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildIdleNotification(lastError))
                         }
+                    } else {
+                        stopSelf()
                     }
                 }
             }
             CoreProtocol.ACTION_HIDE_CARD -> {
+                showingNotification = false
                 getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
                 if (state == State.IDLE || state == State.ERROR) {
                     session?.isActive = false
@@ -176,7 +227,10 @@ class CoreVpnService : VpnService() {
                 CardNodes.pickFile(this).delete()
                 CoreProtocol.lastStart(this).edit().clear().commit()
                 cardNode = null
+                activeNode = null
+                refreshTiles(this)
                 if (state == State.IDLE || state == State.ERROR) {
+                    showingNotification = false
                     getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
                     session?.isActive = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -238,6 +292,9 @@ class CoreVpnService : VpnService() {
         val seq = ++runSeq
         mtu = o.mtu
         cardNode = null
+        activeNode = null
+        ticks = 0
+        notifiedRunning = false
         setState(State.STARTING)
         worker.execute {
             if (coreRunning) {
@@ -312,6 +369,7 @@ class CoreVpnService : VpnService() {
         val fd = pfd.detachFd() // Go owns it from here on
 
         secret = randomSecret()
+        activeSecret = secret
         val sock = CoreProtocol.controllerSocket(this)
         sock.delete()
         val err = NativeCore.nativeStart(
@@ -372,6 +430,9 @@ class CoreVpnService : VpnService() {
         if (state == State.IDLE && error == null) return
         val seq = ++runSeq
         cardNode = null
+        activeNode = null
+        activeSecret = ""
+        notifiedRunning = false
         setState(State.STOPPING)
         main.removeCallbacks(trafficTick)
         unregisterNetworkCallback()
@@ -384,15 +445,18 @@ class CoreVpnService : VpnService() {
                 if (seq != runSeq) return@post
                 lastError = error
                 setState(if (error == null) State.IDLE else State.ERROR)
-                if (mediaCard) {
-                    // The media card stays, now with ▶ (connect again in
-                    // one tap); its session needs the service alive, so it
-                    // stays in the foreground without a VPN until 隐藏.
+                if (cardMode != CoreProtocol.CARD_MODE_PLAIN) {
+                    // Both native control card and media card stay on screen
+                    // with a 1-tap Connect action until the user taps 隐藏.
+                    if (cardMode != CoreProtocol.CARD_MODE_MEDIA) session?.isActive = false
+                    showingNotification = true
+                    ensureChannels()
                     runCatching {
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildIdleNotification(error))
                     }
                 } else {
                     // The plain notification goes with the connection.
+                    showingNotification = false
                     session?.isActive = false
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
@@ -407,6 +471,9 @@ class CoreVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        showingNotification = false
+        activeSecret = ""
+        activeNode = null
         session?.release()
         session = null
         main.removeCallbacks(trafficTick)
@@ -472,8 +539,8 @@ class CoreVpnService : VpnService() {
     private fun setState(s: State) {
         state = s
         current = s
-        // The quick settings tile shows the new state.
-        runCatching { TileService.requestListeningState(this, ComponentName(this, CoreTileService::class.java)) }
+        // Both quick settings tiles reflect the new state.
+        refreshTiles(this)
         if (s == State.IDLE || s == State.STARTING || s == State.RUNNING) lastError = null
         clients.toList().forEach { pushState(it) }
     }
@@ -493,24 +560,14 @@ class CoreVpnService : VpnService() {
 
     // --- foreground notification ---
 
+    private fun ensureChannels() = ensureNotificationChannels(this)
+
     private fun enterForeground() {
-        val nm = getSystemService(NotificationManager::class.java)
-        runCatching { nm.deleteNotificationChannel("core") }
-        // The media card: default importance, silent. The plain one: low
-        // importance, as it always was (no sound, no pop-up).
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.core_channel), NotificationManager.IMPORTANCE_DEFAULT).apply {
-                setSound(null, null)
-                enableVibration(false)
-                enableLights(false)
-                setShowBadge(false)
-            }
-        )
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_PLAIN, getString(R.string.core_channel_plain), NotificationManager.IMPORTANCE_LOW).apply {
-                setShowBadge(false)
-            }
-        )
+        ensureChannels()
+        if (cardMode != CoreProtocol.CARD_MODE_MEDIA) {
+            session?.isActive = false
+        }
+        showingNotification = true
         val n = buildNotification(getString(R.string.core_connecting))
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -524,6 +581,7 @@ class CoreVpnService : VpnService() {
         lastUp = up
         lastDown = down
         val rates = "↑ ${formatRate(up)}   ↓ ${formatRate(down)}"
+        showingNotification = true
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(rates))
     }
 
@@ -532,14 +590,13 @@ class CoreVpnService : VpnService() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    // --- the media card (SPEC #56) ---
+    // --- notification control cards (native / media / plain) ---
 
-    /** The media card (default) unless the user chose the plain notification. */
-    private val mediaCard get() = !CoreProtocol.plainCardFlag(this).exists()
+    private val cardMode get() = CoreProtocol.readCardMode(this)
 
     private var session: MediaSession? = null
 
-    private fun session(): MediaSession = session ?: MediaSession(this, "MimoX").also { s ->
+    private fun session(): MediaSession = (session ?: MediaSession(this, "MimoX").also { s ->
         s.setCallback(object : MediaSession.Callback() {
             override fun onPlay() = connectLast()
             override fun onPause() = stop(null)
@@ -547,9 +604,8 @@ class CoreVpnService : VpnService() {
             override fun onSkipToNext() = stepNode(1)
             override fun onSkipToPrevious() = stepNode(-1)
         })
-        s.isActive = true
         session = s
-    }
+    }).also { it.isActive = true }
 
     /** The card's 连接: the last profile and options, as the tile does. */
     private fun connectLast() {
@@ -581,9 +637,16 @@ class CoreVpnService : VpnService() {
         val seq = runSeq
         worker.execute {
             val n = CardNodes.step(this, secret, delta)
-            if (n != null) cardNode = n
+            if (n != null) {
+                cardNode = n
+                activeNode = n
+            }
             main.post {
-                if (seq == runSeq && state == State.RUNNING) updateNotification(lastUp, lastDown)
+                if (seq == runSeq && state == State.RUNNING) {
+                    notifiedRunning = true
+                    updateNotification(lastUp, lastDown)
+                    refreshTiles(this)
+                }
             }
         }
     }
@@ -603,6 +666,53 @@ class CoreVpnService : VpnService() {
     private fun svcIntent(req: Int, action: String) = PendingIntent.getService(
         this, req, Intent(this, CoreVpnService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE,
     )
+
+    /**
+     * Cross-OEM native control card: standard Android notification with action
+     * buttons, no MediaSession hijacking, and no 1s speed-update spam.
+     */
+    private fun buildNativeCard(
+        on: Boolean,
+        busy: Boolean,
+        title: String,
+        text: String,
+        connect: PendingIntent?,
+    ): Notification {
+        session?.isActive = false
+        val b = Notification.Builder(this, CoreProtocol.CHANNEL_CARD)
+            .setSmallIcon(R.drawable.ic_tile)
+            .setLargeIcon(art())
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(openApp())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        }
+        val nodes = on && CardNodes.file(this).exists()
+        fun add(icon: Int, label: Int, pi: PendingIntent) {
+            b.addAction(
+                Notification.Action.Builder(
+                    android.graphics.drawable.Icon.createWithResource(this, icon),
+                    getString(label),
+                    pi,
+                ).build(),
+            )
+        }
+        if (nodes) add(R.drawable.ic_prev, R.string.core_prev_short, svcIntent(5, CoreProtocol.ACTION_NODE_PREV))
+        if (on) {
+            add(R.drawable.ic_pause, R.string.core_disconnect, svcIntent(1, CoreProtocol.ACTION_STOP))
+        } else if (connect != null) {
+            add(R.drawable.ic_play, R.string.core_connect, connect)
+        }
+        if (nodes) add(R.drawable.ic_next, R.string.core_next_short, svcIntent(6, CoreProtocol.ACTION_NODE_NEXT))
+        if (!on && !busy) add(R.drawable.ic_close, R.string.core_hide, svcIntent(4, CoreProtocol.ACTION_HIDE_CARD))
+        return b.build()
+    }
 
     /**
      * on: connected (⏮ ⏸ ⏭: previous node, disconnect, next node);
@@ -628,7 +738,7 @@ class CoreVpnService : VpnService() {
         s.setPlaybackState(
             PlaybackState.Builder().setActions(actions).setState(st, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (on) 1f else 0f).build(),
         )
-        val b = Notification.Builder(this, CHANNEL)
+        val b = Notification.Builder(this, CoreProtocol.CHANNEL_CARD)
             .setSmallIcon(R.drawable.ic_tile)
             .setLargeIcon(art())
             .setContentTitle(title)
@@ -660,13 +770,24 @@ class CoreVpnService : VpnService() {
     }
 
     private fun buildNotification(text: String): Notification {
-        if (mediaCard) {
-            val busy = state == State.STARTING || text == getString(R.string.core_connecting)
+        val mode = cardMode
+        val busy = state == State.STARTING || text == getString(R.string.core_connecting)
+        if (mode == CoreProtocol.CARD_MODE_NATIVE) {
+            val title = getString(if (busy) R.string.core_connecting else R.string.core_on_title)
+            val line = when {
+                busy -> getString(R.string.core_connecting)
+                cardNode != null -> cardNode!!
+                else -> getString(R.string.core_native_connected_text)
+            }
+            return buildNativeCard(!busy, busy, title, line, null)
+        }
+        if (mode == CoreProtocol.CARD_MODE_MEDIA) {
             val line = if (busy) text else (cardNode?.let { "$it · $text" } ?: text)
             return buildMedia(!busy, busy, getString(if (busy) R.string.core_connecting else R.string.core_on_title), line, null)
         }
         // The plain notification: MimoX and the speed, 断开 when expanded.
-        return Notification.Builder(this, CHANNEL_PLAIN)
+        session?.isActive = false
+        return Notification.Builder(this, CoreProtocol.CHANNEL_PLAIN)
             .setSmallIcon(R.drawable.ic_tile)
             .setContentTitle("MimoX")
             .setContentText(text)
@@ -679,8 +800,8 @@ class CoreVpnService : VpnService() {
     }
 
     /**
-     * After a disconnect (media card): ▶ connects with the last profile and
-     * options (ACTION_START_LAST); without the VPN consent it opens MimoX
+     * After a disconnect (native or media card): Connect uses the last profile
+     * and options (ACTION_START_LAST); without the VPN consent it opens MimoX
      * to ask for it and connect (ACTION_TILE_CONNECT).
      */
     private fun buildIdleNotification(error: String?): Notification {
@@ -697,12 +818,45 @@ class CoreVpnService : VpnService() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
         }
-        return buildMedia(false, false, getString(R.string.core_off_title), error ?: getString(R.string.core_off_text), connect)
+        val title = getString(R.string.core_off_title)
+        val text = error ?: getString(R.string.core_off_text)
+        return if (cardMode == CoreProtocol.CARD_MODE_MEDIA) {
+            buildMedia(false, false, title, text, connect)
+        } else {
+            buildNativeCard(false, false, title, text, connect)
+        }
     }
 
     companion object {
-        /** Read by the tile (same :core process). */
+        /** Read by the tiles (same :core process). */
         @Volatile var current: State = State.IDLE
+        @Volatile var activeSecret: String = ""
+        @Volatile var activeNode: String? = null
+
+        fun refreshTiles(ctx: android.content.Context) {
+            runCatching { TileService.requestListeningState(ctx, ComponentName(ctx, CoreTileService::class.java)) }
+            runCatching { TileService.requestListeningState(ctx, ComponentName(ctx, NodeTileService::class.java)) }
+        }
+
+        fun ensureNotificationChannels(ctx: android.content.Context) {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            runCatching { nm.deleteNotificationChannel("core") }
+            // Native / media card channel: default importance, completely silent.
+            nm.createNotificationChannel(
+                NotificationChannel(CoreProtocol.CHANNEL_CARD, ctx.getString(R.string.core_channel), NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    setSound(null, null)
+                    enableVibration(false)
+                    enableLights(false)
+                    setShowBadge(false)
+                }
+            )
+            // Plain speed-only channel: low importance (no sound, no pop-up).
+            nm.createNotificationChannel(
+                NotificationChannel(CoreProtocol.CHANNEL_PLAIN, ctx.getString(R.string.core_channel_plain), NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                }
+            )
+        }
 
         // 0.0.0.0/0 without the private, CGNAT, loopback, link-local and
         // multicast / reserved ranges (for "bypass LAN").
@@ -719,8 +873,6 @@ class CoreVpnService : VpnService() {
         )
 
         private const val TAG = "MimoXCore"
-        private const val CHANNEL = "card"
-        private const val CHANNEL_PLAIN = "status"
         private const val NOTIFICATION_ID = 1
         private const val MTU = 9000
         // Must match engine.androidTunPrefix in core/engine/engine.go.

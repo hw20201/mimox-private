@@ -127,8 +127,20 @@ object CardNodes {
         if (c.nodes.isEmpty()) return null
         val cur = c.nodes.indexOf(now(ctx, secret, c.group))
         val i = if (cur < 0) (if (delta > 0) 0 else c.nodes.size - 1) else Math.floorMod(cur + delta, c.nodes.size)
-        val name = c.nodes[i]
-        val nodeId = c.nodeIds.getOrNull(i)?.takeIf { it > 0 }
+        return selectInCard(ctx, secret, c, i)
+    }
+
+    /** Switches the card's group directly to [targetName]; returns the new node or null. */
+    fun select(ctx: Context, secret: String, targetName: String): String? {
+        val c = load(ctx) ?: return null
+        val i = c.nodes.indexOf(targetName)
+        if (i < 0) return null
+        return selectInCard(ctx, secret, c, i)
+    }
+
+    private fun selectInCard(ctx: Context, secret: String, c: Card, index: Int): String? {
+        val name = c.nodes[index]
+        val nodeId = c.nodeIds.getOrNull(index)?.takeIf { it > 0 }
         val body = JSONObject().put("name", name).toString()
         if (request(ctx, secret, "PUT", "/proxies/" + enc(c.group), body) == null) return null
         runCatching {

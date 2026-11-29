@@ -91,13 +91,11 @@ class CoreTileService : TileService() {
         // Set every time: some vendor panels show a blank tile otherwise.
         t.icon = Icon.createWithResource(this, R.drawable.ic_tile)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            t.subtitle = getString(
-                when (s) {
-                    State.RUNNING -> R.string.tile_on
-                    State.STARTING -> R.string.core_connecting
-                    else -> R.string.tile_off
-                }
-            )
+            t.subtitle = when (s) {
+                State.RUNNING -> CoreVpnService.activeNode ?: getString(R.string.tile_on)
+                State.STARTING -> getString(R.string.core_connecting)
+                else -> getString(R.string.tile_off)
+            }
         }
         runCatching { t.updateTile() }
     }

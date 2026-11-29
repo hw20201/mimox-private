@@ -24,6 +24,7 @@ import io.github.seweratian.mimox.core.CardNodes
 import io.github.seweratian.mimox.core.CoreProtocol
 import io.github.seweratian.mimox.core.CoreTileService
 import io.github.seweratian.mimox.core.CoreVpnService
+import io.github.seweratian.mimox.core.NodeTileService
 import java.util.concurrent.Executors
 
 /**
@@ -217,13 +218,39 @@ class MainActivity : FlutterActivity() {
                 result.success(null)
             }
             "bootConnect" -> result.success(CoreProtocol.bootFlag(this).exists())
-            "requestTile" -> requestTile(result)
-            "mediaCard" -> result.success(!CoreProtocol.plainCardFlag(this).exists())
-            "setMediaCard" -> {
-                val f = CoreProtocol.plainCardFlag(this)
-                if (call.argument<Boolean>("on") == true) f.delete() else f.writeText("1")
+            "requestTile" -> requestTileService(
+                CoreTileService::class.java,
+                R.string.tile_label,
+                R.drawable.ic_tile,
+                CoreProtocol.tileFlag(this),
+                result,
+            )
+            "requestNodeTile" -> requestTileService(
+                NodeTileService::class.java,
+                R.string.node_tile_label,
+                R.drawable.ic_tile_node,
+                CoreProtocol.nodeTileFlag(this),
+                result,
+            )
+            "cardMode" -> result.success(CoreProtocol.readCardMode(this))
+            "setCardMode" -> {
+                val mode = call.argument<String>("mode") ?: CoreProtocol.CARD_MODE_NATIVE
+                CoreProtocol.writeCardMode(this, mode)
+                runCatching {
+                    startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_REFRESH_NOTIFICATION))
+                }
                 result.success(null)
             }
+            "mediaCard" -> result.success(CoreProtocol.readCardMode(this) == CoreProtocol.CARD_MODE_MEDIA)
+            "setMediaCard" -> {
+                val on = call.argument<Boolean>("on") == true
+                CoreProtocol.writeCardMode(this, if (on) CoreProtocol.CARD_MODE_MEDIA else CoreProtocol.CARD_MODE_PLAIN)
+                runCatching {
+                    startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_REFRESH_NOTIFICATION))
+                }
+                result.success(null)
+            }
+            "openNotificationSettings" -> result.success(openNotificationSettings())
             "clearSnapshot" -> {
                 runCatching { CoreProtocol.configFile(this).delete() }
                 runCatching { CardNodes.file(this).delete() }
@@ -272,11 +299,13 @@ class MainActivity : FlutterActivity() {
                         CardNodes.save(this, profileId, version, group, nodes, nodeIds)
                     }
                 }
+                CoreVpnService.refreshTiles(this)
                 result.success(null)
             }
             "tileInfo" -> result.success(
                 mapOf(
                     "added" to CoreProtocol.tileFlag(this).exists(),
+                    "nodeAdded" to CoreProtocol.nodeTileFlag(this).exists(),
                     "brand" to vendor(),
                     "sdk" to Build.VERSION.SDK_INT,
                 )
@@ -334,26 +363,32 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Android 13+: asks the system to add the MimoX tile to quick settings
+     * Android 13+: asks the system to add a MimoX tile to quick settings
      * (the system shows its own prompt). Answers "added", "already",
      * "declined", or "manual": older Android, an error, or a vendor system
      * that never answers (HyperOS / ColorOS / OriginOS often ignore it).
      */
-    private fun requestTile(result: MethodChannel.Result) {
+    private fun requestTileService(
+        serviceClass: Class<*>,
+        labelRes: Int,
+        iconRes: Int,
+        flagFile: java.io.File,
+        result: MethodChannel.Result,
+    ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return result.success("manual")
         val sbm = getSystemService(android.app.StatusBarManager::class.java) ?: return result.success("manual")
         var done = false
         fun answer(v: String) = main.post {
             if (done) return@post
             done = true
-            if (v == "added" || v == "already") runCatching { CoreProtocol.tileFlag(this).writeText("1") }
+            if (v == "added" || v == "already") runCatching { flagFile.writeText("1") }
             result.success(v)
         }
         runCatching {
             sbm.requestAddTileService(
-                ComponentName(this, CoreTileService::class.java),
-                getString(R.string.tile_label),
-                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_tile),
+                ComponentName(this, serviceClass),
+                getString(labelRes),
+                android.graphics.drawable.Icon.createWithResource(this, iconRes),
                 io,
             ) { code ->
                 answer(
@@ -369,6 +404,39 @@ class MainActivity : FlutterActivity() {
         // No prompt and no answer: the system ignored the request. The user
         // can still be looking at a real prompt, so wait a while first.
         main.postDelayed({ answer("manual") }, 20_000)
+    }
+
+    /**
+     * Opens the system settings page directly for MimoX's control-card
+     * notification channel so users on HyperOS / ColorOS / OriginOS / HarmonyOS
+     * can disable unimportant-notification folding in one tap.
+     */
+    private fun openNotificationSettings(): Boolean {
+        runCatching { CoreVpnService.ensureNotificationChannels(this) }
+        val channelOk = runCatching {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CoreProtocol.CHANNEL_CARD)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (channelOk) return true
+        val appNotifyOk = runCatching {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
+        if (appNotifyOk) return true
+        return runCatching {
+            startActivity(
+                Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.fromParts("package", packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }.isSuccess
     }
 
     /** Vendor family, for the steps the app shows: xiaomi | oppo | vivo | huawei | samsung | other. */

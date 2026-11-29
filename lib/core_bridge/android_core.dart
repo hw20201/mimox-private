@@ -97,10 +97,19 @@ class AndroidCore extends CoreController {
         'nodeIds': nodeIds,
       }).catchError((_) => null);
 
-  /// The notification as a media card (default: pinned to the first page
-  /// of the shade, ⏮ ⏭ switch nodes, the middle button connects /
-  /// disconnects), or the plain one that shows only the speed.
-  Future<bool> mediaCard() async => await _method.invokeMethod<bool>('mediaCard') ?? true;
+  /// Notification card style: `'native'` (standard control card without
+  /// hijacking the media player), `'media'` (MediaStyle player slot), or
+  /// `'plain'` (minimal speed-only notification).
+  Future<String> cardMode() async => await _method.invokeMethod<String>('cardMode') ?? 'native';
+  Future<void> setCardMode(String mode) => _method.invokeMethod('setCardMode', {'mode': mode});
+
+  /// Opens the system notification channel settings for MimoX's control card
+  /// so users on HyperOS / ColorOS / OriginOS / HarmonyOS can disable folding.
+  Future<bool> openNotificationSettings() async =>
+      await _method.invokeMethod<bool>('openNotificationSettings') ?? false;
+
+  /// Legacy alias kept for compatibility.
+  Future<bool> mediaCard() async => await _method.invokeMethod<bool>('mediaCard') ?? false;
   Future<void> setMediaCard(bool on) => _method.invokeMethod('setMediaCard', {'on': on});
 
   /// Reads the pending notification-card pick without deleting it yet.
@@ -124,16 +133,24 @@ class AndroidCore extends CoreController {
   Future<bool> bootConnect() async => await _method.invokeMethod<bool>('bootConnect') ?? false;
   Future<void> setBootConnect(bool on) => _method.invokeMethod('setBootConnect', {'on': on});
 
-  /// Asks Android 13+ to add the quick settings tile: "added", "already",
-  /// "declined" or "manual" (older Android, or a vendor system that ignores
-  /// the request).
+  /// Asks Android 13+ to add the MimoX switch tile to quick settings: "added",
+  /// "already", "declined" or "manual" (older Android, or a vendor system that
+  /// ignores the request).
   Future<String> requestTile() async => await _method.invokeMethod<String>('requestTile') ?? 'manual';
 
-  /// Whether the tile was added (the tile says so once it shows), the
+  /// Asks Android 13+ to add the node-switcher tile ("切换节点") to quick settings.
+  Future<String> requestNodeTile() async => await _method.invokeMethod<String>('requestNodeTile') ?? 'manual';
+
+  /// Whether the tiles were added (each tile says so once it shows), the
   /// vendor family (xiaomi | oppo | vivo | huawei | samsung | other) and the SDK.
-  Future<({bool added, String brand, int sdk})> tileInfo() async {
+  Future<({bool added, bool nodeAdded, String brand, int sdk})> tileInfo() async {
     final m = await _method.invokeMapMethod<String, Object?>('tileInfo') ?? const {};
-    return (added: m['added'] == true, brand: (m['brand'] as String?) ?? 'other', sdk: (m['sdk'] as int?) ?? 0);
+    return (
+      added: m['added'] == true,
+      nodeAdded: m['nodeAdded'] == true,
+      brand: (m['brand'] as String?) ?? 'other',
+      sdk: (m['sdk'] as int?) ?? 0,
+    );
   }
 
   /// The vendor's auto-start page (or the app's settings page).

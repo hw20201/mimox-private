@@ -77,6 +77,22 @@
                 android:value="true" />
         </service>
 
+        <!-- Quick settings tile: native node-picker dialog over the control center. -->
+        <service
+            android:name=".core.NodeTileService"
+            android:process=":core"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_node"
+            android:label="@string/node_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="false" />
+        </service>
+
         <receiver
             android:name=".core.BootReceiver"
             android:process=":core"

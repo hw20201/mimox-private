@@ -24,7 +24,7 @@ class AndroidVpnGroup extends StatefulWidget {
 
 class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
   bool? _boot;
-  bool? _media;
+  String? _cardMode;
 
   AndroidCore? get _core => widget.s.core is AndroidCore ? widget.s.core as AndroidCore : null;
 
@@ -34,8 +34,8 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
     _core?.bootConnect().then((v) {
       if (mounted) setState(() => _boot = v);
     });
-    _core?.mediaCard().then((v) {
-      if (mounted) setState(() => _media = v);
+    _core?.cardMode().then((v) {
+      if (mounted) setState(() => _cardMode = v);
     });
   }
 
@@ -71,26 +71,64 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
       ListTile(
         leading: icon(Icons.toggle_on_outlined, Mimo.cyan),
         title: Text(tr('通知栏快捷开关')),
-        subtitle: Text(tr('下拉通知栏就能连接 / 断开，不用打开 MimoX')),
+        subtitle: Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX')),
         trailing: const Icon(Icons.chevron_right_rounded),
         onTap: () {
           final core = _core;
           if (core != null) showTileGuide(context, core);
         },
       ),
-      SwitchListTile(
-        secondary: icon(Icons.music_note_rounded, Mimo.violet),
-        title: Text(tr('通知栏媒体卡片')),
-        subtitle: Text(tr('开：像音乐播放器一样固定在通知栏第一页，⏮ ⏭ 切换节点，中间的按钮连接 / 断开。关：只显示网速的普通通知')),
-        value: _media ?? true,
-        onChanged: _media == null
-            ? null
-            : (v) async {
-                await _core?.setMediaCard(v);
-                setState(() => _media = v);
-                if (widget.s.running && context.mounted) snack(context, tr('下次连接时生效'));
-              },
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              icon(Icons.notifications_active_outlined, Mimo.violet),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(tr('通知栏控制卡片'), style: Theme.of(context).textTheme.bodyLarge),
+                  const SizedBox(height: 2),
+                  Text(
+                    switch (_cardMode ?? 'native') {
+                      'media' => tr('固定在通知栏媒体区，⏮ ⏭ 切换节点、中间按钮连接 / 断开（会与音乐播放器共用位置）'),
+                      'plain' => tr('仅显示实时网速的精简通知，断开即消失'),
+                      _ => tr('标准系统通知按钮（不抢占音乐播放器、不每秒刷新防折叠），支持断开和切换节点'),
+                    },
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Mimo.of(context).muted),
+                  ),
+                ]),
+              ),
+            ]),
+            const SizedBox(height: 10),
+            SlidingSegments<String>(
+              segments: [
+                Segment('native', tr('原生卡片')),
+                Segment('media', tr('媒体卡片')),
+                Segment('plain', tr('普通通知')),
+              ],
+              selected: _cardMode ?? 'native',
+              onChanged: _cardMode == null
+                  ? null
+                  : (v) async {
+                      await _core?.setCardMode(v);
+                      if (!mounted) return;
+                      setState(() => _cardMode = v);
+                      if (widget.s.running && context.mounted) snack(context, tr('通知栏样式已立即生效'));
+                    },
+            ),
+          ],
+        ),
       ),
+      if ((_cardMode ?? 'native') == 'native')
+        ListTile(
+          leading: icon(Icons.tune_rounded, Mimo.cyan),
+          title: Text(tr('防折叠 / 通知通道设置')),
+          subtitle: Text(tr('若被系统归入「不重要通知」或折叠，点此打开通知通道并关闭过滤 / 允许常驻')),
+          trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+          onTap: () => _core?.openNotificationSettings(),
+        ),
       SwitchListTile(
         secondary: icon(Icons.restart_alt_rounded),
         title: Text(tr('开机自动连接')),
@@ -369,28 +407,42 @@ Future<void> showTileGuide(BuildContext context, AndroidCore core) async {
 class _TileGuide extends StatefulWidget {
   const _TileGuide({required this.core, required this.info});
   final AndroidCore core;
-  final ({bool added, String brand, int sdk}) info;
+  final ({bool added, bool nodeAdded, String brand, int sdk}) info;
   @override
   State<_TileGuide> createState() => _TileGuideState();
 }
 
 class _TileGuideState extends State<_TileGuide> {
   late bool _added = widget.info.added;
-  bool _asking = false;
+  late bool _nodeAdded = widget.info.nodeAdded;
+  bool _askingMain = false;
+  bool _askingNode = false;
   String? _note;
 
-  Future<void> _ask() async {
+  Future<void> _ask({required bool node}) async {
     setState(() {
-      _asking = true;
+      if (node) {
+        _askingNode = true;
+      } else {
+        _askingMain = true;
+      }
       _note = null;
     });
-    final r = await widget.core.requestTile();
+    final r = node ? await widget.core.requestNodeTile() : await widget.core.requestTile();
     if (!mounted) return;
     setState(() {
-      _asking = false;
+      if (node) {
+        _askingNode = false;
+      } else {
+        _askingMain = false;
+      }
       switch (r) {
         case 'added' || 'already':
-          _added = true;
+          if (node) {
+            _nodeAdded = true;
+          } else {
+            _added = true;
+          }
           _note = tr('已添加到快捷开关');
         case 'declined':
           _note = tr('没有添加');
@@ -434,37 +486,92 @@ class _TileGuideState extends State<_TileGuide> {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final t = Theme.of(context).textTheme;
+    Widget tileCard({
+      required String name,
+      required String desc,
+      required bool added,
+      required bool asking,
+      required String buttonLabel,
+      required VoidCallback onAdd,
+    }) {
+      return Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: m.panelHigh,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: m.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(name, style: t.titleSmall),
+                  const SizedBox(height: 2),
+                  Text(desc, style: TextStyle(color: m.muted, fontSize: 12)),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Chip(
+                avatar: Icon(
+                  added ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
+                  size: 16,
+                  color: added ? m.good : m.muted,
+                ),
+                label: Text(added ? tr('已添加') : tr('未添加')),
+              ),
+            ]),
+            if (widget.info.sdk >= 33) ...[
+              const SizedBox(height: 10),
+              FilledButton.icon(
+                onPressed: asking ? null : onAdd,
+                icon: asking
+                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.add_rounded),
+                label: Text(buttonLabel),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
     return SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(children: [
-              Expanded(child: Text(tr('通知栏快捷开关'), style: t.titleLarge)),
-              Chip(
-                avatar: Icon(_added ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                    size: 16, color: _added ? m.good : m.muted),
-                label: Text(_added ? tr('已添加') : tr('未添加')),
-              ),
-            ]),
+            Text(tr('通知栏快捷开关'), style: t.titleLarge),
             const SizedBox(height: 6),
-            Text(tr('下拉通知栏就能连接 / 断开，不用打开 MimoX'), style: TextStyle(color: m.muted)),
-            const SizedBox(height: 16),
-            if (widget.info.sdk >= 33)
-              FilledButton.icon(
-                onPressed: _asking ? null : _ask,
-                icon: _asking
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                    : const Icon(Icons.add_rounded),
-                label: Text(tr('请系统添加快捷开关')),
-              ),
+            Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX'), style: TextStyle(color: m.muted)),
+            const SizedBox(height: 14),
+            tileCard(
+              name: 'MimoX',
+              desc: tr('连接 / 断开开关，已连接时副标题显示当前节点'),
+              added: _added,
+              asking: _askingMain,
+              buttonLabel: tr('添加开关磁贴'),
+              onAdd: () => _ask(node: false),
+            ),
+            const SizedBox(height: 10),
+            tileCard(
+              name: tr('切换节点'),
+              desc: tr('在控制中心直接弹出原生列表选节点，无需跳回 App'),
+              added: _nodeAdded,
+              asking: _askingNode,
+              buttonLabel: tr('添加切节点磁贴'),
+              onAdd: () => _ask(node: true),
+            ),
             if (_note != null) ...[
               const SizedBox(height: 8),
               Text(_note!, style: TextStyle(color: m.muted, fontSize: 13)),
             ],
             const SizedBox(height: 16),
             Text(tr('手动添加'), style: t.titleSmall),
+            const SizedBox(height: 4),
+            Text(tr('可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。'), style: TextStyle(color: m.muted, fontSize: 13)),
             const SizedBox(height: 8),
             for (final (i, step) in _steps.indexed)
               Padding(
