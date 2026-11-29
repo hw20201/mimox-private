@@ -291,7 +291,89 @@ func register(dir, exe string, size int64) error {
 	}
 	k.SetDWordValue("NoModify", 1)
 	k.SetDWordValue("NoRepair", 1)
-	return k.SetDWordValue("EstimatedSize", uint32(size/1024))
+	if err := k.SetDWordValue("EstimatedSize", uint32(size/1024)); err != nil {
+		return err
+	}
+	if err := registerURLScheme("mimox", "URL:MimoX Protocol", exe); err != nil {
+		return err
+	}
+	return registerURLScheme("clash", "URL:Clash Protocol", exe)
+}
+
+func urlSchemeCommand(exe string) string {
+	return `"` + exe + `" "%1"`
+}
+
+func commandOwnedByExe(cmd, exe string) bool {
+	cmd = strings.TrimSpace(cmd)
+	if cmd == "" || exe == "" {
+		return false
+	}
+	if strings.EqualFold(cmd, urlSchemeCommand(exe)) {
+		return true
+	}
+	// Match quoted or unquoted path prefix (case-insensitive on Windows).
+	target := strings.ToLower(filepath.Clean(exe))
+	if strings.HasPrefix(cmd, `"`) {
+		if end := strings.Index(cmd[1:], `"`); end >= 0 {
+			return strings.ToLower(filepath.Clean(cmd[1:1+end])) == target
+		}
+	}
+	fields := strings.Fields(cmd)
+	return len(fields) > 0 && strings.ToLower(filepath.Clean(fields[0])) == target
+}
+
+func registerURLScheme(scheme, desc, exe string) error {
+	base := `Software\Classes\` + scheme
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, base, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if err := k.SetStringValue("", desc); err != nil {
+		return err
+	}
+	if err := k.SetStringValue("URL Protocol", ""); err != nil {
+		return err
+	}
+	iconKey, _, err := registry.CreateKey(registry.CURRENT_USER, base+`\DefaultIcon`, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer iconKey.Close()
+	if err := iconKey.SetStringValue("", `"`+exe+`",0`); err != nil {
+		return err
+	}
+	cmdKey, _, err := registry.CreateKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer cmdKey.Close()
+	return cmdKey.SetStringValue("", urlSchemeCommand(exe))
+}
+
+func unregisterURLScheme(scheme, exe string, force bool) {
+	base := `Software\Classes\` + scheme
+	if !force {
+		cmdKey, err := registry.OpenKey(registry.CURRENT_USER, base+`\shell\open\command`, registry.QUERY_VALUE)
+		if err != nil {
+			return
+		}
+		cmd, _, err := cmdKey.GetStringValue("")
+		cmdKey.Close()
+		if err != nil || !commandOwnedByExe(cmd, exe) {
+			return
+		}
+	}
+	for _, sub := range []string{
+		base + `\shell\open\command`,
+		base + `\shell\open`,
+		base + `\shell`,
+		base + `\DefaultIcon`,
+		base,
+	} {
+		_ = registry.DeleteKey(registry.CURRENT_USER, sub)
+	}
 }
 
 // ---------------------------------------------------------------- uninstall
@@ -344,6 +426,9 @@ func uninstall() error {
 	os.Remove(filepath.Join(os.Getenv("APPDATA"), `Microsoft\Windows\Start Menu\Programs`, appName+".lnk"))
 	os.Remove(filepath.Join(userDesktop(), appName+".lnk"))
 	registry.DeleteKey(registry.CURRENT_USER, uninstKey)
+	exe := filepath.Join(dir, "mimox.exe")
+	unregisterURLScheme("mimox", exe, true)
+	unregisterURLScheme("clash", exe, false)
 	if !ok {
 		msg(fmt.Sprintf(tr("MimoX 已从系统中移除，但这个文件夹里的文件没有删除（找不到安装清单），请自己检查后删除：\n%s",
 			"MimoX was unregistered, but its files were not deleted (no install list). Check and delete them yourself:\n%s"), dir), windows.MB_ICONWARNING)

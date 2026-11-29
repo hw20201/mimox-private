@@ -271,3 +271,20 @@ func TestDelayedSelfRemoval(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestURLSchemeCommandMatching(t *testing.T) {
+	exe := `C:\Users\Test\AppData\Local\Programs\MimoX\mimox.exe`
+	cmd := urlSchemeCommand(exe)
+	if cmd != `"C:\Users\Test\AppData\Local\Programs\MimoX\mimox.exe" "%1"` {
+		t.Fatalf("unexpected command: %s", cmd)
+	}
+	if !commandOwnedByExe(cmd, exe) {
+		t.Error("expected exact command to match")
+	}
+	if !commandOwnedByExe(`"c:\users\test\appdata\local\programs\mimox\MIMOX.EXE" "%1"`, exe) {
+		t.Error("expected case-insensitive match")
+	}
+	if commandOwnedByExe(`"C:\Program Files\Clash Verge\clash-verge.exe" "%1"`, exe) {
+		t.Error("must not claim another app's clash:// registration")
+	}
+}

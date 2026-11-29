@@ -20,13 +20,14 @@ import 'adaptive.dart';
 /// SPEC §4.1 / F-IMP-8: paste or scan → recognise → preview → confirm.
 /// Nothing is downloaded before the user confirms.
 /// docs/M3.3.md R5: what the import dial asked for; runs as the page opens.
-enum ImportStart { camera, image, clipboard, file, manual, form }
+enum ImportStart { camera, image, clipboard, file, manual, form, deepLink }
 
 bool get canScanCamera => Platform.isAndroid || Platform.isIOS;
 
 class ImportPage extends ConsumerStatefulWidget {
-  const ImportPage({super.key, this.initialText, this.start});
+  const ImportPage({super.key, this.initialText, this.initialName, this.start});
   final String? initialText;
+  final String? initialName;
   final ImportStart? start;
   @override
   ConsumerState<ImportPage> createState() => _ImportPageState();
@@ -44,7 +45,8 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   late bool _waiting =
       widget.start != null &&
       widget.start != ImportStart.manual &&
-      widget.start != ImportStart.form;
+      widget.start != ImportStart.form &&
+      widget.start != ImportStart.deepLink;
 
   /// Show the text field for content that came from a scan, image, clipboard or file.
   bool _editing = false;
@@ -89,7 +91,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     ImportStart.image => _scanImage(),
     ImportStart.clipboard => _paste(),
     ImportStart.file => _fromFile(),
-    ImportStart.manual || ImportStart.form => Future.value(true),
+    ImportStart.manual || ImportStart.form || ImportStart.deepLink => Future.value(true),
   };
 
   Future<bool> _paste() async {
@@ -186,6 +188,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     ImportStart.image => tr('识别图片二维码'),
     ImportStart.clipboard => tr('从剪贴板导入'),
     ImportStart.file => tr('从文件导入'),
+    ImportStart.deepLink => tr('从链接导入'),
     ImportStart.manual || ImportStart.form => tr('手动输入'),
     null => tr('导入'),
   };
@@ -197,6 +200,12 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     ImportStart.file => (
       Icons.description_rounded,
       _fileName == null ? tr('文件内容') : tr('文件「{0}」', [_fileName]),
+    ),
+    ImportStart.deepLink => (
+      Icons.link_rounded,
+      widget.initialName != null && widget.initialName!.isNotEmpty
+          ? tr('外部链接「{0}」', [widget.initialName])
+          : tr('外部链接'),
     ),
     _ => (Icons.edit_note_rounded, tr('内容')),
   };
@@ -410,6 +419,10 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                             _items,
                             addToLibrary: _addToLibrary,
                             ambiguousAsProxy: _asProxy,
+                            subscriptionName:
+                                _text.text.trim() == widget.initialText?.trim()
+                                    ? widget.initialName
+                                    : null,
                           );
                           if (!context.mounted) return;
                           Navigator.pop(context);

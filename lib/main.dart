@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app/app_state.dart';
+import 'app/deep_links.dart';
 import 'app/demo.dart';
 import 'app/desktop_shell.dart';
 import 'app/providers.dart';
@@ -48,6 +49,14 @@ Future<void> main(List<String> args) async {
     desktopShell = DesktopShell(state);
     await desktopShell!.init(startHidden: args.contains(DesktopShell.minimizedFlag));
     unawaited(state.refreshTunStatus());
+  }
+  if (!demoMode) {
+    await DeepLinks.instance.init(
+      args: args,
+      onActivate: () async {
+        await desktopShell?.show();
+      },
+    );
   }
   runApp(ProviderScope(
     overrides: [appStateProvider.overrideWith((ref) => state)],

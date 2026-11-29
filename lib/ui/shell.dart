@@ -5,13 +5,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../app/app_state.dart';
+import '../app/deep_links.dart';
 import '../app/demo.dart';
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../core_bridge/core_controller.dart';
+import '../domain/deep_link.dart';
 import '../app/updater.dart' show Release;
 import 'common.dart';
+import 'compact_home.dart';
 import 'desktop_frame.dart';
+import 'import_page.dart';
 import 'takeover.dart';
 import '../core_bridge/tun_service.dart';
 import 'update_ui.dart';
@@ -78,6 +82,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<String>? _needs;
   bool _offering = false;
 
+  /// F-IMP-7: `clash://` and `mimox://` deep links open the import preview only.
+  StreamSubscription<DeepLinkImport>? _deepLinks;
+
   @override
   void initState() {
     super.initState();
@@ -99,6 +106,29 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         _offering = false;
       }
     });
+    _deepLinks = DeepLinks.instance.stream.listen(_openDeepLink);
+    final pending = DeepLinks.instance.takePending();
+    if (pending != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _openDeepLink(pending));
+    }
+  }
+
+  void _openDeepLink(DeepLinkImport link) {
+    if (!mounted) return;
+    expandCompactRequest.value++;
+    final nav = demoNavigator.currentState;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => ImportPage(
+        initialText: link.text,
+        initialName: link.name,
+        start: ImportStart.deepLink,
+      ),
+    );
+    if (nav != null) {
+      unawaited(nav.push(route));
+    } else {
+      unawaited(Navigator.of(context).push(route));
+    }
   }
 
   @override
@@ -106,6 +136,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     _notices?.cancel();
     _updates?.cancel();
     _needs?.cancel();
+    _deepLinks?.cancel();
     demoTab.removeListener(_demoTab);
     super.dispose();
   }

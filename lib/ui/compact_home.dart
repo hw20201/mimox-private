@@ -60,6 +60,10 @@ const _cardWidth = 360.0;
 /// Measured size of the window that fits the compact card exactly.
 final compactWindowSize = ValueNotifier<Size?>(null);
 
+/// Incrementing this asks [CompactSwitch] to leave compact mode and expand
+/// back to the full pages size (e.g. when a deep link opens the import page).
+final expandCompactRequest = ValueNotifier<int>(0);
+
 bool get _desktop => Platform.isWindows || Platform.isMacOS || Platform.isLinux;
 
 /// Left mouse button held: the user is still dragging the window edge.
@@ -102,6 +106,7 @@ class _CompactSwitchState extends State<CompactSwitch> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
+    expandCompactRequest.addListener(_expandFromCompact);
     if (_window) {
       windowManager.addListener(this);
       compactWindowSize.addListener(_minSize);
@@ -110,6 +115,7 @@ class _CompactSwitchState extends State<CompactSwitch> with SingleTickerProvider
 
   @override
   void dispose() {
+    expandCompactRequest.removeListener(_expandFromCompact);
     if (_window) {
       windowManager.removeListener(this);
       compactWindowSize.removeListener(_minSize);
@@ -117,6 +123,21 @@ class _CompactSwitchState extends State<CompactSwitch> with SingleTickerProvider
     _settle?.cancel();
     _ctl.dispose();
     super.dispose();
+  }
+
+  Future<void> _expandFromCompact() async {
+    if (!_compact || !mounted) return;
+    _atCard = false;
+    _leave();
+    if (!_window) return;
+    final back = _lastNormal;
+    final target = back == null || _tooSmall(back) ? _defaultNormal : back;
+    _snapping = true;
+    try {
+      await windowManager.setSize(target);
+    } finally {
+      _snapping = false;
+    }
   }
 
   void _minSize() => windowManager.setMinimumSize(compactMinSize);

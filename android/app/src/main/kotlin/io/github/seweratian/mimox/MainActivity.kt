@@ -87,15 +87,36 @@ class MainActivity : FlutterActivity() {
     }
 
     private var pendingStart: Intent? = null
+    private var appChannel: MethodChannel? = null
+    private var dartLinkReady = false
+    private var pendingDeepLink: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) handleTileConnect(intent)
+        if (savedInstanceState == null) {
+            handleTileConnect(intent)
+            handleDeepLink(intent)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleTileConnect(intent)
+        handleDeepLink(intent)
+    }
+
+    private fun handleDeepLink(i: Intent?) {
+        if (i?.action != Intent.ACTION_VIEW) return
+        val uri = i.data ?: return
+        val scheme = uri.scheme?.lowercase() ?: return
+        if (scheme != "clash" && scheme != "mimox") return
+        val raw = i.dataString ?: return
+        if (dartLinkReady && appChannel != null) {
+            appChannel?.invokeMethod("deepLink", raw)
+        } else {
+            pendingDeepLink = raw
+        }
     }
 
     /**
@@ -126,6 +147,19 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "mimox/core").setMethodCallHandler(::onMethodCall)
+        appChannel = MethodChannel(messenger, "mimox/app").apply {
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "takeInitialLink" -> {
+                        dartLinkReady = true
+                        val link = pendingDeepLink
+                        pendingDeepLink = null
+                        result.success(link)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         EventChannel(messenger, "mimox/core/state").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 stateSink = events
@@ -145,6 +179,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        appChannel = null
+        dartLinkReady = false
         runCatching {
             service?.send(Message.obtain(null, CoreProtocol.MSG_UNREGISTER).apply { replyTo = incoming })
         }

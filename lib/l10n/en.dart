@@ -1183,9 +1183,12 @@ const en = <String, String>{
   '备份不完整：数据库里缺少配置或节点表，没有恢复': 'Incomplete backup: the database lacks the profiles or nodes table; nothing was restored',
   '备份不完整：缺少数据库（db.json），没有恢复': 'Incomplete backup: the database (db.json) is missing; nothing was restored',
   '备份不完整：缺少文件 {0}，没有恢复': 'Incomplete backup: {0} is missing; nothing was restored',
-  // ---- 0.7.7: deep review fixes
+  // ---- 0.7.7: deep review fixes & deep links
   '下载失败：意外的下载地址': 'Download failed: unexpected download URL',
   '恢复自动失败：{0}': 'Could not restore auto mode: {0}',
   '动态': 'Dynamic',
   '节点已不存在': 'Node no longer exists',
+  '从链接导入': 'Import from link',
+  '外部链接': 'External link',
+  '外部链接「{0}」': 'External link "{0}"',
 };

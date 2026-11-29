@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'clash_profile.dart';
+import 'deep_link.dart';
 import 'share_link.dart';
 import 'util/b64.dart';
 import 'util/link_url.dart';
@@ -141,6 +142,13 @@ ImportItem classifyLine(String line, int lineNo) {
     return ImportItem(line: lineNo, raw: redact(line), kind: ImportKind.invalid, error: tr('无法识别的内容'));
   }
   final scheme = line.substring(0, schemeEnd).toLowerCase();
+
+  if (scheme == 'clash' || scheme == 'mimox') {
+    final dl = parseDeepLink(line);
+    if (dl != null && !dl.text.contains('\n')) {
+      return classifyLine(dl.text, lineNo);
+    }
+  }
 
   if (scheme == 'http' || scheme == 'https') {
     switch (_httpIntent(line)) {

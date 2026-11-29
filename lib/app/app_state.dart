@@ -1089,7 +1089,12 @@ class AppState extends ChangeNotifier {
   ///
   /// [ambiguousAsProxy] holds the line numbers of ambiguous http(s) URLs the
   /// user marked as "HTTP proxy"; the others are treated as subscriptions.
-  Future<String> confirmImport(List<ImportItem> items, {bool addToLibrary = false, Set<int> ambiguousAsProxy = const {}}) async {
+  Future<String> confirmImport(
+    List<ImportItem> items, {
+    bool addToLibrary = false,
+    Set<int> ambiguousAsProxy = const {},
+    String? subscriptionName,
+  }) async {
     final nodes = <NodeInput>[
       for (final i in items)
         if (i.kind == ImportKind.node) NodeInput(i.node!, raw: i.source, xray: i.xray, xrayOnly: i.xrayOnly),
@@ -1126,9 +1131,13 @@ class AppState extends ChangeNotifier {
           }
         }
       }
+      final suggestedName = subscriptionName?.trim();
       for (final url in subs) {
         try {
-          final id = await repo.createSubscription(url: url);
+          final id = await repo.createSubscription(
+            url: url,
+            name: subs.length == 1 && suggestedName != null && suggestedName.isNotEmpty ? suggestedName : null,
+          );
           await repo.refreshSubscription(id, viaProxy: _viaProxy);
         } catch (e) {
           errors.add(tr('订阅导入失败：{0}', [e]));

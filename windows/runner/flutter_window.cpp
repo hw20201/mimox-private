@@ -1,6 +1,9 @@
 #include "flutter_window.h"
 
+#include <flutter/standard_method_codec.h>
+
 #include <optional>
+#include <utility>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -25,6 +28,29 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+
+  app_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(), "mimox/app",
+          &flutter::StandardMethodCodec::GetInstance());
+  app_channel_->SetMethodCallHandler(
+      [this](const flutter::MethodCall<flutter::EncodableValue>& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "takeInitialLink") {
+          dart_link_ready_ = true;
+          if (!pending_link_.empty()) {
+            std::string link = std::move(pending_link_);
+            pending_link_.clear();
+            result->Success(flutter::EncodableValue(link));
+          } else {
+            result->Success();
+          }
+          return;
+        }
+        result->NotImplemented();
+      });
+
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -40,11 +66,22 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  app_channel_ = nullptr;
+  dart_link_ready_ = false;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
 
   Win32Window::OnDestroy();
+}
+
+void FlutterWindow::BringToFront(HWND hwnd) noexcept {
+  if (::IsIconic(hwnd)) {
+    ::ShowWindow(hwnd, SW_RESTORE);
+  } else {
+    ::ShowWindow(hwnd, SW_SHOW);
+  }
+  ::SetForegroundWindow(hwnd);
 }
 
 LRESULT
@@ -62,6 +99,35 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_COPYDATA: {
+      const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+      if (cds == nullptr) {
+        return FALSE;
+      }
+      if (cds->dwData == kCopyDataActivate) {
+        BringToFront(hwnd);
+        if (app_channel_) {
+          app_channel_->InvokeMethod("activate", nullptr);
+        }
+        return TRUE;
+      }
+      if (cds->dwData == kCopyDataDeepLink) {
+        BringToFront(hwnd);
+        if (cds->lpData != nullptr && cds->cbData > 0 &&
+            cds->cbData <= 65536) {
+          std::string link(static_cast<const char*>(cds->lpData), cds->cbData);
+          if (dart_link_ready_ && app_channel_) {
+            app_channel_->InvokeMethod(
+                "deepLink",
+                std::make_unique<flutter::EncodableValue>(std::move(link)));
+          } else {
+            pending_link_ = std::move(link);
+          }
+        }
+        return TRUE;
+      }
+      break;
+    }
     case WM_FONTCHANGE:
       if (flutter_controller_ && flutter_controller_->engine()) {
         flutter_controller_->engine()->ReloadSystemFonts();
