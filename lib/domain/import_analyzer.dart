@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'clash_profile.dart';
 import 'deep_link.dart';
 import 'share_link.dart';
+import 'singbox.dart';
 import 'util/b64.dart';
 import 'util/link_url.dart';
 import 'xray.dart';
@@ -27,6 +28,10 @@ enum ImportKind {
   /// (SPEC F-IMP-6, §3.10).
   xrayJson,
 
+  /// The whole input is a sing-box JSON config; its proxy outbounds become
+  /// nodes (SPEC F-IMP-4).
+  singboxJson,
+
   /// Recognised but not supported in this version.
   unsupported,
 
@@ -45,6 +50,7 @@ class ImportItem {
     this.xray,
     this.xrayOnly = false,
     this.xrayJson,
+    this.singboxJson,
     String? source,
   }) : source = source ?? raw;
 
@@ -56,6 +62,9 @@ class ImportItem {
 
   /// For [ImportKind.xrayJson].
   final XrayJsonImport? xrayJson;
+
+  /// For [ImportKind.singboxJson].
+  final SingboxJsonImport? singboxJson;
 
   /// 1-based line number in the input (0 for whole-document items).
   final int line;
@@ -103,10 +112,19 @@ List<ImportItem> analyzeImport(String input) {
         }
         return [ImportItem(line: 0, raw: 'Xray JSON', kind: ImportKind.xrayJson, xrayJson: x)];
       }
-      if (j is Map && j['outbounds'] is List) {
-        return [
-          ImportItem(line: 0, raw: 'sing-box JSON', kind: ImportKind.unsupported, error: tr('sing-box 配置导入在后续版本支持')),
-        ];
+      if (looksLikeSingboxJson(j)) {
+        final sb = analyzeSingboxJson(j as Map);
+        if (sb.nodes.isEmpty) {
+          return [
+            ImportItem(
+              line: 0,
+              raw: 'sing-box JSON',
+              kind: ImportKind.invalid,
+              error: sb.warnings.isNotEmpty ? sb.warnings.first : tr('这份 sing-box 配置里没有可用的代理出站'),
+            ),
+          ];
+        }
+        return [ImportItem(line: 0, raw: 'sing-box JSON', kind: ImportKind.singboxJson, singboxJson: sb)];
       }
     } on FormatException {
       // fall through to line-by-line

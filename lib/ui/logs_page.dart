@@ -29,6 +29,8 @@ class _LogsPageState extends ConsumerState<LogsPage> {
   @override
   void initState() {
     super.initState();
+    final buffered = ref.read(appStateProvider).recentLogs;
+    if (buffered.isNotEmpty) _lines.addAll(buffered);
     _listen();
   }
 

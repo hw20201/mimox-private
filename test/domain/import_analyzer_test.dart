@@ -63,11 +63,16 @@ ssr://whatever
       expect(k('https://user:pass@example.com/sub'), ImportKind.ambiguousUrl);
     });
 
-    test('Xray JSON is imported (M4, see xray_test); sing-box JSON is not yet', () {
+    test('Xray JSON and sing-box JSON are recognised (F-IMP-4 / F-IMP-6)', () {
       final x = analyzeImport('{"outbounds":[{"protocol":"freedom"}]}').single;
       expect([x.kind, x.raw], [ImportKind.invalid, 'Xray JSON']);
-      final s = analyzeImport('{"outbounds":[{"type":"vless"}]}').single;
-      expect([s.kind, s.raw], [ImportKind.unsupported, 'sing-box JSON']);
+      final sBad = analyzeImport('{"outbounds":[{"type":"vless"}]}').single;
+      expect([sBad.kind, sBad.raw], [ImportKind.invalid, 'sing-box JSON']);
+      final sGood = analyzeImport(
+        '{"outbounds":[{"type":"vless","tag":"HK","server":"hk.example.com","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111"}]}',
+      ).single;
+      expect([sGood.kind, sGood.raw], [ImportKind.singboxJson, 'sing-box JSON']);
+      expect(sGood.singboxJson!.nodes.single['name'], 'HK');
     });
 
     test('display text is redacted', () {

@@ -210,20 +210,37 @@ class ProfileRepo {
   }) async {
     final items = analyzeImport(res.body);
     ClashProfile? clash;
+    String sourceFormat = 'base64_links';
     final linkNodes = <ProxyMap>[];
     final linkXray = <XrayOutbound?>[];
+    final linkXrayOnly = <bool>[];
     final report = UpdateReport();
     for (final it in items) {
       switch (it.kind) {
         case ImportKind.clashYaml:
           clash = it.profile;
-        case ImportKind.node:
-          if (it.xrayOnly) {
-            report.warnings.add(tr('第 {0} 行：{1}', [it.line, tr('只有 Xray 能运行的订阅节点暂不支持：{0}', [it.error])]));
-            continue;
+          sourceFormat = 'clash_yaml';
+        case ImportKind.singboxJson:
+          sourceFormat = 'singbox_json';
+          final sb = it.singboxJson!;
+          for (var i = 0; i < sb.nodes.length; i++) {
+            linkNodes.add(sb.nodes[i]);
+            linkXray.add(sb.xrays[i]);
+            linkXrayOnly.add(false);
           }
+          report.warnings.addAll(sb.warnings);
+        case ImportKind.xrayJson:
+          sourceFormat = 'xray_json';
+          final x = it.xrayJson!;
+          for (final n in x.nodes) {
+            linkNodes.add(n.mihomo ?? xraySummary(n.outbound, name: n.name));
+            linkXray.add(n.outbound);
+            linkXrayOnly.add(n.mihomo == null);
+          }
+        case ImportKind.node:
           linkNodes.add(it.node!);
           linkXray.add(it.xray);
+          linkXrayOnly.add(it.xrayOnly);
         case ImportKind.invalid:
         case ImportKind.unsupported:
           report.warnings.add(tr('第 {0} 行：{1}', [it.line, it.error]));
@@ -236,8 +253,9 @@ class ProfileRepo {
     }
     report.warnings.addAll(clash?.warnings ?? const []);
     final incoming = clash?.proxies ?? linkNodes;
-    // Xray outbounds come with share links only (SPEC §3.10).
+    // Xray outbounds come with share links / sing-box / Xray JSON (SPEC §3.10).
     final incomingXray = clash == null ? linkXray : List<XrayOutbound?>.filled(incoming.length, null);
+    final incomingXrayOnly = clash == null ? linkXrayOnly : List<bool>.filled(incoming.length, false);
     final ClashProfile? cp = clash; // final, so it stays promoted inside the closure
 
     // Stage an immutable raw copy before committing the DB so nodes and raw
@@ -284,14 +302,17 @@ class ProfileRepo {
         final p = incoming[e.key];
         final fp = fingerprint(p);
         final id = e.value.$1;
+        final xo = incomingXrayOnly[e.key];
+        final ni = NodeInput(p, xray: incomingXray[e.key], xrayOnly: xo);
         await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(
           type: Value(p['type'] as String),
           upstreamName: Value(p['name'] as String),
           fpFull: Value(fp.full),
           fpCore: Value(fp.core),
-          mihomoSpec: Value(jsonEncode(p)),
+          mihomoSpec: Value(xo ? null : jsonEncode(p)),
           xrayOutbound: Value(incomingXray[e.key] == null ? null : jsonEncode(incomingXray[e.key])),
-          caps: Value(NodeInput(p, xray: incomingXray[e.key]).caps),
+          caps: Value(ni.caps),
+          engine: xo ? const Value(engineAutoXray) : const Value.absent(),
           stale: const Value(false),
           needsReview: const Value(false),
           sortOrder: Value(e.key),
@@ -300,8 +321,13 @@ class ProfileRepo {
       }
       for (final i in plan.inserts) {
         final p = incoming[i];
+        final xo = incomingXrayOnly[i];
         final id = await db.into(db.nodes).insert(
-            _nodeCompanion(profileId, 'subscription', NodeInput(p, xray: incomingXray[i])).copyWith(sortOrder: Value(i)));
+            _nodeCompanion(
+              profileId,
+              'subscription',
+              NodeInput(p, xray: incomingXray[i], xrayOnly: xo, engine: xo ? engineAutoXray : engineAuto),
+            ).copyWith(sortOrder: Value(i)));
         idByName[p['name'] as String] = id;
       }
       if (plan.deletes.isNotEmpty) {
@@ -375,7 +401,7 @@ class ProfileRepo {
       final rename = autoNames.contains(p0.name) && newName != p0.name;
       await (db.update(db.profiles)..where((x) => x.id.equals(profileId))).write(ProfilesCompanion(
         name: rename ? Value(newName) : const Value.absent(),
-        sourceFormat: Value(cp != null ? 'clash_yaml' : 'base64_links'),
+        sourceFormat: Value(sourceFormat),
         // A pure-node subscription keeps the rule source the user chose.
         ruleSource: Value(cp != null ? null : (p0.ruleSource ?? 'template:bypass_cn')),
         baseExtraJson: Value(jsonEncode(cp?.extra ?? const {})),

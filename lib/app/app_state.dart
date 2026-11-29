@@ -31,6 +31,7 @@ import '../domain/xray.dart';
 import '../domain/overrides.dart';
 import 'auto_engine.dart';
 import 'backup.dart';
+import 'diagnostics.dart';
 import 'tun_ports.dart';
 import 'updater.dart' show lastWindowsUpdateFailure;
 import 'update_controller.dart';
@@ -89,7 +90,12 @@ class AppState extends ChangeNotifier {
   /// Node rows of the running config, by generated name (stale / remark / ids).
   Map<String, Node> nodeByName = {};
   StreamSubscription<Traffic>? _trafficSub;
+  StreamSubscription<LogLine>? _logSub;
   Timer? _statsTimer;
+
+  /// Recent core log lines (ring buffer, max 500) for F-SET-10 diagnostics.
+  final recentLogs = <LogLine>[];
+  static const _maxRecentLogs = 500;
 
   /// Session totals and live connections (docs/M3.2.md R3).
   NetStats stats = NetStats.zero;
@@ -471,6 +477,12 @@ class AppState extends ChangeNotifier {
       if (trafficHistory.length > 60) trafficHistory.removeAt(0);
       notifyListeners();
     }, onError: (_) {});
+    _logSub = a.logs(level: 'info').listen((l) {
+      recentLogs.add(l);
+      if (recentLogs.length > _maxRecentLogs) {
+        recentLogs.removeRange(0, recentLogs.length - _maxRecentLogs);
+      }
+    }, onError: (_) {});
     _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
       try {
         stats = await a.stats();
@@ -482,6 +494,8 @@ class AppState extends ChangeNotifier {
   void _detach() {
     _trafficSub?.cancel();
     _trafficSub = null;
+    _logSub?.cancel();
+    _logSub = null;
     _statsTimer?.cancel();
     _statsTimer = null;
     stats = NetStats.zero;
@@ -1206,6 +1220,10 @@ class AppState extends ChangeNotifier {
         if (i.kind == ImportKind.xrayJson)
           for (final n in i.xrayJson!.nodes)
             NodeInput(n.mihomo ?? xraySummary(n.outbound, name: n.name), xray: n.outbound, xrayOnly: n.mihomo == null, engine: engineAutoXray),
+      for (final i in items)
+        if (i.kind == ImportKind.singboxJson)
+          for (final (idx, spec) in i.singboxJson!.nodes.indexed)
+            NodeInput(spec, xray: i.singboxJson!.xrays[idx]),
     ];
     final subs = <String>[
       for (final i in items)
@@ -1424,8 +1442,65 @@ class AppState extends ChangeNotifier {
         'appMode': settings.appMode.name,
         'groups': groups.length,
         'warnings': lastWarnings,
-        'lastError': lastError,
+        'lastError': lastError == null ? null : redact(lastError!),
       });
+
+  /// F-SET-10: exports a redacted diagnostics bundle (.zip) containing
+  /// device/runtime info, redacted running config, recent applies, and logs.
+  Future<List<int>> exportDiagnosticsBundle() async {
+    final cfg = await runningConfig();
+    final applies = await recentApplies();
+    String? winUpdateLog;
+    if (Platform.isWindows && !demoMode) {
+      try {
+        final f = File('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates${Platform.pathSeparator}mimox-update.log');
+        if (await f.exists()) winUpdateLog = await f.readAsString();
+      } catch (_) {}
+    }
+    return buildDiagnosticsBundle(
+      deviceInfo: {
+        'coreState': status.state.name,
+        'profile': active == null
+            ? null
+            : {
+                'id': active!.id,
+                'name': active!.name,
+                'kind': active!.kind,
+                'sourceFormat': active!.sourceFormat,
+                'ruleSource': active!.ruleSource,
+              },
+        'settings': {
+          'runMode': settings.runMode,
+          'uiMode': settings.uiMode.name,
+          'mixedPort': settings.mixedPort,
+          'allowLan': settings.allowLan,
+          'ipv6': settings.ipv6,
+          'dnsForce': settings.dnsForce,
+          'hasCustomDns': settings.customDns != null,
+          'sniffer': settings.sniffer,
+          'tunStack': settings.tunStack,
+          'tunMtu': settings.tunMtu,
+          'appMode': settings.appMode.name,
+          'appsCount': settings.apps.length,
+          'systemProxy': settings.systemProxy,
+          'systemProxyActive': systemProxyActive,
+          'desktopTun': settings.desktopTun,
+          'desktopProxify': settings.desktopProxify,
+          'desktopTunStack': settings.desktopTunStack,
+          'autoUpdate': settings.autoUpdate,
+          'logLevel': settings.logLevel,
+        },
+        'groupsCount': groups.length,
+        'warnings': lastWarnings,
+        if (lastError != null) 'lastError': redact(lastError!),
+      },
+      runningConfigYaml: cfg,
+      recentApplies: applies,
+      recentLogs: List<LogLine>.of(recentLogs),
+      tunStatus: TunService.supported ? tunStatus : null,
+      windowsUpdateLog: winUpdateLog,
+    );
+  }
 
   @override
   void dispose() {

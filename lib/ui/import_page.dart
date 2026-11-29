@@ -10,7 +10,6 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../app/providers.dart';
 import '../domain/import_analyzer.dart';
-import '../domain/xray.dart';
 import 'common.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -248,7 +247,10 @@ class _ImportPageState extends ConsumerState<ImportPage> {
             .length +
         _items
             .where((i) => i.kind == ImportKind.xrayJson)
-            .fold<int>(0, (a, i) => a + i.xrayJson!.nodes.length);
+            .fold<int>(0, (a, i) => a + i.xrayJson!.nodes.length) +
+        _items
+            .where((i) => i.kind == ImportKind.singboxJson)
+            .fold<int>(0, (a, i) => a + i.singboxJson!.nodes.length);
     final subs = _items
         .where(
           (i) =>
@@ -262,6 +264,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
         ImportKind.subscriptionUrl,
         ImportKind.ambiguousUrl,
         ImportKind.xrayJson,
+        ImportKind.singboxJson,
       }.contains(i.kind),
     );
     final clash = _items.any((i) => i.kind == ImportKind.clashYaml);
@@ -448,7 +451,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       ImportKind.subscriptionUrl => Icons.cloud_download_rounded,
       ImportKind.ambiguousUrl => Icons.help_outline_rounded,
       ImportKind.clashYaml => Icons.description_rounded,
-      ImportKind.xrayJson => Icons.data_object_rounded,
+      ImportKind.xrayJson || ImportKind.singboxJson => Icons.data_object_rounded,
       _ => Icons.error_outline_rounded,
     };
     return ListTile(
@@ -473,6 +476,10 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                   '整篇 Xray 配置：{0} 个代理出站，默认由 Xray 插件运行',
                   [i.xrayJson!.nodes.length],
                 ),
+                ImportKind.singboxJson => tr(
+                  '整篇 sing-box 配置：{0} 个代理出站',
+                  [i.singboxJson!.nodes.length],
+                ),
                 ImportKind.subscriptionUrl => tr('订阅地址（确认后才会下载）'),
                 ImportKind.ambiguousUrl =>
                   _asProxy.contains(i.line) ? tr('作为 HTTP 代理节点') : tr('作为订阅地址'),
@@ -483,7 +490,11 @@ class _ImportPageState extends ConsumerState<ImportPage> {
           ),
           if (i.kind == ImportKind.xrayJson) ...[
             const SizedBox(height: 6),
-            _XrayJsonDetails(i.xrayJson!),
+            _JsonImportDetails(extracted: i.xrayJson!.extracted, ignored: i.xrayJson!.ignored),
+          ],
+          if (i.kind == ImportKind.singboxJson) ...[
+            const SizedBox(height: 6),
+            _JsonImportDetails(extracted: i.singboxJson!.extracted, ignored: i.singboxJson!.ignored),
           ],
         ],
       ),
@@ -499,10 +510,12 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   }
 }
 
-/// SPEC §3.10: what an Xray config import takes and what it leaves behind.
-class _XrayJsonDetails extends StatelessWidget {
-  const _XrayJsonDetails(this.x);
-  final XrayJsonImport x;
+/// SPEC §3.10 / F-IMP-4: what a JSON config import (Xray or sing-box) extracts
+/// and what it leaves behind.
+class _JsonImportDetails extends StatelessWidget {
+  const _JsonImportDetails({required this.extracted, required this.ignored});
+  final List<String> extracted;
+  final List<String> ignored;
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
@@ -520,9 +533,9 @@ class _XrayJsonDetails extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        for (final e in x.extracted)
+        for (final e in extracted)
           line(Icons.check, t.colorScheme.primary, tr('已提取：{0}', [e])),
-        for (final e in x.ignored)
+        for (final e in ignored)
           line(
             Icons.remove,
             t.colorScheme.onSurfaceVariant,

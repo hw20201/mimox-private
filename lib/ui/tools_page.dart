@@ -1,8 +1,11 @@
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/diagnostics.dart';
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../core_bridge/core_controller.dart';
@@ -101,7 +104,7 @@ class ToolsPage extends ConsumerWidget {
               Icons.medical_information_rounded,
               Mimo.indigo,
               tr('诊断'),
-              tr('最近的配置生效记录和错误'),
+              tr('导出脱敏诊断包、配置生效记录和错误'),
               const DiagnosticsPage(),
             ),
             if (advanced)
@@ -121,13 +124,7 @@ class ToolsPage extends ConsumerWidget {
 
 // ================================================================ running config (F-OVR-5)
 
-final _secretLine = RegExp(
-  r'^(\s*(?:-\s*)?(?:password|uuid|private-key|pre-shared-key|obfs-password|auth-str|auth|psk|token|secret|authentication|public-key|short-id|id|pass|user|username|publicKey|shortId|mldsa65Verify|secretKey)\s*:\s*)(.+)$',
-  multiLine: true,
-);
-
-String maskSecrets(String yaml) =>
-    yaml.replaceAllMapped(_secretLine, (m) => '${m[1]}******');
+String maskSecrets(String yaml) => redactYamlSecrets(yaml);
 
 class RunningConfigPage extends ConsumerStatefulWidget {
   const RunningConfigPage({super.key});
@@ -211,6 +208,27 @@ class DiagnosticsPage extends ConsumerStatefulWidget {
 class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
   Future<List<AppliedConfig>>? _future;
   (int?, int, bool, String?)? _key;
+  bool _exporting = false;
+
+  Future<void> _exportBundle() async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      final s = ref.read(appStateProvider);
+      final bytes = await s.exportDiagnosticsBundle();
+      final stamp = DateTime.now().toIso8601String().substring(0, 10);
+      final saved = await FilePicker.saveFile(
+        dialogTitle: tr('保存诊断包'),
+        fileName: 'MimoX-diagnostics-$stamp.zip',
+        bytes: Uint8List.fromList(bytes),
+      );
+      if (mounted) snack(context, saved == null ? tr('已取消') : tr('诊断包已保存'));
+    } catch (e) {
+      if (mounted) snack(context, tr('导出诊断包失败：{0}', [e]));
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -225,6 +243,11 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
         title: Text(tr('诊断')),
         actions: [
           IconButton(
+            tooltip: tr('导出诊断包'),
+            icon: const Icon(Icons.archive_outlined),
+            onPressed: _exporting ? null : _exportBundle,
+          ),
+          IconButton(
             tooltip: tr('复制摘要'),
             icon: const Icon(Icons.copy),
             onPressed: () =>
@@ -236,6 +259,15 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
         future: _future,
         builder: (context, snap) => ListView(
           children: [
+            ListTile(
+              leading: const Icon(Icons.archive_outlined),
+              title: Text(tr('导出诊断包（.zip）')),
+              subtitle: Text(tr('包含脱敏后的生效配置、日志、生效记录和设备信息')),
+              trailing: _exporting
+                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.download_rounded),
+              onTap: _exporting ? null : _exportBundle,
+            ),
             ListTile(
               title: Text(tr('状态')),
               subtitle: Text(

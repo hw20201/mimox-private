@@ -6,6 +6,7 @@ import 'package:mimox/core_bridge/tun_service.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
+import 'package:mimox/domain/generator.dart';
 
 const _subA = '''
 proxies:
@@ -110,5 +111,33 @@ void main() {
     expect(secondRaw, isNot(firstRaw));
     expect(await File('${dir.path}/$secondRaw').readAsString(), _subB);
     expect(await File('${dir.path}/$firstRaw').exists(), isFalse);
+  });
+
+  test('subscription accepts Xray-only share links and generates Xray plugin config', () async {
+    final dir = await Directory.systemTemp.createTemp('mimox-sub-xrayonly-');
+    addTearDown(() => dir.delete(recursive: true));
+    final db = AppDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final repo = ProfileRepo(db, dir);
+
+    final id = await repo.createSubscription(url: 'https://sub.example.com/links', name: 'XraySub');
+    const body =
+        'trojan://pw@t.example.com:443#Normal\n'
+        'vless://b831381d-6324-4d53-ad4f-8cda48b30811@a.example.com:2053?type=kcp#KcpOnly\n';
+    final report = await repo.applySubscriptionContent(id, FetchResult(body: body));
+    expect(report.inserted, 2);
+
+    final nodes = await repo.nodesOf(id);
+    final kcp = nodes.singleWhere((n) => n.upstreamName == 'KcpOnly');
+    expect(kcp.mihomoSpec, isNull);
+    expect(kcp.xrayOutbound, isNotNull);
+    expect(kcp.engine, engineAutoXray);
+    expect(kcp.caps & NodeCaps.runXray, isNonZero);
+    expect(kcp.caps & NodeCaps.runMihomo, 0);
+
+    final gen = generateConfig(await repo.buildGenInput(id));
+    expect(gen.ok, isTrue, reason: gen.errors.join('\n'));
+    expect(gen.xrayPlugin, isNotNull);
+    expect(gen.xrayNodeIds, contains(kcp.id));
   });
 }
