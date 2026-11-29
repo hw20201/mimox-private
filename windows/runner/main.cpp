@@ -112,7 +112,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1320, 860);
-  if (!window.Create(kMainWindowTitle, origin, size)) {
+  const wchar_t* title = is_demo ? L"MimoX (Demo)" : kMainWindowTitle;
+  if (!window.Create(title, origin, size)) {
     ::CoUninitialize();
     if (instance_mutex != nullptr) {
       ::CloseHandle(instance_mutex);

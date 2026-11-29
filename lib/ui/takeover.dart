@@ -264,7 +264,10 @@ Future<void> toggleTakeover(BuildContext context, AppState s, String id) async {
   switch (id) {
     case 'sys':
       await s.setSystemProxy(!st.systemProxy);
-    case 'tun' || 'proc' when now == id:
+    // When connected and the chosen capture is NOT actually live (outlined),
+    // tapping it retries starting it (and prompts for service/driver if needed)
+    // instead of turning the option off.
+    case 'tun' || 'proc' when now == id && (!s.running || captureLive(s)):
       await s.setDesktopCapture('off');
     case 'tun':
       if (!await ensureService(context, s)) return;

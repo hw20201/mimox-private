@@ -1191,4 +1191,6 @@ const en = <String, String>{
   '从链接导入': 'Import from link',
   '外部链接': 'External link',
   '外部链接「{0}」': 'External link "{0}"',
+  '进程代理没有启动，请检查 MimoX 服务状态': 'Process proxy did not start; check the MimoX service status',
+  'TUN 没有启动，请检查 MimoX 服务状态': 'TUN did not start; check the MimoX service status',
 };

@@ -181,6 +181,7 @@ class AppState extends ChangeNotifier {
       _sysProxyPort = want;
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
+      _notices.add(lastError!);
     }
     notifyListeners();
   }
@@ -281,6 +282,8 @@ class AppState extends ChangeNotifier {
           connectedSince = DateTime.now();
           // Through the core's own port: GitHub may not be reachable directly.
           unawaited(updates.checkAfterConnect(settings.mixedPort));
+        } else if (lastError != null) {
+          _notices.add(lastError!);
         }
       });
 
@@ -329,32 +332,59 @@ class AppState extends ChangeNotifier {
     final mapped = svcRules(rules, profileId: profileId, groups: groups, groupPorts: plan.groupPorts);
     tunPortGroups = {for (final e in plan.groupPorts.entries) e.value: e.key};
     tunProblems = mapped.problems;
-    if (_svcEngine == 'proxify' && !await TunService.ndisInstalled()) {
+    final wantProxify = _svcEngine == 'proxify';
+    if (wantProxify && !await TunService.ndisInstalled()) {
       lastError = tr('进程代理需要 Windows Packet Filter 驱动');
       _takeoverNeeds.add('ndis');
       notifyListeners();
       return;
     }
+    final svcRulesList = [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)];
+    Future<TunStatus> startSvc() => tunService.start(
+          corePort: plan.corePort,
+          user: plan.user,
+          pass: plan.pass,
+          rules: svcRulesList,
+          stack: settings.desktopTunStack,
+          ipv6: settings.ipv6,
+          proxify: wantProxify,
+        );
     try {
-      tunStatus = await tunService.start(
-        corePort: plan.corePort,
-        user: plan.user,
-        pass: plan.pass,
-        rules: [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)],
-        stack: settings.desktopTunStack,
-        ipv6: settings.ipv6,
-        proxify: _svcEngine == 'proxify',
-      );
+      tunStatus = await startSvc();
+      // Recover cleanly if MimoXSvc still held the opposite capture mode from
+      // a previous run or crash.
+      if (tunStatus.installed && tunStatus.error != null) {
+        final conflict = (wantProxify && tunStatus.running) || (!wantProxify && tunStatus.proxify);
+        if (conflict) {
+          try {
+            if (tunStatus.proxify) {
+              await tunService.stopProxify();
+            } else {
+              await tunService.stop();
+            }
+            tunStatus = await startSvc();
+          } catch (_) {}
+        }
+      }
+      final activeNow = wantProxify
+          ? (tunStatus.proxify || (tunStatus.running && tunStatus.only))
+          : (tunStatus.running && !tunStatus.only);
       if (!tunStatus.installed) {
         lastError = tr('服务没有安装：选 TUN 或进程代理时会提示安装');
         _takeoverNeeds.add('service');
-      } else if (tunStatus.error != null) {
-        lastError = tr('TUN：{0}', [tunStatus.error]);
       } else if (tunStatus.outdated) {
         lastError = tr('MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务');
+        _takeoverNeeds.add('service');
+      } else if (tunStatus.error != null) {
+        lastError = tr('TUN：{0}', [tunStatus.error]);
+        _notices.add(lastError!);
+      } else if (!activeNow) {
+        lastError = wantProxify ? tr('进程代理没有启动，请检查 MimoX 服务状态') : tr('TUN 没有启动，请检查 MimoX 服务状态');
+        _notices.add(lastError!);
       }
     } catch (e) {
       lastError = tr('TUN：{0}', ['$e']);
+      _notices.add(lastError!);
     }
     notifyListeners();
   }

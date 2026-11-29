@@ -28,6 +28,10 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
+  // Allow WM_COPYDATA from medium-IL callers (e.g. browsers invoking clash://
+  // or mimox://) even if MimoX was launched elevated (e.g. from the installer).
+  ::ChangeWindowMessageFilterEx(GetHandle(), WM_COPYDATA, MSGFLT_ALLOW,
+                                nullptr);
 
   app_channel_ =
       std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(

@@ -24,6 +24,7 @@ class DesktopShell with TrayListener, WindowListener {
 
   bool? _lastRunning;
   String? _lastMode;
+  DateTime? _lastTunCheck;
 
   Future<void> init({required bool startHidden}) async {
     await windowManager.ensureInitialized();
@@ -94,6 +95,16 @@ class DesktopShell with TrayListener, WindowListener {
     if (k == 'toggle') unawaited(s.running ? s.disconnect() : s.connect());
     if (k.startsWith('mode:')) unawaited(s.setRunMode(k.substring(5)));
     if (k == 'quit') unawaited(quit());
+  }
+
+  @override
+  void onWindowFocus() {
+    if (!s.running || s.busy) return;
+    if (!s.settings.desktopTun && !s.settings.desktopProxify) return;
+    final now = DateTime.now();
+    if (_lastTunCheck != null && now.difference(_lastTunCheck!) < const Duration(seconds: 10)) return;
+    _lastTunCheck = now;
+    unawaited(s.refreshTunStatus());
   }
 
   @override

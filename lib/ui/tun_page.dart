@@ -36,13 +36,18 @@ class _TunPageState extends ConsumerState<TunPage> {
     ref.read(appStateProvider).refreshTunStatus();
   }
 
-  Future<void> _run(Future<String?> Function() f, String ok) async {
+  Future<void> _run(Future<String?> Function() f, String ok, {bool reapplyOnSuccess = false}) async {
     setState(() => _busy = true);
+    final s = ref.read(appStateProvider);
     final err = await f();
     if (!mounted) return;
-    await ref.read(appStateProvider).refreshTunStatus();
+    await s.refreshTunStatus();
+    if (err == null && reapplyOnSuccess && s.running) {
+      await s.reapply();
+    }
+    if (!mounted) return;
     setState(() => _busy = false);
-    if (mounted) snack(context, err ?? ok);
+    snack(context, err ?? ok);
   }
 
   @override
@@ -124,7 +129,7 @@ class _TunPageState extends ConsumerState<TunPage> {
               title: Text(tr('更新服务')),
               subtitle: Text(tr('已安装的服务是旧版本；需要一次管理员授权')),
               enabled: !_busy,
-              onTap: () => _run(s.tunService.install, tr('服务已更新')),
+              onTap: () => _run(s.tunService.install, tr('服务已更新'), reapplyOnSuccess: true),
             ),
           if (!st.installed)
             ListTile(
@@ -132,7 +137,7 @@ class _TunPageState extends ConsumerState<TunPage> {
               title: Text(tr('安装服务')),
               subtitle: Text(tr('需要一次管理员授权：Windows 会弹出确认窗口')),
               enabled: !_busy,
-              onTap: () => _run(s.tunService.install, tr('服务已安装')),
+              onTap: () => _run(s.tunService.install, tr('服务已安装'), reapplyOnSuccess: true),
             )
           else ...[
             ListTile(
@@ -142,7 +147,9 @@ class _TunPageState extends ConsumerState<TunPage> {
               trailing: st.ndis ? null : const Icon(Icons.download_rounded),
               enabled: !s.busy && !st.ndis,
               onTap: () async {
-                if (await ensureNdis(context, s) && mounted) setState(() {});
+                final ok = await ensureNdis(context, s);
+                if (ok && s.running) await s.reapply();
+                if (ok && mounted) setState(() {});
               },
             ),
             if (st.ndis)
