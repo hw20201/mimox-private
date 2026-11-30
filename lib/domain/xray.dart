@@ -2,11 +2,14 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
-import 'front_proxy.dart';
 import 'share_link.dart';
 import 'util/b64.dart';
 import 'util/link_url.dart';
 import '../l10n/l10n.dart';
+
+/// True when [spec] chains through another proxy via `dialer-proxy` (mihomo only).
+bool hasDialerProxy(Map<String, Object?> spec) =>
+    '${spec['dialer-proxy'] ?? ''}'.trim().isNotEmpty;
 
 /// The Xray plugin (SPEC §6.4, §3.10): Xray outbounds for nodes, and the
 /// plugin config the core runs.
@@ -136,7 +139,7 @@ String? _bandwidth(Object? v) {
 /// Builds an Xray outbound for a node only known as a mihomo map (Clash
 /// YAML), where that is lossless. Null when it is not.
 XrayOutbound? xrayOutboundFromMihomo(ProxyMap p) {
-  if (hasFrontProxy(p)) return null;
+  if (hasDialerProxy(p)) return null;
   if (p['type'] == 'wireguard') return xrayWireguardFromMihomo(p);
   try {
     final link = exportShareLink(p);

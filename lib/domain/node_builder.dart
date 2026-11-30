@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io' show InternetAddress, InternetAddressType;
 
 import '../l10n/l10n.dart';
-import 'front_proxy.dart';
 import 'openvpn.dart';
 import 'share_link.dart';
 import 'xray.dart';
@@ -90,6 +89,12 @@ const tuicCongestion = ['bbr', 'cubic', 'new_reno'];
 const tuicUdpModes = ['native', 'quic'];
 const ovpnProtos = ['udp', 'tcp'];
 const ovpnControlKeyTypes = ['', 'tls-auth', 'tls-crypt', 'tls-crypt-v2'];
+/// Shadowsocks obfuscation modes:
+/// - ''          : none (both cores)
+/// - 'obfs-http' : simple-obfs / obfs-local HTTP header obfuscation (mihomo)
+/// - 'obfs-tls'  : simple-obfs / obfs-local TLS obfuscation (mihomo)
+/// - 'xray-http' : v2rayNG / Xray TCP HTTP header obfuscation (Xray)
+const ssObfsModes = ['', 'obfs-http', 'obfs-tls', 'xray-http'];
 
 /// Transports a protocol can use (empty: the protocol has its own).
 List<NodeNet> netsOf(NodeProto p) => switch (p) {
@@ -134,6 +139,8 @@ class NodeDraft {
   // credentials
   String uuid = '', password = '', username = '';
   String ssCipher = ssCiphers.first, vmessCipher = 'auto';
+  String ssObfsMode = '', ssObfsHost = '', ssObfsPath = '';
+  bool ssTfo = false;
   bool vision = false;
 
   // transport
@@ -172,22 +179,10 @@ class NodeDraft {
 
   bool udp = true;
 
-  // front proxy (前置代理): '' = none, or one of [frontTypes]
-  String frontType = '', frontServer = '', frontPort = '', frontUser = '', frontPass = '';
-  bool frontTls = false;
+  // Chained front proxy (链式代理: name of an existing encrypted node or group).
+  String dialerProxy = '';
 
-  bool get hasFront => frontTypes.contains(frontType);
-
-  Map<String, Object?>? get _front => hasFront
-      ? {
-          'type': frontType,
-          'server': frontServer.trim(),
-          'port': int.tryParse(frontPort.trim()) ?? frontPort.trim(),
-          if (frontUser.isNotEmpty) 'username': frontUser,
-          if (frontPass.isNotEmpty) 'password': frontPass,
-          if (frontType == 'http' && frontTls) 'tls': true,
-        }
-      : null;
+  bool get hasDialerProxy => dialerProxy.trim().isNotEmpty;
 
   /// Keeps the choices consistent after [proto] or [net] changed.
   void normalize() {
@@ -199,9 +194,12 @@ class NodeDraft {
     }
     if (!visionAllowed) vision = false;
     if (!usesTls) echEnable = false;
-    // Only mihomo chains through a front proxy.
-    if (!frontTypes.contains(frontType) || !mihomoOk) frontType = '';
-    if (frontType != 'http') frontTls = false;
+    if (proto == NodeProto.shadowsocks) {
+      if (!ssObfsModes.contains(ssObfsMode)) ssObfsMode = '';
+      if (ssObfsMode != 'obfs-http' && ssObfsMode != 'obfs-tls') ssTfo = false;
+    }
+    // Only mihomo supports dialer-proxy chaining.
+    if (!mihomoOk) dialerProxy = '';
     if (!insecureAllowed) insecure = false;
     if (proto == NodeProto.vmess && !vmessCiphers.contains(vmessCipher)) {
       vmessCipher = 'auto';
@@ -270,6 +268,9 @@ class NodeDraft {
         net == NodeNet.xhttp) {
       return tr('mihomo 的 {0} 不支持 XHTTP', [proto.label]);
     }
+    if (proto == NodeProto.shadowsocks && ssObfsMode == 'xray-http') {
+      return tr('mihomo 的 Shadowsocks 不支持 Xray TCP HTTP 伪装，请用 Xray 运行或改选 obfs-local');
+    }
     return null;
   }
 
@@ -286,11 +287,15 @@ class NodeDraft {
         return tr('MimoX 只用 mihomo 运行 {0} 节点', [proto.label]);
       default:
     }
+    if (proto == NodeProto.shadowsocks &&
+        (ssObfsMode == 'obfs-http' || ssObfsMode == 'obfs-tls')) {
+      return tr('Xray 不支持 Shadowsocks simple-obfs（obfs-local）插件，请用 mihomo 运行');
+    }
     if (hasAmneziaWg) {
       return tr('Xray 不支持 AmneziaWG 混淆参数，只能用 mihomo 运行');
     }
-    if (hasFront) {
-      return tr('前置代理只能由 mihomo 串联，Xray 运行时会绕过它');
+    if (hasDialerProxy) {
+      return tr('链式代理只能由 mihomo 串联，Xray 运行时会绕过它');
     }
     if (proto == NodeProto.hysteria2) {
       for (final b in [up, down]) {
@@ -327,10 +332,6 @@ class NodeDraft {
     if (server.trim().isEmpty) return tr('请填写服务器地址');
     final p = port;
     if (p == null || p <= 0 || p > 65535) return tr('端口要在 1–65535 之间');
-    if (hasFront) {
-      final fp = frontProblem(_front);
-      if (fp != null) return fp;
-    }
     switch (proto) {
       case NodeProto.vless:
       case NodeProto.vmess:
@@ -592,7 +593,7 @@ class NodeDraft {
   /// The node as a mihomo / built-in core map (null when mihomo cannot run it).
   Map<String, Object?>? toMihomo() {
     final m = _toMihomoBase();
-    if (m != null && hasFront) m[nodeFrontKey] = _front;
+    if (m != null && hasDialerProxy) m['dialer-proxy'] = dialerProxy.trim();
     return m;
   }
 
@@ -602,6 +603,15 @@ class NodeDraft {
     if (link != null) {
       final p = parseShareLink(link);
       p['udp'] = udp;
+      if (proto == NodeProto.shadowsocks &&
+          (ssObfsMode == 'obfs-http' || ssObfsMode == 'obfs-tls')) {
+        p['plugin'] = 'obfs';
+        p['plugin-opts'] = <String, Object?>{
+          'mode': ssObfsMode == 'obfs-tls' ? 'tls' : 'http',
+          if (ssObfsHost.trim().isNotEmpty) 'host': ssObfsHost.trim(),
+        };
+        if (ssTfo) p['tfo'] = true;
+      }
       if (proto == NodeProto.vmess && net == NodeNet.http && httpMethod.isNotEmpty) {
         final ho = Map<String, Object?>.from((p['http-opts'] as Map?) ?? const {});
         ho['method'] = httpMethod;
@@ -684,6 +694,8 @@ class NodeDraft {
           if (username.trim().isNotEmpty) 'username': username.trim(),
           if (password.isNotEmpty) 'password': password,
           if (ovpnMtu.trim().isNotEmpty) 'mtu': int.parse(ovpnMtu.trim()),
+          'remote-dns-resolve': true,
+          'dns': ['1.1.1.1', '8.8.8.8'],
           'udp': udp,
         },
       NodeProto.socks5 => {
@@ -726,6 +738,27 @@ class NodeDraft {
           if (wgMtu.trim().isNotEmpty) 'mtu': int.parse(wgMtu.trim()),
           // The plugin runs unprivileged (Android app uid): always gVisor.
           'noKernelTun': true,
+        },
+      };
+    }
+    if (proto == NodeProto.shadowsocks && ssObfsMode == 'xray-http') {
+      final req = <String, Object?>{
+        'path': [ssObfsPath.trim().isEmpty ? '/' : ssObfsPath.trim()],
+        if (ssObfsHost.trim().isNotEmpty) 'headers': {'Host': [ssObfsHost.trim()]},
+      };
+      return {
+        'protocol': 'shadowsocks',
+        'settings': {
+          'servers': [
+            {'address': server.trim(), 'port': port, 'method': ssCipher, 'password': password},
+          ],
+        },
+        'streamSettings': {
+          'network': 'tcp',
+          'security': 'none',
+          'tcpSettings': {
+            'header': {'type': 'http', 'request': req},
+          },
         },
       };
     }

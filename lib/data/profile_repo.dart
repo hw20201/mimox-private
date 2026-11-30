@@ -5,7 +5,6 @@ import 'package:drift/drift.dart';
 
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart';
-import '../domain/front_proxy.dart';
 import '../domain/generator.dart' as gen;
 import '../domain/import_analyzer.dart';
 import '../domain/member_ref.dart';
@@ -565,9 +564,54 @@ class ProfileRepo {
         if (a.member is NodeRef && !ownIds.contains((a.member as NodeRef).nodeId)) (a.member as NodeRef).nodeId,
     ];
     final extra = extraIds.isEmpty
-        ? const <Node>[]
+        ? <Node>[]
         : await (db.select(db.nodes)..where((n) => n.id.isIn(extraIds) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))).get();
-    final nodes = [for (final n in [...own, ...extra]) _genNode(n)];
+    // Chained nodes (`dialer-proxy`): also bring in any referenced node from
+    // the database (library or another subscription) so solo nodes and cross-
+    // profile chains resolve automatically without polluting proxy groups.
+    final included = <Node>[...own, ...extra];
+    final includedIds = {for (final n in included) n.id};
+    final includedNames = {for (final n in included) n.remark ?? n.upstreamName};
+    var frontier = [for (final n in included) _genNode(n)];
+    List<Node>? allCandidateNodes;
+    for (var hop = 0; hop < 5 && frontier.isNotEmpty; hop++) {
+      final wanted = <String>[];
+      for (final gn in frontier) {
+        final dp = '${gn.spec['dialer-proxy'] ?? ''}'.trim();
+        if (dp.isEmpty || builtinOutbounds.contains(dp) || includedNames.contains(dp)) {
+          continue;
+        }
+        wanted.add(dp);
+      }
+      if (wanted.isEmpty) break;
+      allCandidateNodes ??= await (db.select(db.nodes)
+            ..where((n) => n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))
+          .get();
+      final next = <gen.GenNode>[];
+      for (final targetName in wanted.toSet()) {
+        // Prefer nodes in the current profile, then library/user nodes, then any profile.
+        Node? match;
+        for (final c in allCandidateNodes) {
+          if (includedIds.contains(c.id)) continue;
+          final cName = c.remark ?? c.upstreamName;
+          if (cName != targetName && c.upstreamName != targetName) continue;
+          if (c.ownerProfile == profileId) {
+            match = c;
+            break;
+          }
+          match ??= c;
+          if (c.source == 'user' && match.source != 'user') match = c;
+        }
+        if (match != null) {
+          includedIds.add(match.id);
+          includedNames.add(match.remark ?? match.upstreamName);
+          included.add(match);
+          next.add(_genNode(match));
+        }
+      }
+      frontier = next;
+    }
+    final nodes = [for (final n in included) _genNode(n)];
 
     final userRules = await (db.select(db.rules)
           ..where((r) => (r.profileId.equals(profileId) | r.profileId.isNull()) & r.source.equals('user') & r.enabled.equals(true))
@@ -862,6 +906,42 @@ class ProfileRepo {
   Future<void> setFavorite(int id, bool v) =>
       (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(favorite: Value(v)));
 
+  /// All existing policy groups (of the active profile) and node names across
+  /// the database that can serve as a `dialer-proxy` chain front.
+  Future<({List<String> groups, List<String> nodes})> availableDialerTargets({int? excludeNodeId}) async {
+    final active = await activeProfile();
+    final groupNames = <String>[];
+    if (active != null) {
+      final rows = await (db.select(db.groups)
+            ..where((g) => g.profileId.equals(active.id))
+            ..orderBy([(g) => OrderingTerm.asc(g.sortOrder)]))
+          .get();
+      for (final g in rows) {
+        if (!groupNames.contains(g.name)) groupNames.add(g.name);
+      }
+    }
+    final allNodes = await (db.select(db.nodes)
+          ..where((n) => n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull())
+          ..orderBy([(n) => OrderingTerm.asc(n.sortOrder)]))
+        .get();
+    final nodeNames = <String>[];
+    final seen = <String>{...groupNames};
+    // Put active profile / user nodes first for quick picking.
+    final sorted = [
+      for (final n in allNodes)
+        if (n.ownerProfile == active?.id || n.source == 'user') n,
+      for (final n in allNodes)
+        if (n.ownerProfile != active?.id && n.source != 'user') n,
+    ];
+    for (final n in sorted) {
+      if (excludeNodeId != null && n.id == excludeNodeId) continue;
+      final name = (n.remark ?? n.upstreamName).trim();
+      if (name.isEmpty || builtinOutbounds.contains(name)) continue;
+      if (seen.add(name)) nodeNames.add(name);
+    }
+    return (groups: groupNames, nodes: nodeNames);
+  }
+
   /// Saves an edited node. Library nodes are rewritten; subscription nodes
   /// keep the upstream spec and store the difference as user_patch.
   Future<void> saveNodeSpec(int id, ProxyMap edited) async {
@@ -1055,8 +1135,8 @@ const _xrayNeutralKeys = {'name', 'udp'};
 /// mihomo runs it then. Never the old outbound for a changed node: the plugin
 /// would run something other than what the user saved.
 XrayOutbound? xrayAfterEdit(ProxyMap before, ProxyMap edited, XrayOutbound stored) {
-  // A front proxy / dialer-proxy chain only exists in mihomo.
-  if (hasFrontProxy(edited)) return null;
+  // A dialer-proxy chain only exists in mihomo.
+  if (hasDialerProxy(edited)) return null;
   final changed = {
     for (final k in {...before.keys, ...edited.keys})
       if (canonicalJson(before[k]) != canonicalJson(edited[k])) k,
@@ -1070,7 +1150,7 @@ XrayOutbound? _xrayForEdits(Node n) {
   final stored = xrayOf(n);
   if (stored == null || n.mihomoSpec == null) return stored;
   final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
-  if (n.userPatch == null) return hasFrontProxy(base) ? null : stored;
+  if (n.userPatch == null) return hasDialerProxy(base) ? null : stored;
   final edited = mergePatch(base, Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
   return xrayAfterEdit(base, edited, stored);
 }

@@ -82,6 +82,32 @@ List<(String, NodeDraft)> allDrafts() {
                 : 'pw';
             add('ss-$c', d()..ssCipher = c..password = key);
           }
+          add(
+            'ss-obfs-http',
+            d()
+              ..ssCipher = 'aes-128-gcm'
+              ..password = 'pw'
+              ..ssObfsMode = 'obfs-http'
+              ..ssObfsHost = 'apple.com'
+              ..ssTfo = true,
+          );
+          add(
+            'ss-obfs-tls',
+            d()
+              ..ssCipher = 'aes-256-gcm'
+              ..password = 'pw'
+              ..ssObfsMode = 'obfs-tls'
+              ..ssObfsHost = 'apple.com',
+          );
+          add(
+            'ss-xray-http',
+            d()
+              ..ssCipher = 'aes-256-gcm'
+              ..password = 'pw'
+              ..ssObfsMode = 'xray-http'
+              ..ssObfsHost = 'apple.com'
+              ..ssObfsPath = '/',
+          );
           continue;
         }
 

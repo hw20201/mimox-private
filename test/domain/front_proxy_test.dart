@@ -5,11 +5,11 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/domain/front_proxy.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/node_builder.dart';
 import 'package:mimox/domain/openvpn.dart';
+import 'package:mimox/domain/share_link.dart';
 import 'package:mimox/domain/xray.dart';
 import 'package:mimox/domain/yaml_writer.dart';
 import 'package:mimox/ui/node_form.dart';
@@ -17,6 +17,7 @@ import 'package:mimox/ui/node_form.dart';
 import '../data/m3_test.dart' show TestCore, hasCore;
 
 const _uuid = 'b831381d-6324-4d53-ad4f-8cda48b30811';
+const _testCaPem = '-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----';
 
 GenResult _gen(List<GenNode> nodes, {Map<String, Map<String, Object?>> providers = const {}}) => generateConfig(GenInput(
       nodes: nodes,
@@ -34,24 +35,57 @@ GenNode _ss(int id, String name, [Map<String, Object?> extra = const {}]) => Gen
     );
 
 void main() {
-  group('front proxy (前置代理)', () {
-    test('an inline HTTP front becomes its own proxy and the node dials through it', () async {
-      final r = _gen([
-        _ss(1, 'A', {
-          nodeFrontKey: {'type': 'http', 'server': '10.0.0.1', 'port': 8080, 'username': 'u', 'password': 'p'},
-        }),
-      ]);
-      expect(r.errors, isEmpty);
+  group('chained proxy (链式代理 dialer-proxy)', () {
+    test('solo node transitively pulls its dialer-proxy encrypted front node into the config', () async {
+      final dir = await Directory.systemTemp.createTemp('mimox-chain-solo-');
+      final db = AppDb(NativeDatabase.memory());
+      addTearDown(() async {
+        await db.close();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      });
+      final repo = ProfileRepo(db, dir);
+      final frontSpec = <String, Object?>{
+        'name': 'HK-VLESS',
+        'type': 'vless',
+        'server': 'hk.example.com',
+        'port': 443,
+        'uuid': _uuid,
+        'network': 'tcp',
+        'tls': true,
+        'servername': 'hk.example.com',
+        'udp': true,
+      };
+      final landingSpec = <String, Object?>{
+        'name': 'Surfshark-WG',
+        'type': 'wireguard',
+        'server': 'mo-mfm.prod.surfshark.com',
+        'port': 51820,
+        'private-key': 'oDSaMOgOrTmOv+bGxy5dddTEDyuv7YbpgLDhF6S773I=',
+        'public-key': 'GNKdkNOL4AoN6tbmVVEpBxOeaYe3cW3rwgjlNzCwgyQ=',
+        'ip': '10.14.0.2',
+        'allowed-ips': ['0.0.0.0/0'],
+        'dns': ['162.252.172.57'],
+        'remote-dns-resolve': true,
+        'dialer-proxy': 'HK-VLESS',
+        'udp': true,
+      };
+      final ids = await repo.addToLibrary([frontSpec, landingSpec], pick: false);
+      final libId = (await repo.node(ids[1]))!.ownerProfile;
+      await repo.setSolo(libId, ids[1]);
+
+      // availableDialerTargets lists HK-VLESS as a chain candidate for Surfshark-WG.
+      final targets = await repo.availableDialerTargets(excludeNodeId: ids[1]);
+      expect(targets.nodes, contains('HK-VLESS'));
+      expect(targets.nodes, isNot(contains('Surfshark-WG')));
+
+      // Building config for solo Surfshark-WG automatically includes HK-VLESS in proxies!
+      final input = await repo.buildGenInput(libId);
+      final r = generateConfig(input);
+      expect(r.errors, isEmpty, reason: '${r.errors}');
       final proxies = (r.config['proxies'] as List).cast<Map>();
-      expect(proxies, hasLength(2));
-      final front = proxies.firstWhere((p) => p['type'] == 'http');
-      final a = proxies.firstWhere((p) => p['name'] == 'A');
-      expect(a['dialer-proxy'], front['name']);
-      expect(a.containsKey(nodeFrontKey), isFalse);
-      expect(front, containsPair('server', '10.0.0.1'));
-      expect(front, containsPair('username', 'u'));
-      // The front stays out of the groups.
-      expect(((r.config['proxy-groups'] as List).single as Map)['proxies'], ['A']);
+      expect(proxies.map((p) => p['name']), containsAll(['Surfshark-WG', 'HK-VLESS']));
+      final wg = proxies.firstWhere((p) => p['name'] == 'Surfshark-WG');
+      expect(wg['dialer-proxy'], 'HK-VLESS');
       if (hasCore) expect(await TestCore().validate(r.yaml!), isNull);
     });
 
@@ -68,48 +102,102 @@ void main() {
       expect(_gen([_ss(1, 'A', {'dialer-proxy': 'B'}), _ss(2, 'B')]).errors, isEmpty);
     });
 
-    test('front and dialer-proxy together, or a bad front, are refused', () {
-      expect(
-        _gen([
-          _ss(1, 'A', {
-            'dialer-proxy': 'DIRECT',
-            nodeFrontKey: {'type': 'socks5', 'server': 'f', 'port': 1080},
-          }),
-        ]).errors,
-        isNotEmpty,
-      );
-      expect(frontProblem({'type': 'http', 'server': '', 'port': 1}), isNotNull);
-      expect(frontProblem({'type': 'http', 'server': 'f', 'port': 70000}), isNotNull);
-      expect(frontProblem({'type': 'socks5', 'server': 'f', 'port': 1, 'tls': true}), isNotNull);
-      expect(frontProblem({'type': 'ss', 'server': 'f', 'port': 1}), isNotNull);
-      expect(frontProblem({'type': 'socks5', 'server': 'f', 'port': '1080'}), isNull);
-    });
-
-    test('the node builder adds a front and keeps the node on mihomo', () {
+    test('the node builder sets dialer-proxy and keeps the node on mihomo only', () {
       final d = NodeDraft()
         ..proto = NodeProto.vless
         ..server = 'v.example.com'
         ..uuid = _uuid
         ..sec = NodeSec.tls
         ..sni = 'v.example.com'
-        ..frontType = 'http'
-        ..frontServer = '10.0.0.1'
-        ..frontPort = '8080';
+        ..dialerProxy = 'HK-VLESS';
       d.normalize();
       expect(d.problem, isNull);
+      expect(d.mihomoOk, isTrue);
       expect(d.xrayOk, isFalse);
       expect(d.toXray(), isNull);
-      expect(d.toMihomo()![nodeFrontKey], {'type': 'http', 'server': '10.0.0.1', 'port': 8080});
-      d.frontPort = '';
-      expect(d.problem, isNotNull);
+      expect(d.toMihomo()!['dialer-proxy'], 'HK-VLESS');
 
-      // Only mihomo chains: a node mihomo cannot run gets no front.
+      // Only mihomo chains: a node mihomo cannot run clears dialerProxy cleanly.
       final x = NodeDraft()
         ..proto = NodeProto.vmess
         ..net = NodeNet.xhttp
-        ..frontType = 'socks5';
+        ..dialerProxy = 'HK-VLESS';
       x.normalize();
-      expect(x.frontType, '');
+      expect(x.dialerProxy, '');
+      expect(x.xrayOk, isTrue);
+    });
+  });
+
+  group('Shadowsocks HTTP/TLS obfuscation (obfs-local & v2rayNG TCP HTTP)', () {
+    test('parses obfs-local share link with fast-open=true', () {
+      final user = base64Url.encode(utf8.encode('aes-128-gcm:secret')).replaceAll('=', '');
+      final link = 'ss://$user@217.142.191.116:55072/?plugin=${Uri.encodeComponent('obfs-local;obfs=http;obfs-host=apple.com;fast-open=true')}#SS-Obfs';
+      final p = parseShareLink(link);
+      expect(p['plugin'], 'obfs');
+      expect(p['plugin-opts'], {'mode': 'http', 'host': 'apple.com'});
+      expect(p['tfo'], isTrue);
+    });
+
+    test('NodeDraft builds obfs-local (mihomo) and v2rayNG TCP HTTP (Xray) with zero dead ends', () async {
+      final obfs = NodeDraft()
+        ..proto = NodeProto.shadowsocks
+        ..server = '217.142.191.116'
+        ..port = 55072
+        ..ssCipher = 'aes-128-gcm'
+        ..password = 'secret'
+        ..ssObfsMode = 'obfs-http'
+        ..ssObfsHost = 'apple.com'
+        ..ssTfo = true;
+      obfs.normalize();
+      expect(obfs.problem, isNull);
+      expect(obfs.mihomoOk, isTrue);
+      expect(obfs.xrayOk, isFalse);
+      final m = obfs.toMihomo()!;
+      expect(m['plugin'], 'obfs');
+      expect(m['plugin-opts'], {'mode': 'http', 'host': 'apple.com'});
+      expect(m['tfo'], isTrue);
+      final r = _gen([GenNode(id: 1, spec: m, displayName: 'SS-Obfs')]);
+      expect(r.ok, isTrue);
+      if (hasCore) expect(await TestCore().validate(r.yaml!), isNull);
+
+      final v2http = NodeDraft()
+        ..proto = NodeProto.shadowsocks
+        ..server = 'example.com'
+        ..port = 11758
+        ..ssCipher = 'aes-256-gcm'
+        ..password = '9sjzpg7kvo3j0rs9'
+        ..ssObfsMode = 'xray-http'
+        ..ssObfsHost = 'apple.com'
+        ..ssObfsPath = '/';
+      v2http.normalize();
+      expect(v2http.problem, isNull);
+      expect(v2http.mihomoOk, isFalse);
+      expect(v2http.xrayOk, isTrue);
+      final xo = v2http.toXray()!;
+      expect(xo['protocol'], 'shadowsocks');
+      expect(jsonEncode(xo), contains('apple.com'));
+      expect(jsonEncode(xo), contains('"type":"http"'));
+    });
+
+    test('node_form exposes SS obfs plugin fields and prunes stale plugin-opts', () {
+      final ssObfs = visibleNodeFormPaths({'type': 'ss', 'plugin': 'obfs'});
+      expect(ssObfs, containsAll(['plugin', 'plugin-opts.mode', 'plugin-opts.host', 'dialer-proxy']));
+      expect(ssObfs, isNot(contains('plugin-opts.path')));
+
+      final m = <String, Object?>{
+        'type': 'ss',
+        'plugin': 'obfs',
+        'plugin-opts': {'host': 'apple.com', 'path': '/ws', 'tls': true},
+      };
+      pruneInconsistentNodeFields(m);
+      expect((m['plugin-opts'] as Map)['mode'], 'http');
+      expect((m['plugin-opts'] as Map).containsKey('path'), isFalse);
+      expect((m['plugin-opts'] as Map).containsKey('tls'), isFalse);
+
+      m['plugin'] = '';
+      pruneInconsistentNodeFields(m);
+      expect(m.containsKey('plugin'), isFalse);
+      expect(m.containsKey('plugin-opts'), isFalse);
     });
   });
 
@@ -141,7 +229,7 @@ void main() {
       expect(xrayOutboundFromMihomo({'name': 'h', 'type': 'hysteria2', 'server': 'h', 'port': 443, 'password': 'p', 'up': '100 kbps'}), isNull);
     });
 
-    test('OpenVPN control keys must be in the format mihomo decodes', () {
+    test('OpenVPN control keys, remote-dns-resolve default, and missing auth preflight error', () {
       final static = '-----BEGIN OpenVPN Static key V1-----\n'
           '${List.filled(16, '0123456789abcdef0123456789abcdef').join('\n')}\n'
           '-----END OpenVPN Static key V1-----';
@@ -155,19 +243,54 @@ void main() {
       expect(openVpnControlKeyProblem('tls-crypt-v2', v2), isNull);
       expect(openVpnControlKeyProblem('tls-crypt-v2', static), isNotNull);
       expect(openVpnControlKeyProblem('', ''), isNull);
+
+      // Bare auth-user-pass imports with remote-dns-resolve=true, and generator gives a clear error until credentials are filled.
+      const bareAuthOvpn = '''
+client
+dev tun
+proto udp
+remote vpn.example.com 1194
+auth-user-pass
+<ca>
+$_testCaPem
+</ca>
+''';
+      final parsed = parseOvpn(bareAuthOvpn);
+      expect(parsed['remote-dns-resolve'], isTrue);
+      expect(parsed['dns'], ['1.1.1.1', '8.8.8.8']);
+      final genMissing = _gen([GenNode(id: 1, spec: parsed, displayName: 'Surfshark-OVPN')]);
+      expect(genMissing.ok, isFalse);
+      expect(genMissing.errors.map((e) => e.message).join(), contains('缺少用户名或客户端证书'));
     });
 
-    test('an edit Xray cannot carry drops the Xray outbound instead of running the old one', () {
+    test('an edit Xray cannot carry drops the Xray outbound and removing it restores Xray', () async {
       final before = {'name': 'v', 'type': 'vless', 'server': 'a.example.com', 'port': 443, 'uuid': _uuid, 'network': 'tcp', 'udp': true};
       final stored = xrayOutboundFromMihomo(before)!;
-      // name / udp: nothing Xray runs changed.
       expect(xrayAfterEdit(before, {...before, 'name': 'w', 'udp': false}, stored), same(stored));
-      // a convertible change follows the edit
       final moved = xrayAfterEdit(before, {...before, 'server': 'b.example.com'}, stored)!;
       expect(jsonEncode(moved), contains('b.example.com'));
-      // a front / skip-cert-verify edit: mihomo runs it
       expect(xrayAfterEdit(before, {...before, 'dialer-proxy': 'B'}, stored), isNull);
       expect(xrayAfterEdit(before, {...before, 'tls': true, 'skip-cert-verify': true}, stored), isNull);
+
+      final dir = await Directory.systemTemp.createTemp('mimox-chain-repo-');
+      final db = AppDb(NativeDatabase.memory());
+      addTearDown(() async {
+        await db.close();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      });
+      final repo = ProfileRepo(db, dir);
+      final id = (await repo.addToLibrary([before], xray: [stored])).single;
+      expect((await repo.node(id))!.xrayOutbound, isNotNull);
+
+      await repo.saveNodeSpec(id, {...before, 'dialer-proxy': 'HK-VLESS'});
+      final chained = (await repo.node(id))!;
+      expect(chained.xrayOutbound, isNull);
+      expect(runsOnXray(chained), isFalse);
+
+      await repo.saveNodeSpec(id, Map<String, Object?>.from(before));
+      final restored = (await repo.node(id))!;
+      expect(restored.xrayOutbound, isNotNull);
+      expect(jsonDecode(restored.xrayOutbound!), containsPair('protocol', 'vless'));
     });
 
     test('WireGuard maps from mihomo to Xray (but not AmneziaWG)', () {
@@ -184,65 +307,6 @@ void main() {
       expect(s['reserved'], [1, 2, 3]);
       expect(xrayOutboundFromMihomo({...wg, 'amnezia-wg-option': {'jc': 4}}), isNull);
       expect(toYaml(o), isNotEmpty);
-    });
-
-    test('node_form keeps inline front proxy and dialer-proxy mutually exclusive', () {
-      final withDialer = visibleNodeFormPaths({'type': 'vless', 'dialer-proxy': 'Relay'});
-      expect(withDialer, contains('dialer-proxy'));
-      expect(withDialer, isNot(contains('$nodeFrontKey.type')));
-
-      final withInline = visibleNodeFormPaths({
-        'type': 'vless',
-        nodeFrontKey: {'type': 'http', 'server': '10.0.0.1', 'port': 8080},
-      });
-      expect(withInline, contains('$nodeFrontKey.type'));
-      expect(withInline, contains('$nodeFrontKey.tls'));
-      expect(withInline, isNot(contains('dialer-proxy')));
-
-      final both = <String, Object?>{
-        'type': 'vless',
-        'dialer-proxy': 'Relay',
-        nodeFrontKey: {'type': 'socks5', 'server': '10.0.0.1', 'port': 1080, 'tls': true},
-      };
-      pruneInconsistentNodeFields(both);
-      expect(both.containsKey('dialer-proxy'), isFalse);
-      expect((both[nodeFrontKey] as Map).containsKey('tls'), isFalse);
-    });
-
-    test('removing a front proxy in saveNodeSpec restores Xray support for user nodes', () async {
-      final dir = await Directory.systemTemp.createTemp('mimox-front-repo-');
-      final db = AppDb(NativeDatabase.memory());
-      addTearDown(() async {
-        await db.close();
-        if (dir.existsSync()) await dir.delete(recursive: true);
-      });
-      final repo = ProfileRepo(db, dir);
-      final base = <String, Object?>{
-        'name': 'V',
-        'type': 'vless',
-        'server': 'a.example.com',
-        'port': 443,
-        'uuid': _uuid,
-        'network': 'tcp',
-        'udp': true,
-      };
-      final id = (await repo.addToLibrary([base], xray: [xrayOutboundFromMihomo(base)])).single;
-      expect((await repo.node(id))!.xrayOutbound, isNotNull);
-
-      // Adding an inline front proxy drops Xray outbound (mihomo only).
-      await repo.saveNodeSpec(id, {
-        ...base,
-        nodeFrontKey: {'type': 'http', 'server': '10.0.0.1', 'port': 8080},
-      });
-      final withFront = (await repo.node(id))!;
-      expect(withFront.xrayOutbound, isNull);
-      expect(runsOnXray(withFront), isFalse);
-
-      // Removing the front proxy restores Xray outbound cleanly.
-      await repo.saveNodeSpec(id, Map<String, Object?>.from(base));
-      final restored = (await repo.node(id))!;
-      expect(restored.xrayOutbound, isNotNull);
-      expect(jsonDecode(restored.xrayOutbound!), containsPair('protocol', 'vless'));
     });
   });
 }

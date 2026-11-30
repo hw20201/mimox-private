@@ -35,6 +35,73 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   /// Bumped when a field is filled by a button, so text fields re-read it.
   int _gen = 0;
 
+  ({List<String> groups, List<String> nodes}) _chainTargets = (
+    groups: const [],
+    nodes: const [],
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    _loadChainTargets();
+  }
+
+  Future<void> _loadChainTargets() async {
+    final targets = await ref.read(appStateProvider).repo.availableDialerTargets();
+    if (mounted) setState(() => _chainTargets = targets);
+  }
+
+  Future<void> _pickChainTarget() async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: Text(tr('不使用链式代理')),
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+            if (_chainTargets.groups.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(tr('策略组'), style: Theme.of(ctx).textTheme.labelMedium),
+              ),
+              for (final g in _chainTargets.groups)
+                ListTile(
+                  leading: const Icon(Icons.layers_outlined),
+                  title: Text(g),
+                  selected: d.dialerProxy.trim() == g,
+                  onTap: () => Navigator.pop(ctx, g),
+                ),
+            ],
+            if (_chainTargets.nodes.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(tr('已有节点'), style: Theme.of(ctx).textTheme.labelMedium),
+              ),
+              for (final n in _chainTargets.nodes)
+                ListTile(
+                  leading: const Icon(Icons.dns_outlined),
+                  title: Text(n),
+                  selected: d.dialerProxy.trim() == n,
+                  onTap: () => Navigator.pop(ctx, n),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (chosen != null && mounted) {
+      _set(() {
+        d.dialerProxy = chosen;
+        _gen++;
+      });
+    }
+  }
+
   void _set(void Function() f) => setState(() {
     f();
     d.normalize();
@@ -536,22 +603,47 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     ),
   ];
 
-  /// 前置代理: the node connects to its server through this HTTP / SOCKS5
-  /// proxy (mihomo dialer-proxy; the node then runs on mihomo only).
-  List<Widget> _front() => [
-    _drop(tr('前置代理'), d.frontType, [
-      ('', tr('不使用')),
-      ('http', 'HTTP'),
-      ('socks5', 'SOCKS5'),
-    ], (v) => d.frontType = v),
-    if (d.hasFront) ...[
-      _text(tr('前置服务器地址'), d.frontServer, (v) => d.frontServer = v, hint: tr('域名或 IP')),
-      _text(tr('前置端口'), d.frontPort, (v) => d.frontPort = v, number: true),
-      _text(tr('前置用户名（可不填）'), d.frontUser, (v) => d.frontUser = v),
-      _text(tr('前置密码（可不填）'), d.frontPass, (v) => d.frontPass = v, secret: true),
-      if (d.frontType == 'http')
-        _switch(tr('前置使用 TLS（HTTPS 代理）'), d.frontTls, (v) => d.frontTls = v),
-    ],
+  List<Widget> _ssObfs() => [
+    _drop(tr('伪装类型（HTTP / TLS 混淆）'), d.ssObfsMode, [
+      ('', tr('无')),
+      ('obfs-http', tr('HTTP 伪装（obfs-local / simple-obfs）')),
+      ('obfs-tls', tr('TLS 伪装（obfs-local / simple-obfs）')),
+      ('xray-http', tr('HTTP 伪装（v2rayNG / Xray TCP HTTP）')),
+    ], (v) => d.ssObfsMode = v),
+    if (d.ssObfsMode.isNotEmpty)
+      _text(
+        tr('伪装 Host（如 apple.com）'),
+        d.ssObfsHost,
+        (v) => d.ssObfsHost = v,
+        hint: 'apple.com',
+      ),
+    if (d.ssObfsMode == 'xray-http')
+      _text(tr('HTTP 伪装路径（默认 /）'), d.ssObfsPath, (v) => d.ssObfsPath = v, hint: '/'),
+    if (d.ssObfsMode == 'obfs-http' || d.ssObfsMode == 'obfs-tls')
+      _switch(
+        'TCP Fast Open (fast-open)',
+        d.ssTfo,
+        (v) => d.ssTfo = v,
+      ),
+  ];
+
+  /// 链式代理 (`dialer-proxy`): route this node's connection to its server
+  /// through an existing encrypted node or policy group (mihomo only).
+  List<Widget> _chain() => [
+    _text(
+      tr('前置节点或策略组（可不填）'),
+      d.dialerProxy,
+      (v) => d.dialerProxy = v,
+      hint: tr('点右侧图标选择已有加密节点或策略组'),
+      suffix: (_chainTargets.groups.isNotEmpty || _chainTargets.nodes.isNotEmpty)
+          ? IconButton(
+              tooltip: tr('选择前置节点或策略组'),
+              icon: const Icon(Icons.account_tree_outlined),
+              onPressed: _pickChainTarget,
+            )
+          : null,
+      key: 'dialer-proxy',
+    ),
   ];
 
   List<Widget> _tuic() => [
@@ -655,6 +747,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
             ..._credentials(),
           ]),
           if (nets.isNotEmpty) _group(tr('传输'), _transport()),
+          if (d.proto == NodeProto.shadowsocks) _group(tr('伪装混淆'), _ssObfs()),
           if (nets.isNotEmpty || hasBuiltinTls(d.proto))
             _group(nets.isNotEmpty ? tr('安全') : 'TLS', _security()),
           if (d.proto == NodeProto.hysteria2) _group('Hysteria2', _hysteria()),
@@ -665,7 +758,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
             SettingsGroup(
               children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
             ),
-          if (d.mihomoOk) _group(tr('前置代理'), _front()),
+          if (d.mihomoOk) _group(tr('链式代理'), _chain()),
           _engines(),
           RadioGroup<bool>(
             groupValue: _addToLibrary,

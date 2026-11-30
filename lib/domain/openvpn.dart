@@ -108,6 +108,7 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
   String tlsCrypt = '';
   String tlsCryptV2 = '';
   int? mtu;
+  final dns = <String>[];
   bool needsUserPass = false;
 
   String? activeTag;
@@ -228,6 +229,11 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
           final v = int.tryParse(args[0]);
           if (v != null && v >= 576 && v <= 9000) mtu = v;
         }
+      case 'dhcp-option':
+        if (args.length >= 2 && args[0].toUpperCase() == 'DNS') {
+          final ip = args[1].trim();
+          if (ip.isNotEmpty && !dns.contains(ip)) dns.add(ip);
+        }
       case 'ca' || 'cert' || 'key' || 'tls-auth' || 'tls-crypt' || 'tls-crypt-v2':
         if (args.isNotEmpty && args[0] != '[inline]') {
           if (dir == 'tls-auth' && args.length >= 2 && (args[1] == '0' || args[1] == '1')) {
@@ -314,6 +320,8 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
     if (username.isNotEmpty) 'username': username,
     if (password.isNotEmpty) 'password': password,
     'mtu': ?mtu,
+    'remote-dns-resolve': true,
+    'dns': dns.isNotEmpty ? dns : ['1.1.1.1', '8.8.8.8'],
     'udp': true,
   };
 }

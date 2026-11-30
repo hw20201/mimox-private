@@ -4,7 +4,6 @@ import 'package:material_ui/material_ui.dart';
 import 'mimo_dropdown.dart';
 import '../app/providers.dart';
 import '../domain/clash_profile.dart';
-import '../domain/front_proxy.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/openvpn.dart';
@@ -85,8 +84,6 @@ bool _realityAllowed(ProxyMap m) {
   return false;
 }
 
-bool _hasInlineFront(ProxyMap m) => frontTypes.contains(_get(m, '$nodeFrontKey.type'));
-
 bool _echAllowed(ProxyMap m) =>
     _echTypes.contains(m['type']?.toString()) && _hasTls(m) && !_hasReality(m);
 
@@ -123,12 +120,22 @@ void pruneInconsistentNodeFields(ProxyMap m) {
     if (net != 'http') m.remove('http-opts');
     if (net != 'xhttp') m.remove('xhttp-opts');
   }
-  if (m[nodeFrontKey] is Map && !_hasInlineFront(m)) {
-    m.remove(nodeFrontKey);
-  } else if (_hasInlineFront(m)) {
-    m.remove('dialer-proxy');
-    if (_get(m, '$nodeFrontKey.type') != 'http') {
-      m[nodeFrontKey] = Map<String, Object?>.from(m[nodeFrontKey] as Map)..remove('tls');
+  if (t == 'ss') {
+    final plugin = '${m['plugin'] ?? ''}';
+    if (plugin.isEmpty) {
+      m.remove('plugin');
+      m.remove('plugin-opts');
+    } else if (plugin == 'obfs') {
+      final opts = Map<String, Object?>.from((m['plugin-opts'] as Map?) ?? const {});
+      if (opts['mode'] != 'http' && opts['mode'] != 'tls') opts['mode'] = 'http';
+      opts.remove('path');
+      opts.remove('tls');
+      opts.remove('mux');
+      m['plugin-opts'] = opts;
+    } else if (plugin == 'v2ray-plugin') {
+      final opts = Map<String, Object?>.from((m['plugin-opts'] as Map?) ?? const {});
+      opts['mode'] = 'websocket';
+      m['plugin-opts'] = opts;
     }
   }
   if (t == 'openvpn') {
@@ -203,6 +210,55 @@ List<_F> get _schema => <_F>[
       '2022-blake3-aes-256-gcm',
       '2022-blake3-chacha20-poly1305',
     ],
+  ),
+  _F(
+    'plugin',
+    tr('伪装插件'),
+    _K.choice,
+    tr('伪装混淆'),
+    types: {'ss'},
+    choices: ['', 'obfs', 'v2ray-plugin'],
+  ),
+  _F(
+    'plugin-opts.mode',
+    tr('伪装类型'),
+    _K.choice,
+    tr('伪装混淆'),
+    types: {'ss'},
+    choices: ['http', 'tls'],
+    when: (m) => m['plugin'] == 'obfs',
+  ),
+  _F(
+    'plugin-opts.host',
+    tr('伪装 Host（如 apple.com）'),
+    _K.text,
+    tr('伪装混淆'),
+    types: {'ss'},
+    when: (m) => m['plugin'] == 'obfs' || m['plugin'] == 'v2ray-plugin',
+  ),
+  _F(
+    'plugin-opts.path',
+    tr('WebSocket 路径'),
+    _K.text,
+    tr('伪装混淆'),
+    types: {'ss'},
+    when: (m) => m['plugin'] == 'v2ray-plugin',
+  ),
+  _F(
+    'plugin-opts.tls',
+    tr('启用 TLS'),
+    _K.bool,
+    tr('伪装混淆'),
+    types: {'ss'},
+    when: (m) => m['plugin'] == 'v2ray-plugin',
+  ),
+  _F(
+    'plugin-opts.mux',
+    'Mux',
+    _K.bool,
+    tr('伪装混淆'),
+    types: {'ss'},
+    when: (m) => m['plugin'] == 'v2ray-plugin',
   ),
   _F(
     'cipher',
@@ -548,35 +604,8 @@ List<_F> get _schema => <_F>[
     types: _echTypes,
     when: (m) => _echAllowed(m) && _get(m, 'ech-opts.enable') == true,
   ),
-  // advanced
-  // 前置代理: an inline HTTP / SOCKS5 proxy (works for a node used on its
-  // own), or a reference to another node / group by name.
-  _F(
-    '$nodeFrontKey.type',
-    tr('前置代理'),
-    _K.choice,
-    tr('前置代理'),
-    choices: ['', ...frontTypes],
-    when: (m) => _empty(m['dialer-proxy']),
-  ),
-  _F('$nodeFrontKey.server', tr('前置服务器地址'), _K.text, tr('前置代理'), when: _hasInlineFront),
-  _F('$nodeFrontKey.port', tr('前置端口'), _K.int, tr('前置代理'), when: _hasInlineFront),
-  _F('$nodeFrontKey.username', tr('前置用户名（可不填）'), _K.text, tr('前置代理'), when: _hasInlineFront),
-  _F('$nodeFrontKey.password', tr('前置密码（可不填）'), _K.secret, tr('前置代理'), when: _hasInlineFront),
-  _F(
-    '$nodeFrontKey.tls',
-    tr('前置使用 TLS（HTTPS 代理）'),
-    _K.bool,
-    tr('前置代理'),
-    when: (m) => _get(m, '$nodeFrontKey.type') == 'http',
-  ),
-  _F(
-    'dialer-proxy',
-    tr('或引用已有节点 / 策略组（填名称）'),
-    _K.text,
-    tr('前置代理'),
-    when: (m) => !_hasInlineFront(m),
-  ),
+  // advanced: real chained proxy (`dialer-proxy` referencing any existing encrypted node or group)
+  _F('dialer-proxy', tr('链式代理（前置节点 / 策略组）'), _K.text, tr('高级')),
   _F(
     'ip-version',
     tr('IP 版本'),
@@ -652,6 +681,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
   bool _loaded = false;
   bool _addToLibrary = false;
   bool _saving = false;
+  ({List<String> groups, List<String> nodes}) _chainTargets = (
+    groups: const [],
+    nodes: const [],
+  );
 
   @override
   void initState() {
@@ -670,7 +703,61 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         _yamlCtl.text = toYaml(_m);
       }
     }
+    _chainTargets = await s.repo.availableDialerTargets(excludeNodeId: widget.nodeId);
     if (mounted) setState(() => _loaded = true);
+  }
+
+  Future<void> _pickChainTarget(String ctlKey) async {
+    final cur = '${_m['dialer-proxy'] ?? ''}'.trim();
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: ListView(
+          shrinkWrap: true,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: Text(tr('不使用链式代理')),
+              onTap: () => Navigator.pop(ctx, ''),
+            ),
+            if (_chainTargets.groups.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(tr('策略组'), style: Theme.of(ctx).textTheme.labelMedium),
+              ),
+              for (final g in _chainTargets.groups)
+                ListTile(
+                  leading: const Icon(Icons.layers_outlined),
+                  title: Text(g),
+                  selected: cur == g,
+                  onTap: () => Navigator.pop(ctx, g),
+                ),
+            ],
+            if (_chainTargets.nodes.isNotEmpty) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Text(tr('已有节点'), style: Theme.of(ctx).textTheme.labelMedium),
+              ),
+              for (final n in _chainTargets.nodes)
+                ListTile(
+                  leading: const Icon(Icons.dns_outlined),
+                  title: Text(n),
+                  selected: cur == n,
+                  onTap: () => Navigator.pop(ctx, n),
+                ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() {
+        _set(_m, 'dialer-proxy', chosen);
+        _ctls[ctlKey]?.text = chosen;
+        pruneInconsistentNodeFields(_m);
+      });
+    }
   }
 
   void _toggleYaml(bool on) {
@@ -706,10 +793,6 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
           (_get(m, f.path) ?? '') == '') {
         return tr('请填写「{0}」', [f.label]);
       }
-    }
-    if (m[nodeFrontKey] != null) {
-      final fp = frontProblem(m[nodeFrontKey]);
-      if (fp != null) return fp;
     }
     // A front referenced by name lives elsewhere in the profile; stand in for
     // it so the core checks this node (the generator checks the name later).
@@ -796,12 +879,15 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
           ),
         );
       default:
+        final ctlKey = '${f.path}-${_m['type']}';
+        final canPickChain = f.path == 'dialer-proxy' &&
+            (_chainTargets.groups.isNotEmpty || _chainTargets.nodes.isNotEmpty);
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           child: TextField(
             // One controller per field, so the text survives rebuilds (e.g. an error banner).
             controller: _ctls.putIfAbsent(
-              '${f.path}-${_m['type']}',
+              ctlKey,
               () => TextEditingController(
                 text: v == null ? '' : (v is List ? v.join(',') : '$v'),
               ),
@@ -817,6 +903,13 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                 : null,
             decoration: InputDecoration(
               labelText: f.label + (f.required ? ' *' : ''),
+              suffixIcon: canPickChain
+                  ? IconButton(
+                      tooltip: tr('选择前置节点或策略组'),
+                      icon: const Icon(Icons.account_tree_outlined),
+                      onPressed: () => _pickChainTarget(ctlKey),
+                    )
+                  : null,
             ),
             onChanged: (x) {
               final next = switch (f.kind) {

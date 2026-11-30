@@ -427,6 +427,9 @@ void _ssPlugin(ProxyMap p, String spec) {
         'mode': opts['obfs'] ?? 'http',
         if (opts['obfs-host'] != null) 'host': opts['obfs-host'],
       };
+      if (_truthy(opts['fast-open']) || flags.contains('fast-open')) {
+        p['tfo'] = true;
+      }
     case 'v2ray-plugin':
       p['plugin'] = 'v2ray-plugin';
       p['plugin-opts'] = {
