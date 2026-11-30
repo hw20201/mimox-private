@@ -239,6 +239,136 @@ void main() {
       await expectValid(r.yaml!);
     });
 
+    test('chained proxy domains auto-inject proxy-server-nameserver-policy with safety guards', () async {
+      final nodes = [
+        GenNode(
+          id: 1,
+          displayName: '香港 🇭🇰 100%',
+          spec: {
+            'name': '香港 🇭🇰 100%',
+            'type': 'ss',
+            'server': 'front.example.com',
+            'port': 8388,
+            'cipher': 'aes-128-gcm',
+            'password': 'p',
+          },
+        ),
+        GenNode(
+          id: 2,
+          displayName: 'WG-Surfshark',
+          spec: {
+            'name': 'WG-Surfshark',
+            'type': 'wireguard',
+            'server': 'mo-mfm.prod.surfshark.com',
+            'port': 51820,
+            'ip': '10.14.0.2',
+            'private-key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+            'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+            'udp': true,
+            'dialer-proxy': '香港 🇭🇰 100%',
+          },
+        ),
+        // Same server domain as direct front node -> must NOT get policy (would deadlock).
+        GenNode(
+          id: 3,
+          displayName: 'Shared-Domain-Exit',
+          spec: {
+            'name': 'Shared-Domain-Exit',
+            'type': 'trojan',
+            'server': 'front.example.com',
+            'port': 443,
+            'password': 'p',
+            'dialer-proxy': '香港 🇭🇰 100%',
+          },
+        ),
+        // IP literal & LAN domain -> must NOT get policy.
+        GenNode(
+          id: 4,
+          displayName: 'IP-Exit',
+          spec: {
+            'name': 'IP-Exit',
+            'type': 'trojan',
+            'server': '62.197.154.42',
+            'port': 443,
+            'password': 'p',
+            'dialer-proxy': '香港 🇭🇰 100%',
+          },
+        ),
+        GenNode(
+          id: 5,
+          displayName: 'LAN-Exit',
+          spec: {
+            'name': 'LAN-Exit',
+            'type': 'trojan',
+            'server': 'wg.local',
+            'port': 443,
+            'password': 'p',
+            'dialer-proxy': '香港 🇭🇰 100%',
+          },
+        ),
+        // Front name containing `&` -> mihomo fragment parser splits on `&`, must be safely skipped.
+        GenNode(
+          id: 6,
+          displayName: 'A&B',
+          spec: {
+            'name': 'A&B',
+            'type': 'ss',
+            'server': 'ab.example.com',
+            'port': 8388,
+            'cipher': 'aes-128-gcm',
+            'password': 'p',
+          },
+        ),
+        GenNode(
+          id: 7,
+          displayName: 'Amp-Exit',
+          spec: {
+            'name': 'Amp-Exit',
+            'type': 'trojan',
+            'server': 'amp-exit.example.com',
+            'port': 443,
+            'password': 'p',
+            'dialer-proxy': 'A&B',
+          },
+        ),
+      ];
+      final t = buildTemplate(RuleTemplate.bypassCn, nodes);
+      final r = generateConfig(
+        GenInput(
+          nodes: nodes,
+          groups: t.groups,
+          rules: t.rules,
+          ruleProviders: t.ruleProviders,
+          // Simulate a subscription DNS that omitted proxy-server-nameserver
+          // and already customized a domain policy.
+          baseExtra: {
+            'dns': {
+              'enable': true,
+              'nameserver': ['system'],
+              'proxy-server-nameserver-policy': {
+                'custom.example.com': ['https://9.9.9.9/dns-query'],
+              },
+            },
+          },
+        ),
+      );
+      expect(r.ok, isTrue, reason: '${r.errors}');
+      final dns = r.config['dns'] as Map;
+      expect(dns['proxy-server-nameserver'], ['system']);
+      final policy = dns['proxy-server-nameserver-policy'] as Map;
+      final enc = Uri.encodeComponent('香港 🇭🇰 100%');
+      expect(policy['mo-mfm.prod.surfshark.com'], [
+        'https://1.1.1.1/dns-query#$enc',
+        'https://8.8.8.8/dns-query#$enc',
+      ]);
+      expect(policy['custom.example.com'], ['https://9.9.9.9/dns-query']);
+      expect(policy.containsKey('front.example.com'), isFalse);
+      expect(policy.containsKey('62.197.154.42'), isFalse);
+      expect(policy.containsKey('wg.local'), isFalse);
+      expect(policy.containsKey('amp-exit.example.com'), isFalse);
+      await expectValid(r.yaml!);
+    });
+
     test('every DNS preset validates in real mihomo', () async {
       final nodes = [node(1, 'US')];
       final t = buildTemplate(RuleTemplate.bypassCn, nodes);

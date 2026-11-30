@@ -365,6 +365,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   };
   final adv = {for (final e in m.advanced.entries) if (!managedKeys.contains(e.key.toLowerCase())) e.key: e.value};
   if (adv.isNotEmpty) r.config = deepMerge(r.config, adv);
+  _injectChainedProxyDnsPolicies(r.config, proxies, groups);
   if (m.allowLan && m.lanUser == null) {
     r.errors.add(GenIssue(tr('托管层'), tr('允许局域网连接时必须设置认证（SPEC F-SET-1）')));
   }
@@ -569,6 +570,150 @@ Map<String, Object?> dnsPresetConfig(DnsPreset preset, {bool ipv6 = true}) {
 /// overseas DoH fallback routed via proxy through `respect-rules`.
 Map<String, Object?> defaultDns({bool ipv6 = true}) =>
     dnsPresetConfig(DnsPreset.system, ipv6: ipv6);
+
+String? _normalizePublicDomain(Object? raw) {
+  if (raw is! String) return null;
+  var h = raw.trim().toLowerCase();
+  if (h.isEmpty) return null;
+  if (h.startsWith('[') && h.endsWith(']')) h = h.substring(1, h.length - 1);
+  if (h.endsWith('.')) h = h.substring(0, h.length - 1);
+  if (h.isEmpty || !h.contains('.')) return null;
+  if (h == 'localhost' ||
+      h.endsWith('.local') ||
+      h.endsWith('.lan') ||
+      h.endsWith('.localdomain') ||
+      h.endsWith('.home.arpa')) {
+    return null;
+  }
+  try {
+    Uri.parseIPv4Address(h);
+    return null;
+  } catch (_) {}
+  try {
+    Uri.parseIPv6Address(h);
+    return null;
+  } catch (_) {}
+  if (!RegExp(r'^[a-z0-9.-]+$').hasMatch(h)) return null;
+  return h;
+}
+
+List<String> _proxyDomainHosts(Map<String, Object?> p) {
+  final out = <String>[];
+  void add(Object? raw) {
+    final h = _normalizePublicDomain(raw);
+    if (h != null && !out.contains(h)) out.add(h);
+  }
+
+  add(p['server']);
+  final peers = p['peers'];
+  if (peers is List) {
+    for (final peer in peers) {
+      if (peer is Map) add(peer['server']);
+    }
+  }
+  return out;
+}
+
+/// mihomo splits the `#fragment` on `&` and `=` in `parseNameServer`, so proxy
+/// names containing those characters cannot be safely encoded as `#proxyName`.
+bool _canEncodeMihomoDnsProxy(String name) =>
+    name.isNotEmpty &&
+    !name.contains('&') &&
+    !name.contains('=') &&
+    !name.contains('\r') &&
+    !name.contains('\n');
+
+/// For any domain-based node using `dialer-proxy` (e.g. a chained WireGuard
+/// endpoint such as `mo-mfm.prod.surfshark.com`), auto-adds a
+/// `dns.proxy-server-nameserver-policy` entry resolving that domain via
+/// overseas DoH through the front proxy so local DNS pollution never breaks
+/// chained landing nodes.
+///
+/// Safety guards:
+/// - Never touches domains also used by any non-chained (direct) node, to avoid
+///   bootstrap deadlocks.
+/// - Never overwrites user or subscription policies for the same domain.
+/// - Skips IP literals, LAN/single-label domains, built-in targets, and front
+///   names containing `&` / `=` that mihomo's fragment parser cannot represent.
+void _injectChainedProxyDnsPolicies(
+  Map<String, Object?> config,
+  List<Map<String, Object?>> proxies,
+  List<Map<String, Object?>> groups,
+) {
+  final rawDns = config['dns'];
+  if (rawDns is! Map) return;
+  if (rawDns['enable'] == false) return;
+
+  final validTargets = <String>{
+    for (final p in proxies)
+      if (p['name'] is String && (p['name'] as String).isNotEmpty) p['name'] as String,
+    for (final g in groups)
+      if (g['name'] is String && (g['name'] as String).isNotEmpty) g['name'] as String,
+  };
+
+  final directHosts = <String>{};
+  for (final p in proxies) {
+    final dialer = (p['dialer-proxy'] is String) ? (p['dialer-proxy'] as String).trim() : '';
+    if (dialer.isEmpty || dialer == 'DIRECT' || !validTargets.contains(dialer)) {
+      directHosts.addAll(_proxyDomainHosts(p));
+    }
+  }
+
+  final chainedTargetsByHost = <String, List<String>>{};
+  for (final p in proxies) {
+    final name = p['name'] is String ? p['name'] as String : '';
+    final dialer = (p['dialer-proxy'] is String) ? (p['dialer-proxy'] as String).trim() : '';
+    if (dialer.isEmpty ||
+        builtinOutbounds.contains(dialer) ||
+        !validTargets.contains(dialer) ||
+        dialer == name ||
+        !_canEncodeMihomoDnsProxy(dialer)) {
+      continue;
+    }
+    for (final host in _proxyDomainHosts(p)) {
+      if (directHosts.contains(host)) continue;
+      final list = chainedTargetsByHost.putIfAbsent(host, () => <String>[]);
+      if (!list.contains(dialer)) list.add(dialer);
+    }
+  }
+  if (chainedTargetsByHost.isEmpty) return;
+
+  final dns = Map<String, Object?>.from(rawDns.cast<String, Object?>());
+  final existingPolicy = dns['proxy-server-nameserver-policy'];
+  final policy = existingPolicy is Map
+      ? Map<String, Object?>.from(existingPolicy.cast<String, Object?>())
+      : <String, Object?>{};
+  final existingLowerKeys = {for (final k in policy.keys) k.trim().toLowerCase()};
+
+  var added = false;
+  for (final entry in chainedTargetsByHost.entries) {
+    if (existingLowerKeys.contains(entry.key)) continue;
+    final dialers = entry.value;
+    final servers = <String>[];
+    if (dialers.length == 1) {
+      final enc = Uri.encodeComponent(dialers.first);
+      servers.add('https://1.1.1.1/dns-query#$enc');
+      servers.add('https://8.8.8.8/dns-query#$enc');
+    } else {
+      for (final d in dialers.take(3)) {
+        servers.add('https://1.1.1.1/dns-query#${Uri.encodeComponent(d)}');
+      }
+      servers.add('https://8.8.8.8/dns-query#${Uri.encodeComponent(dialers.first)}');
+    }
+    policy[entry.key] = servers;
+    added = true;
+  }
+  if (!added) return;
+
+  // mihomo requires `proxy-server-nameserver` to be non-empty whenever
+  // `proxy-server-nameserver-policy` is set.
+  final psn = dns['proxy-server-nameserver'];
+  if (psn is! List || psn.isEmpty) {
+    dns['proxy-server-nameserver'] = ['system'];
+  }
+  dns['proxy-server-nameserver-policy'] = policy;
+  config['dns'] = dns;
+}
 
 bool _isTerminal(String rule) => rule.trim().toUpperCase().startsWith('MATCH,');
 
