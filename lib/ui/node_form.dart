@@ -125,8 +125,11 @@ void pruneInconsistentNodeFields(ProxyMap m) {
   }
   if (m[nodeFrontKey] is Map && !_hasInlineFront(m)) {
     m.remove(nodeFrontKey);
-  } else if (_get(m, '$nodeFrontKey.type') != 'http' && m[nodeFrontKey] is Map) {
-    m[nodeFrontKey] = Map<String, Object?>.from(m[nodeFrontKey] as Map)..remove('tls');
+  } else if (_hasInlineFront(m)) {
+    m.remove('dialer-proxy');
+    if (_get(m, '$nodeFrontKey.type') != 'http') {
+      m[nodeFrontKey] = Map<String, Object?>.from(m[nodeFrontKey] as Map)..remove('tls');
+    }
   }
   if (t == 'openvpn') {
     if (_empty(m['tls-auth'])) {
@@ -829,6 +832,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                 _ => x.trim(),
               };
               if (f.path == 'reality-opts.public-key' ||
+                  f.path == 'dialer-proxy' ||
                   f.path == 'tls-auth' ||
                   f.path == 'tls-crypt' ||
                   f.path == 'tls-crypt-v2') {

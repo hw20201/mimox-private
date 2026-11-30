@@ -71,7 +71,7 @@ func wholeNumbersToInt(v any) any {
 		return out
 	case float64:
 		if x == math.Trunc(x) && math.Abs(x) < 1<<53 {
-			return int(x)
+			return int64(x)
 		}
 	}
 	return v

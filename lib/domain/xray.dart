@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
 
+import 'front_proxy.dart';
 import 'share_link.dart';
 import 'util/b64.dart';
 import 'util/link_url.dart';
@@ -135,6 +136,7 @@ String? _bandwidth(Object? v) {
 /// Builds an Xray outbound for a node only known as a mihomo map (Clash
 /// YAML), where that is lossless. Null when it is not.
 XrayOutbound? xrayOutboundFromMihomo(ProxyMap p) {
+  if (hasFrontProxy(p)) return null;
   if (p['type'] == 'wireguard') return xrayWireguardFromMihomo(p);
   try {
     final link = exportShareLink(p);

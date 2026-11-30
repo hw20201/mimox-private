@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/data/profile_repo.dart' show xrayAfterEdit;
+import 'package:mimox/data/db.dart';
+import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/domain/front_proxy.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
@@ -9,6 +12,7 @@ import 'package:mimox/domain/node_builder.dart';
 import 'package:mimox/domain/openvpn.dart';
 import 'package:mimox/domain/xray.dart';
 import 'package:mimox/domain/yaml_writer.dart';
+import 'package:mimox/ui/node_form.dart';
 
 import '../data/m3_test.dart' show TestCore, hasCore;
 
@@ -180,6 +184,65 @@ void main() {
       expect(s['reserved'], [1, 2, 3]);
       expect(xrayOutboundFromMihomo({...wg, 'amnezia-wg-option': {'jc': 4}}), isNull);
       expect(toYaml(o), isNotEmpty);
+    });
+
+    test('node_form keeps inline front proxy and dialer-proxy mutually exclusive', () {
+      final withDialer = visibleNodeFormPaths({'type': 'vless', 'dialer-proxy': 'Relay'});
+      expect(withDialer, contains('dialer-proxy'));
+      expect(withDialer, isNot(contains('$nodeFrontKey.type')));
+
+      final withInline = visibleNodeFormPaths({
+        'type': 'vless',
+        nodeFrontKey: {'type': 'http', 'server': '10.0.0.1', 'port': 8080},
+      });
+      expect(withInline, contains('$nodeFrontKey.type'));
+      expect(withInline, contains('$nodeFrontKey.tls'));
+      expect(withInline, isNot(contains('dialer-proxy')));
+
+      final both = <String, Object?>{
+        'type': 'vless',
+        'dialer-proxy': 'Relay',
+        nodeFrontKey: {'type': 'socks5', 'server': '10.0.0.1', 'port': 1080, 'tls': true},
+      };
+      pruneInconsistentNodeFields(both);
+      expect(both.containsKey('dialer-proxy'), isFalse);
+      expect((both[nodeFrontKey] as Map).containsKey('tls'), isFalse);
+    });
+
+    test('removing a front proxy in saveNodeSpec restores Xray support for user nodes', () async {
+      final dir = await Directory.systemTemp.createTemp('mimox-front-repo-');
+      final db = AppDb(NativeDatabase.memory());
+      addTearDown(() async {
+        await db.close();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      });
+      final repo = ProfileRepo(db, dir);
+      final base = <String, Object?>{
+        'name': 'V',
+        'type': 'vless',
+        'server': 'a.example.com',
+        'port': 443,
+        'uuid': _uuid,
+        'network': 'tcp',
+        'udp': true,
+      };
+      final id = (await repo.addToLibrary([base], xray: [xrayOutboundFromMihomo(base)])).single;
+      expect((await repo.node(id))!.xrayOutbound, isNotNull);
+
+      // Adding an inline front proxy drops Xray outbound (mihomo only).
+      await repo.saveNodeSpec(id, {
+        ...base,
+        nodeFrontKey: {'type': 'http', 'server': '10.0.0.1', 'port': 8080},
+      });
+      final withFront = (await repo.node(id))!;
+      expect(withFront.xrayOutbound, isNull);
+      expect(runsOnXray(withFront), isFalse);
+
+      // Removing the front proxy restores Xray outbound cleanly.
+      await repo.saveNodeSpec(id, Map<String, Object?>.from(base));
+      final restored = (await repo.node(id))!;
+      expect(restored.xrayOutbound, isNotNull);
+      expect(jsonDecode(restored.xrayOutbound!), containsPair('protocol', 'vless'));
     });
   });
 }

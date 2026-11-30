@@ -178,4 +178,9 @@ func TestDelaysJSONNumbers(t *testing.T) {
 	if v := wholeNumbersToInt(1.5); v != 1.5 {
 		t.Fatalf("fraction changed: %v", v)
 	}
+	// Values > 2^31-1 (e.g. AmneziaWG uint32 H1..H4) must stay int64 so 32-bit
+	// Android (armeabi-v7a) does not overflow int.
+	if v, ok := wholeNumbersToInt(float64(3000000000)).(int64); !ok || v != 3000000000 {
+		t.Fatalf("expected int64(3000000000), got %T(%v)", v, v)
+	}
 }

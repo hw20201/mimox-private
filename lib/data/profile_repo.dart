@@ -868,11 +868,12 @@ class ProfileRepo {
     final n = (await node(id))!;
     if (n.source == 'user') {
       final fp = fingerprint(edited);
-      // The Xray outbound follows the edit, so both engines run the same node.
-      final xray = n.xrayOutbound == null
-          ? null
-          : n.mihomoSpec == null
-              ? xrayOf(n)
+      // The Xray outbound follows the edit, so both engines run the same node
+      // (and removing a mihomo-only option such as a front proxy restores Xray).
+      final xray = n.mihomoSpec == null
+          ? xrayOf(n)
+          : n.xrayOutbound == null
+              ? xrayOutboundFromMihomo(edited)
               : xrayAfterEdit(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map), edited, xrayOf(n)!);
       await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
         type: Value(edited['type'] as String),
@@ -880,7 +881,7 @@ class ProfileRepo {
         mihomoSpec: Value(jsonEncode(edited)),
         fpFull: Value(fp.full),
         fpCore: Value(fp.core),
-        xrayOutbound: n.xrayOutbound == null ? const Value.absent() : Value(xray == null ? null : jsonEncode(xray)),
+        xrayOutbound: Value(xray == null ? null : jsonEncode(xray)),
         caps: Value(NodeInput(edited, xray: xray).caps),
       ));
     } else {
