@@ -1299,4 +1299,9 @@ const en = <String, String>{
   '云端文件不是加密的 .mimoxbak 备份，已拒绝恢复': 'Remote file is not an encrypted .mimoxbak backup; restore refused',
   '允许不安全的 HTTP': 'Allow insecure HTTP',
   '仅建议内网自建 NAS / Alist；公网请始终使用 HTTPS': 'Only recommended for LAN NAS / Alist; always use HTTPS over the internet',
+  // ---- 1.0.8: HTTP header obfuscation & H2 host in node editor
+  'HTTP/2 Host（逗号分隔）': 'HTTP/2 Host (comma-separated)',
+  'HTTP 伪装 Host（如 apple.com）': 'HTTP obfuscation Host (e.g. apple.com)',
+  'HTTP 伪装路径（默认 /）': 'HTTP obfuscation path (default /)',
+  'HTTP 请求方法': 'HTTP method',
 };

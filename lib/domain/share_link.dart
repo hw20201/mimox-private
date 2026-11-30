@@ -101,16 +101,18 @@ void _applyTransport(ProxyMap p, Map<String, String> q, {required bool allowHttp
       p['network'] = 'tcp';
     case 'http':
       p['network'] = 'http';
+      final httpHosts = _csv(q['host']);
       p['http-opts'] = {
         if (q['method']?.isNotEmpty ?? false) 'method': q['method'],
-        'path': [q['path']?.isNotEmpty ?? false ? q['path']! : '/'],
-        if (q['host']?.isNotEmpty ?? false) 'headers': {'Host': [q['host']!]},
+        'path': _csv(q['path']) ?? ['/'],
+        if (httpHosts != null) 'headers': {'Host': httpHosts},
       };
     case 'h2':
       p['network'] = 'h2';
+      final h2Hosts = _csv(q['host']);
       p['h2-opts'] = {
         'path': q['path']?.isNotEmpty ?? false ? q['path']! : '/',
-        if (q['host']?.isNotEmpty ?? false) 'host': [q['host']!],
+        'host': ?h2Hosts,
       };
     case 'ws':
     case 'httpupgrade':
@@ -688,12 +690,19 @@ Map<String, String?> _exportTransport(ProxyMap p, Set<String> used) {
     case 'http':
       used.add('http-opts');
       final h = (p['http-opts'] as Map?) ?? const {};
-      final hosts = ((h['headers'] as Map?)?['Host'] as List?);
+      final rawHost = (h['headers'] as Map?)?['Host'];
+      final hostVal = rawHost is List
+          ? rawHost.join(',')
+          : _opt(rawHost);
+      final rawPath = h['path'];
+      final pathVal = rawPath is List
+          ? rawPath.join(',')
+          : _opt(rawPath);
       return {
         'type': 'tcp',
         'headerType': 'http',
-        'path': (h['path'] as List?)?.join(','),
-        'host': hosts?.join(','),
+        'path': pathVal,
+        'host': hostVal,
         'method': _opt(h['method']),
       };
     case 'xhttp':

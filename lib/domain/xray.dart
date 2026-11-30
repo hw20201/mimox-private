@@ -250,7 +250,8 @@ Map<String, Object?> _stream(Map<String, String> q, {required String defaultSecu
           'header': {
             'type': 'http',
             'request': {
-              'path': [v('path') ?? '/'],
+              if (v('method') != null) 'method': v('method'),
+              'path': _csv(v('path')) ?? ['/'],
               if (v('host') != null) 'headers': {'Host': _csv(v('host'))},
             },
           },
