@@ -26,6 +26,54 @@ bool isOpenVpnNode(ProxyMap spec) =>
 bool looksLikePem(String s) =>
     s.contains('-----BEGIN ') && s.contains('-----END ');
 
+/// mihomo v1.19.34 `DecodeStaticKey`: hex body (lines starting with `#` and
+/// the BEGIN/END markers skipped) decoding to exactly 256 bytes.
+bool isOpenVpnStaticKey(String s) {
+  final hex = StringBuffer();
+  for (final raw in s.split('\n')) {
+    final line = raw.trim();
+    if (line.isEmpty || line.startsWith('#')) continue;
+    if (line.startsWith('-----BEGIN OpenVPN Static key') ||
+        line.startsWith('-----END OpenVPN Static key')) {
+      continue;
+    }
+    hex.write(line);
+  }
+  final h = hex.toString();
+  return h.length == 512 && RegExp(r'^[0-9a-fA-F]+$').hasMatch(h);
+}
+
+/// mihomo v1.19.34 `DecodeTLSCryptV2ClientKey`: a PEM block of type
+/// "OpenVPN tls-crypt-v2 client key" whose body is longer than 256 bytes.
+bool isOpenVpnTlsCryptV2ClientKey(String s) {
+  final m = RegExp(
+    r'-----BEGIN OpenVPN tls-crypt-v2 client key-----([\s\S]*?)-----END OpenVPN tls-crypt-v2 client key-----',
+  ).firstMatch(s);
+  if (m == null) return false;
+  final body = m.group(1)!.replaceAll(RegExp(r'\s'), '');
+  try {
+    return base64.decode(body).length > 256;
+  } on FormatException {
+    return false;
+  }
+}
+
+/// Why the control-channel key [key] of [type] (tls-auth / tls-crypt /
+/// tls-crypt-v2, or '' for none) would be rejected by mihomo, or null.
+String? openVpnControlKeyProblem(String type, String key) {
+  if (type.isEmpty) return null;
+  final k = key.trim();
+  if (k.isEmpty) return tr('请填写 {0} 密钥内容', [type]);
+  if (type == 'tls-crypt-v2') {
+    return isOpenVpnTlsCryptV2ClientKey(k)
+        ? null
+        : tr('tls-crypt-v2 密钥应是「OpenVPN tls-crypt-v2 client key」PEM');
+  }
+  return isOpenVpnStaticKey(k)
+      ? null
+      : tr('{0} 密钥应是 OpenVPN Static key V1（256 字节十六进制）', [type]);
+}
+
 /// True when [text] looks like an OpenVPN `.ovpn` client profile.
 bool looksLikeOvpn(String text) {
   final hasRemote =
@@ -223,6 +271,11 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
       tr('tls-auth、tls-crypt 和 tls-crypt-v2 不能同时设置（当前包含：{0}）', [controlKeys.join(' / ')]),
     );
   }
+  final controlKeyError = openVpnControlKeyProblem(
+    controlKeys.isEmpty ? '' : controlKeys.single,
+    tlsAuth.isNotEmpty ? tlsAuth : (tlsCrypt.isNotEmpty ? tlsCrypt : tlsCryptV2),
+  );
+  if (controlKeyError != null) throw FormatException(controlKeyError);
   final hasPartialCert = cert.isNotEmpty != key.isNotEmpty;
   if (hasPartialCert) {
     throw FormatException(tr('客户端证书（cert）和私钥（key）必须同时提供'));

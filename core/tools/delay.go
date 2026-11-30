@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -33,7 +34,7 @@ func Delays(proxies []map[string]any, url string, timeout time.Duration, concurr
 			defer wg.Done()
 			defer func() { <-sem }()
 			d := -1
-			if p, err := adapter.ParseProxy(m); err == nil {
+			if p, err := adapter.ParseProxy(wholeNumbersToInt(m).(map[string]any)); err == nil {
 				ctx, cancel := context.WithTimeout(context.Background(), timeout)
 				if t, err := p.URLTest(ctx, url, nil); err == nil && t > 0 {
 					d = int(t)
@@ -48,4 +49,30 @@ func Delays(proxies []map[string]any, url string, timeout time.Duration, concurr
 	}
 	wg.Wait()
 	return out
+}
+
+// wholeNumbersToInt turns the float64s that encoding/json makes of every
+// number back into ints where they are whole. mihomo's decoder writes a
+// float64 into a string field as "3E+01" (hop-interval: 30 then fails as
+// "invalid range"); the YAML path the running core uses keeps ints.
+func wholeNumbersToInt(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = wholeNumbersToInt(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = wholeNumbersToInt(e)
+		}
+		return out
+	case float64:
+		if x == math.Trunc(x) && math.Abs(x) < 1<<53 {
+			return int(x)
+		}
+	}
+	return v
 }

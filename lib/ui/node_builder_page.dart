@@ -536,6 +536,24 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     ),
   ];
 
+  /// 前置代理: the node connects to its server through this HTTP / SOCKS5
+  /// proxy (mihomo dialer-proxy; the node then runs on mihomo only).
+  List<Widget> _front() => [
+    _drop(tr('前置代理'), d.frontType, [
+      ('', tr('不使用')),
+      ('http', 'HTTP'),
+      ('socks5', 'SOCKS5'),
+    ], (v) => d.frontType = v),
+    if (d.hasFront) ...[
+      _text(tr('前置服务器地址'), d.frontServer, (v) => d.frontServer = v, hint: tr('域名或 IP')),
+      _text(tr('前置端口'), d.frontPort, (v) => d.frontPort = v, number: true),
+      _text(tr('前置用户名（可不填）'), d.frontUser, (v) => d.frontUser = v),
+      _text(tr('前置密码（可不填）'), d.frontPass, (v) => d.frontPass = v, secret: true),
+      if (d.frontType == 'http')
+        _switch(tr('前置使用 TLS（HTTPS 代理）'), d.frontTls, (v) => d.frontTls = v),
+    ],
+  ];
+
   List<Widget> _tuic() => [
     _drop(tr('拥塞控制'), d.congestion, [
       for (final c in tuicCongestion) (c, c),
@@ -647,6 +665,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
             SettingsGroup(
               children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
             ),
+          if (d.mihomoOk) _group(tr('前置代理'), _front()),
           _engines(),
           RadioGroup<bool>(
             groupValue: _addToLibrary,

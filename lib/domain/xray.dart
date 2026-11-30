@@ -57,6 +57,12 @@ XrayOutbound xrayHysteria2FromMihomo(ProxyMap p, {String? hopInterval}) {
   if ((obfs?.isNotEmpty ?? false) && utf8.encode('${p['obfs-password'] ?? ''}').length < 4) {
     throw FormatException(tr('Xray 要求混淆密码至少 4 个字节'));
   }
+  for (final k in ['up', 'down']) {
+    final bps = xrayBandwidthBytesPerSec(p[k]);
+    if (bps != null && bps > 0 && bps < xrayMinBrutalBytesPerSec) {
+      throw FormatException(tr('Xray 要求带宽至少 0.5 Mbps'));
+    }
+  }
   final interval = hopInterval ?? p['hop-interval']?.toString();
   final quic = <String, Object?>{
     if (p['ports'] != null)
@@ -97,6 +103,26 @@ XrayOutbound xrayHysteria2FromMihomo(ProxyMap p, {String? hopInterval}) {
 
 /// mihomo bandwidth ("50", "50 Mbps", "1 Gbps") → Xray's ("50 mbps").
 /// mihomo reads a bare number as Mbps; Xray would read it as bytes.
+/// Xray's smallest Brutal bandwidth (infra/conf: "BrutalUp must be at least
+/// 65536 bytes per second").
+const xrayMinBrutalBytesPerSec = 65536;
+
+/// The Hysteria2 bandwidth [v] as Xray reads it (bare numbers are Mbps, as in
+/// mihomo; units are binary as in Xray's `Bandwidth.Bps`), or null when empty
+/// or not a bandwidth.
+int? xrayBandwidthBytesPerSec(Object? v) {
+  final String? s;
+  try {
+    s = _bandwidth(v);
+  } on FormatException {
+    return null;
+  }
+  if (s == null) return null;
+  final m = RegExp(r'^([\d.]+) ([kmgt])bps$').firstMatch(s)!;
+  final mul = switch (m.group(2)) { 'k' => 1024, 'm' => 1024 * 1024, 'g' => 1024 * 1024 * 1024, _ => 1024 * 1024 * 1024 * 1024 };
+  return (double.parse(m.group(1)!) * mul).floor() ~/ 8;
+}
+
 String? _bandwidth(Object? v) {
   final s = v?.toString().trim().toLowerCase() ?? '';
   if (s.isEmpty) return null;
@@ -109,6 +135,7 @@ String? _bandwidth(Object? v) {
 /// Builds an Xray outbound for a node only known as a mihomo map (Clash
 /// YAML), where that is lossless. Null when it is not.
 XrayOutbound? xrayOutboundFromMihomo(ProxyMap p) {
+  if (p['type'] == 'wireguard') return xrayWireguardFromMihomo(p);
   try {
     final link = exportShareLink(p);
     if (link.link == null || link.lostFields.isNotEmpty) return null;
@@ -116,6 +143,50 @@ XrayOutbound? xrayOutboundFromMihomo(ProxyMap p) {
   } on FormatException {
     return null;
   }
+}
+
+/// mihomo's single-peer WireGuard map as an Xray outbound, or null when it
+/// uses something Xray lacks (AmneziaWG, several peers, dialer-proxy, ...).
+/// Same mapping as the node builder (NodeDraft.toXray).
+XrayOutbound? xrayWireguardFromMihomo(ProxyMap p) {
+  const known = {
+    'name', 'type', 'server', 'port', 'udp', 'private-key', 'public-key', 'pre-shared-key',
+    'ip', 'ipv6', 'allowed-ips', 'reserved', 'mtu', 'persistent-keepalive',
+  };
+  if (p.keys.any((k) => !known.contains(k))) return null;
+  final server = '${p['server'] ?? ''}'.trim();
+  final port = p['port'] is int ? p['port'] as int : int.tryParse('${p['port']}');
+  final sk = '${p['private-key'] ?? ''}'.trim();
+  final pk = '${p['public-key'] ?? ''}'.trim();
+  final ip = '${p['ip'] ?? ''}'.trim();
+  if (server.isEmpty || port == null || sk.isEmpty || pk.isEmpty || ip.isEmpty) return null;
+  String cidr(String v, int bits) => v.contains('/') ? v : '$v/$bits';
+  final ipv6 = '${p['ipv6'] ?? ''}'.trim();
+  final allowed = p['allowed-ips'] is List
+      ? [for (final a in p['allowed-ips'] as List) '$a']
+      : const ['0.0.0.0/0', '::/0'];
+  final reserved = p['reserved'];
+  if (reserved != null && (reserved is! List || reserved.length != 3)) return null;
+  final host = server.contains(':') && !server.startsWith('[') ? '[$server]' : server;
+  return {
+    'protocol': 'wireguard',
+    'settings': {
+      'secretKey': sk,
+      'address': [cidr(ip, 32), if (ipv6.isNotEmpty) cidr(ipv6, 128)],
+      'peers': [
+        {
+          'publicKey': pk,
+          'endpoint': '$host:$port',
+          if ('${p['pre-shared-key'] ?? ''}'.trim().isNotEmpty) 'preSharedKey': '${p['pre-shared-key']}'.trim(),
+          if (p['persistent-keepalive'] != null) 'keepAlive': p['persistent-keepalive'],
+          'allowedIPs': allowed,
+        },
+      ],
+      'reserved': ?reserved,
+      if (p['mtu'] != null) 'mtu': p['mtu'],
+      'noKernelTun': true,
+    },
+  };
 }
 
 int _port(LinkUrl u) {

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io' show InternetAddress, InternetAddressType;
 
 import '../l10n/l10n.dart';
+import 'front_proxy.dart';
 import 'openvpn.dart';
 import 'share_link.dart';
 import 'xray.dart';
@@ -171,6 +172,23 @@ class NodeDraft {
 
   bool udp = true;
 
+  // front proxy (前置代理): '' = none, or one of [frontTypes]
+  String frontType = '', frontServer = '', frontPort = '', frontUser = '', frontPass = '';
+  bool frontTls = false;
+
+  bool get hasFront => frontTypes.contains(frontType);
+
+  Map<String, Object?>? get _front => hasFront
+      ? {
+          'type': frontType,
+          'server': frontServer.trim(),
+          'port': int.tryParse(frontPort.trim()) ?? frontPort.trim(),
+          if (frontUser.isNotEmpty) 'username': frontUser,
+          if (frontPass.isNotEmpty) 'password': frontPass,
+          if (frontType == 'http' && frontTls) 'tls': true,
+        }
+      : null;
+
   /// Keeps the choices consistent after [proto] or [net] changed.
   void normalize() {
     final nets = netsOf(proto);
@@ -181,6 +199,9 @@ class NodeDraft {
     }
     if (!visionAllowed) vision = false;
     if (!usesTls) echEnable = false;
+    // Only mihomo chains through a front proxy.
+    if (!frontTypes.contains(frontType) || !mihomoOk) frontType = '';
+    if (frontType != 'http') frontTls = false;
     if (!insecureAllowed) insecure = false;
     if (proto == NodeProto.vmess && !vmessCiphers.contains(vmessCipher)) {
       vmessCipher = 'auto';
@@ -268,6 +289,17 @@ class NodeDraft {
     if (hasAmneziaWg) {
       return tr('Xray 不支持 AmneziaWG 混淆参数，只能用 mihomo 运行');
     }
+    if (hasFront) {
+      return tr('前置代理只能由 mihomo 串联，Xray 运行时会绕过它');
+    }
+    if (proto == NodeProto.hysteria2) {
+      for (final b in [up, down]) {
+        final bps = xrayBandwidthBytesPerSec(b);
+        if (bps != null && bps > 0 && bps < xrayMinBrutalBytesPerSec) {
+          return tr('Xray 要求带宽至少 0.5 Mbps');
+        }
+      }
+    }
     if (insecure && pinSha256.trim().isEmpty && usesTls) {
       return tr('Xray 已不支持跳过证书验证，可以改填证书指纹');
     }
@@ -295,6 +327,10 @@ class NodeDraft {
     if (server.trim().isEmpty) return tr('请填写服务器地址');
     final p = port;
     if (p == null || p <= 0 || p > 65535) return tr('端口要在 1–65535 之间');
+    if (hasFront) {
+      final fp = frontProblem(_front);
+      if (fp != null) return fp;
+    }
     switch (proto) {
       case NodeProto.vless:
       case NodeProto.vmess:
@@ -348,9 +384,8 @@ class NodeDraft {
         if (!hasCert && username.trim().isEmpty) {
           return tr('OpenVPN 需要填写「用户名」或「客户端证书 + 私钥」');
         }
-        if (ovpnControlKeyType.isNotEmpty && ovpnControlKey.trim().isEmpty) {
-          return tr('请填写 {0} 密钥内容', [ovpnControlKeyType]);
-        }
+        final keyProblem = openVpnControlKeyProblem(ovpnControlKeyType, ovpnControlKey);
+        if (keyProblem != null) return keyProblem;
         final mtu = int.tryParse(ovpnMtu.trim());
         if (ovpnMtu.trim().isNotEmpty && (mtu == null || mtu < 576 || mtu > 9000)) {
           return tr('MTU 要在 576–9000 之间');
@@ -556,6 +591,12 @@ class NodeDraft {
 
   /// The node as a mihomo / built-in core map (null when mihomo cannot run it).
   Map<String, Object?>? toMihomo() {
+    final m = _toMihomoBase();
+    if (m != null && hasFront) m[nodeFrontKey] = _front;
+    return m;
+  }
+
+  Map<String, Object?>? _toMihomoBase() {
     if (!mihomoOk) return null;
     final link = shareLink;
     if (link != null) {
@@ -570,7 +611,9 @@ class NodeDraft {
         p['fingerprint'] = pinSha256.trim().replaceAll(':', '').toLowerCase();
       }
       if (proto == NodeProto.hysteria2 && hopPorts.trim().isNotEmpty && hopInterval.trim().isNotEmpty) {
-        p['hop-interval'] = int.parse(hopInterval.trim());
+        // mihomo's hop-interval is a string ("30" or a range "30-60"); an int
+        // turns into float64 3E+01 on the JSON path (offline delay tests).
+        p['hop-interval'] = hopInterval.trim();
       }
       return p;
     }

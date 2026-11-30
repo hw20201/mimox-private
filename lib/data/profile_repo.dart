@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart';
+import '../domain/front_proxy.dart';
 import '../domain/generator.dart' as gen;
 import '../domain/import_analyzer.dart';
 import '../domain/member_ref.dart';
@@ -518,11 +519,7 @@ class ProfileRepo {
   /// The user's edits to a subscription node apply to Xray too: its outbound
   /// is rebuilt from the edited spec when that fits Xray without loss;
   /// otherwise the subscription's outbound runs as it is.
-  XrayOutbound? xrayToRun(Node n) {
-    if (!runsOnXray(n)) return null;
-    if (n.userPatch == null || n.mihomoSpec == null) return xrayOf(n);
-    return xrayOutboundFromMihomo(effectiveSpec(n)) ?? xrayOf(n);
-  }
+  XrayOutbound? xrayToRun(Node n) => runsOnXray(n) ? _xrayForEdits(n) : null;
 
   /// Assembles layers ① ② ③ of SPEC §3.9 for a profile.
   Future<gen.GenInput> buildGenInput(int profileId, {gen.ManagedSettings managed = const gen.ManagedSettings()}) async {
@@ -872,8 +869,11 @@ class ProfileRepo {
     if (n.source == 'user') {
       final fp = fingerprint(edited);
       // The Xray outbound follows the edit, so both engines run the same node.
-      // When the edit does not fit Xray without loss, the old outbound stays.
-      final xray = n.xrayOutbound == null ? null : xrayOutboundFromMihomo(edited) ?? xrayOf(n);
+      final xray = n.xrayOutbound == null
+          ? null
+          : n.mihomoSpec == null
+              ? xrayOf(n)
+              : xrayAfterEdit(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map), edited, xrayOf(n)!);
       await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
         type: Value(edited['type'] as String),
         upstreamName: Value((edited['name'] as String?) ?? n.upstreamName),
@@ -1037,11 +1037,41 @@ bool isAutoEngine(Node n) => n.engine.startsWith('auto');
 bool runsOnXray(Node n) {
   if (n.xrayOutbound == null) return false;
   if (n.mihomoSpec == null) return true;
-  return switch (n.engine) {
+  final byEngine = switch (n.engine) {
     'xray' || engineAutoXray => true,
     engineAuto => xrayPreferred(xrayOf(n)!),
     _ => false,
   };
+  return byEngine && _xrayForEdits(n) != null;
+}
+
+/// Fields Xray has no counterpart for, so changing them keeps an outbound
+/// that carries more than mihomo's map can (xhttp extra, ...).
+const _xrayNeutralKeys = {'name', 'udp'};
+
+/// The Xray outbound that matches [edited] (the node's mihomo map after the
+/// user's change to [before]), or null when Xray cannot run it as edited —
+/// mihomo runs it then. Never the old outbound for a changed node: the plugin
+/// would run something other than what the user saved.
+XrayOutbound? xrayAfterEdit(ProxyMap before, ProxyMap edited, XrayOutbound stored) {
+  // A front proxy / dialer-proxy chain only exists in mihomo.
+  if (hasFrontProxy(edited)) return null;
+  final changed = {
+    for (final k in {...before.keys, ...edited.keys})
+      if (canonicalJson(before[k]) != canonicalJson(edited[k])) k,
+  }..removeAll(_xrayNeutralKeys);
+  if (changed.isEmpty) return stored;
+  return xrayOutboundFromMihomo(edited);
+}
+
+/// The outbound the plugin would run for [n] with the user's patch applied.
+XrayOutbound? _xrayForEdits(Node n) {
+  final stored = xrayOf(n);
+  if (stored == null || n.mihomoSpec == null) return stored;
+  final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
+  if (n.userPatch == null) return hasFrontProxy(base) ? null : stored;
+  final edited = mergePatch(base, Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
+  return xrayAfterEdit(base, edited, stored);
 }
 
 /// A node about to be stored: its mihomo map (a summary when [xrayOnly]),

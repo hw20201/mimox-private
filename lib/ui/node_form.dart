@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'mimo_dropdown.dart';
 import '../app/providers.dart';
 import '../domain/clash_profile.dart';
+import '../domain/front_proxy.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/openvpn.dart';
@@ -84,6 +85,8 @@ bool _realityAllowed(ProxyMap m) {
   return false;
 }
 
+bool _hasInlineFront(ProxyMap m) => frontTypes.contains(_get(m, '$nodeFrontKey.type'));
+
 bool _echAllowed(ProxyMap m) =>
     _echTypes.contains(m['type']?.toString()) && _hasTls(m) && !_hasReality(m);
 
@@ -119,6 +122,11 @@ void pruneInconsistentNodeFields(ProxyMap m) {
     if (net != 'h2') m.remove('h2-opts');
     if (net != 'http') m.remove('http-opts');
     if (net != 'xhttp') m.remove('xhttp-opts');
+  }
+  if (m[nodeFrontKey] is Map && !_hasInlineFront(m)) {
+    m.remove(nodeFrontKey);
+  } else if (_get(m, '$nodeFrontKey.type') != 'http' && m[nodeFrontKey] is Map) {
+    m[nodeFrontKey] = Map<String, Object?>.from(m[nodeFrontKey] as Map)..remove('tls');
   }
   if (t == 'openvpn') {
     if (_empty(m['tls-auth'])) {
@@ -538,7 +546,34 @@ List<_F> get _schema => <_F>[
     when: (m) => _echAllowed(m) && _get(m, 'ech-opts.enable') == true,
   ),
   // advanced
-  _F('dialer-proxy', tr('前置代理（链式，填节点或组名）'), _K.text, tr('高级')),
+  // 前置代理: an inline HTTP / SOCKS5 proxy (works for a node used on its
+  // own), or a reference to another node / group by name.
+  _F(
+    '$nodeFrontKey.type',
+    tr('前置代理'),
+    _K.choice,
+    tr('前置代理'),
+    choices: ['', ...frontTypes],
+    when: (m) => _empty(m['dialer-proxy']),
+  ),
+  _F('$nodeFrontKey.server', tr('前置服务器地址'), _K.text, tr('前置代理'), when: _hasInlineFront),
+  _F('$nodeFrontKey.port', tr('前置端口'), _K.int, tr('前置代理'), when: _hasInlineFront),
+  _F('$nodeFrontKey.username', tr('前置用户名（可不填）'), _K.text, tr('前置代理'), when: _hasInlineFront),
+  _F('$nodeFrontKey.password', tr('前置密码（可不填）'), _K.secret, tr('前置代理'), when: _hasInlineFront),
+  _F(
+    '$nodeFrontKey.tls',
+    tr('前置使用 TLS（HTTPS 代理）'),
+    _K.bool,
+    tr('前置代理'),
+    when: (m) => _get(m, '$nodeFrontKey.type') == 'http',
+  ),
+  _F(
+    'dialer-proxy',
+    tr('或引用已有节点 / 策略组（填名称）'),
+    _K.text,
+    tr('前置代理'),
+    when: (m) => !_hasInlineFront(m),
+  ),
   _F(
     'ip-version',
     tr('IP 版本'),
@@ -669,9 +704,20 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         return tr('请填写「{0}」', [f.label]);
       }
     }
+    if (m[nodeFrontKey] != null) {
+      final fp = frontProblem(m[nodeFrontKey]);
+      if (fp != null) return fp;
+    }
+    // A front referenced by name lives elsewhere in the profile; stand in for
+    // it so the core checks this node (the generator checks the name later).
+    final dp = '${m['dialer-proxy'] ?? ''}'.trim();
     final r = generateConfig(
       GenInput(
-        nodes: [GenNode(id: 1, spec: m, displayName: '${m['name'] ?? ''}')],
+        nodes: [
+          GenNode(id: 1, spec: m, displayName: '${m['name'] ?? ''}'),
+          if (dp.isNotEmpty && !builtinOutbounds.contains(dp) && dp != '${m['name'] ?? ''}'.trim())
+            GenNode(id: 2, spec: {'name': dp, 'type': 'http', 'server': '127.0.0.1', 'port': 1}, displayName: dp),
+        ],
         groups: const [
           GenGroup(name: 'P', spec: {'type': 'select'}, members: [NodeRef(1)]),
         ],

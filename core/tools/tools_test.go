@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/metacubex/mihomo/adapter"
 )
 
 func run(t *testing.T, js, cfg string) ScriptResult {
@@ -157,5 +159,23 @@ func TestRunScriptEdgeCases(t *testing.T) {
 		if bad.Error == "" {
 			t.Fatalf("expected error for %s, got config=%s", js, string(bad.Config))
 		}
+	}
+}
+
+// JSON numbers reach the delay tool as float64; a whole hop-interval must
+// still build (mihomo would read float64 30 as "3E+01").
+func TestDelaysJSONNumbers(t *testing.T) {
+	var m map[string]any
+	if err := json.Unmarshal([]byte(`{"name":"h","type":"hysteria2","server":"example.com","port":443,"password":"p","ports":"20000-30000","hop-interval":30}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter.ParseProxy(m); err == nil {
+		t.Fatal("expected the raw float64 map to fail; mihomo behaviour changed?")
+	}
+	if _, err := adapter.ParseProxy(wholeNumbersToInt(m).(map[string]any)); err != nil {
+		t.Fatalf("normalized map: %v", err)
+	}
+	if v := wholeNumbersToInt(1.5); v != 1.5 {
+		t.Fatalf("fraction changed: %v", v)
 	}
 }

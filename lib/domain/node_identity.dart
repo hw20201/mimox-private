@@ -46,7 +46,7 @@ const _transportKeys = [
   'network', 'ws-opts', 'grpc-opts', 'h2-opts', 'http-opts', 'xhttp-opts',
   'tls', 'servername', 'sni', 'alpn', 'flow', 'encryption', 'reality-opts',
   'cipher', 'plugin', 'plugin-opts', 'obfs', 'obfs-password', 'ports',
-  'ip', 'ipv6', 'peers', 'reserved', 'dialer-proxy',
+  'ip', 'ipv6', 'peers', 'reserved', 'dialer-proxy', 'x-mimox-front',
   'proto', 'auth', 'comp-lzo', 'key-direction', 'amnezia-wg-option',
 ];
 

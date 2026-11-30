@@ -1,4 +1,5 @@
 import 'clash_profile.dart' show ClashProfile, convertRelayGroups;
+import 'front_proxy.dart';
 import 'member_ref.dart';
 import 'share_link.dart';
 import 'xray.dart';
@@ -206,6 +207,10 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
     r.nameByNodeId[n.id] = name;
     r.nodeIdByName[name] = n.id;
     final x = n.xray;
+    if (x != null && hasFrontProxy(n.spec)) {
+      // The plugin dials the server itself; a front set in mihomo would be skipped.
+      r.warnings.add(GenIssue(tr('托管层'), tr('节点「{0}」由 Xray 运行，它的前置代理不会生效', [name])));
+    }
     if (x != null) {
       final ep = xrayEndpoints == null ? XrayEndpoint(20000 + xrayNodes.length, 'check', 'check') : xrayEndpoints[n.id];
       if (ep == null) {
@@ -217,7 +222,47 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
       proxies.add(xraySocksProxy(name, ep));
       continue;
     }
-    proxies.add({'name': name, for (final e in n.spec.entries) if (e.key != 'name') e.key: e.value});
+    final spec = <String, Object?>{
+      'name': name,
+      for (final e in n.spec.entries)
+        if (e.key != 'name' && e.key != nodeFrontKey) e.key: e.value,
+    };
+    final front = n.spec[nodeFrontKey];
+    if (front != null) {
+      final problem = frontProblem(front);
+      if (problem != null) {
+        r.errors.add(GenIssue(tr('用户层'), tr('节点「{0}」的前置代理：{1}', [name, problem])));
+      } else if ('${spec['dialer-proxy'] ?? ''}'.trim().isNotEmpty) {
+        r.errors.add(GenIssue(tr('用户层'), tr('节点「{0}」同时设置了前置代理和 dialer-proxy，只能保留一个', [name])));
+      } else {
+        var frontName = '$name · ${tr('前置')}';
+        if (taken.contains(frontName)) {
+          var i = 2;
+          while (taken.contains('$frontName ${_circled(i)}')) {
+            i++;
+          }
+          frontName = '$frontName ${_circled(i)}';
+        }
+        taken.add(frontName);
+        proxies.add(frontProxyMap(front as Map, frontName));
+        spec['dialer-proxy'] = frontName;
+      }
+    }
+    proxies.add(spec);
+  }
+
+  // ---- dialer-proxy references (mihomo refuses the whole config otherwise)
+  final dialTargets = {...builtinOutbounds, ...groupNames, for (final p in proxies) '${p['name']}'};
+  for (final p in proxies) {
+    final dp = '${p['dialer-proxy'] ?? ''}'.trim();
+    if (dp.isEmpty || dialTargets.contains(dp)) continue;
+    final msg = tr('节点「{0}」的前置代理「{1}」不在当前配置里', [p['name'], dp]);
+    if (input.proxyProviders.isNotEmpty) {
+      // Could be a provider's node: only the core knows.
+      r.warnings.add(GenIssue(tr('静态检查'), msg));
+    } else {
+      r.errors.add(GenIssue(tr('静态检查'), msg));
+    }
   }
   if (xrayNodes.isNotEmpty) r.xrayPlugin = xrayPluginConfig(xrayNodes);
 
