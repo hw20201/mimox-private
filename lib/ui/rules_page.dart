@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'mimo_dropdown.dart';
 import '../app/app_state.dart';
+import '../app/geodata.dart';
 import '../app/providers.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../data/custom_repo.dart';
@@ -10,6 +13,7 @@ import '../data/db.dart';
 import '../domain/clash_profile.dart';
 import '../domain/member_ref.dart';
 import 'common.dart';
+import 'earth/earth_page.dart' show reloadGeoIpFromFile;
 import '../l10n/l10n.dart';
 
 /// SPEC §2.5: effective rules (F-RUL-1), user rules (F-RUL-3), unreachable
@@ -24,9 +28,12 @@ class _RulesPageState extends ConsumerState<RulesPage> {
   List<Rule>? _mine;
   List<String>? _effective;
   List<RuleProviderInfo>? _providers;
+  List<GeodataFileStatus>? _geodata;
   String _q = '';
   String? _error;
   final _updating = <String>{};
+  bool _updatingGeodata = false;
+  String? _geoProgress;
   (int?, int, bool)? _loadedKey;
 
   @override
@@ -37,8 +44,12 @@ class _RulesPageState extends ConsumerState<RulesPage> {
 
   Future<void> _load() async {
     final s = ref.read(appStateProvider);
+    final geodata = await s.geodataInfo();
     final p = s.active;
-    if (p == null) return;
+    if (p == null) {
+      if (mounted) setState(() => _geodata = geodata);
+      return;
+    }
     final mine = await s.repo.userRules(p.id);
     List<String>? eff;
     String? err;
@@ -62,8 +73,51 @@ class _RulesPageState extends ConsumerState<RulesPage> {
         _mine = mine;
         _effective = eff;
         _providers = providers;
+        _geodata = geodata;
         _error = err;
       });
+    }
+  }
+
+  Future<void> _updateGeodata(AppState s) async {
+    if (_updatingGeodata) return;
+    setState(() {
+      _updatingGeodata = true;
+      _geoProgress = tr('正在连接 MetaCubeX...');
+    });
+    var lastUi = 0;
+    try {
+      final updated = await s.refreshGeodata(
+        onProgress: (name, received, total) {
+          final now = DateTime.now().millisecondsSinceEpoch;
+          if (now - lastUi < 120 && received != total) return;
+          lastUi = now;
+          if (!mounted) return;
+          final detail = total > 0
+              ? '${(received * 100 / total).clamp(0, 100).round()}%'
+              : fmtBytes(received);
+          setState(() => _geoProgress = tr('正在下载 {0} ({1})', [name, detail]));
+        },
+      );
+      unawaited(reloadGeoIpFromFile(s.geodataFile('geoip.metadb')));
+      if (mounted) {
+        setState(() => _geodata = updated);
+        snack(
+          context,
+          s.running
+              ? tr('GeoData 已更新并重新加载')
+              : tr('GeoData 已更新'),
+        );
+      }
+    } catch (e) {
+      if (mounted) snack(context, tr('GeoData 更新失败：{0}', [e]));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _updatingGeodata = false;
+          _geoProgress = null;
+        });
+      }
     }
   }
 
@@ -234,46 +288,123 @@ class _RulesPageState extends ConsumerState<RulesPage> {
   }
 
   Widget _providersTab(AppState s) {
-    if (s.api == null) return Empty(Icons.link_off, tr('连接后显示规则集和更新时间'));
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final geo = _geodata ?? const <GeodataFileStatus>[];
     final list = _providers ?? const <RuleProviderInfo>[];
-    if (list.isEmpty) return Empty(Icons.folder_open, tr('当前配置没有规则集'));
     return ListView(
+      padding: const EdgeInsets.only(bottom: 88),
       children: [
-        for (final p in list)
-          ListTile(
-            title: Text(p.name),
-            subtitle: Text(
-              tr('{0} · {1} · {2} 条 · {3}', [
-                p.behavior,
-                p.vehicle,
-                p.count,
-                p.updatedAt == null
-                    ? tr('未更新')
-                    : fmtTime(p.updatedAt!.millisecondsSinceEpoch),
-              ]),
-            ),
-            trailing: _updating.contains(p.name)
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : IconButton(
-                    tooltip: tr('更新'),
-                    icon: const Icon(Icons.refresh),
-                    onPressed: p.vehicle.toLowerCase() == 'inline'
-                        ? null
-                        : () async {
-                            setState(() => _updating.add(p.name));
-                            try {
-                              await s.api?.updateRuleProvider(p.name);
-                            } catch (e) {
-                              if (mounted) snack(context, tr('更新失败：{0}', [e]));
-                            }
-                            _updating.remove(p.name);
-                            await _load();
-                          },
-                  ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tr('离线地理库（GeoData）'), style: tt.titleSmall),
+                    Text(
+                      _geoProgress ?? tr('来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256'),
+                      style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.tonalIcon(
+                onPressed: _updatingGeodata ? null : () => _updateGeodata(s),
+                icon: _updatingGeodata
+                    ? const SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.download_outlined, size: 18),
+                label: Text(_updatingGeodata ? tr('更新中') : tr('一键更新')),
+              ),
+            ],
           ),
+        ),
+        if (_updatingGeodata)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: LinearProgressIndicator(),
+          ),
+        for (final g in geo)
+          ListTile(
+            dense: true,
+            leading: const Icon(Icons.public_outlined),
+            title: Text(g.name),
+            subtitle: Text(
+              g.exists
+                  ? tr('{0} · 更新于 {1}', [
+                      fmtBytes(g.size),
+                      fmtTime(g.modifiedAt?.millisecondsSinceEpoch),
+                    ])
+                  : tr('尚未安装'),
+            ),
+          ),
+        const Divider(height: 24),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+          child: Text(tr('在线规则集'), style: tt.titleSmall),
+        ),
+        if (s.api == null)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: Text(
+                tr('连接后显示规则集和更新时间'),
+                style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+          )
+        else if (list.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(24),
+            child: Center(
+              child: Text(
+                tr('当前配置没有规则集'),
+                style: tt.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+          )
+        else
+          for (final p in list)
+            ListTile(
+              title: Text(p.name),
+              subtitle: Text(
+                tr('{0} · {1} · {2} 条 · {3}', [
+                  p.behavior,
+                  p.vehicle,
+                  p.count,
+                  p.updatedAt == null
+                      ? tr('未更新')
+                      : fmtTime(p.updatedAt!.millisecondsSinceEpoch),
+                ]),
+              ),
+              trailing: _updating.contains(p.name)
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : IconButton(
+                      tooltip: tr('更新'),
+                      icon: const Icon(Icons.refresh),
+                      onPressed: p.vehicle.toLowerCase() == 'inline'
+                          ? null
+                          : () async {
+                              setState(() => _updating.add(p.name));
+                              try {
+                                await s.api?.updateRuleProvider(p.name);
+                              } catch (e) {
+                                if (mounted) snack(context, tr('更新失败：{0}', [e]));
+                              }
+                              _updating.remove(p.name);
+                              await _load();
+                            },
+                    ),
+            ),
       ],
     );
   }

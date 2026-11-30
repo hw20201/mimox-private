@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
@@ -57,6 +58,16 @@ Future<void> loadGeoIp() => _geoLoad ??= () async {
     );
   } catch (_) {}
 }();
+
+/// Reloads the in-memory GeoIP reader from a freshly updated `geoip.metadb`.
+Future<void> reloadGeoIpFromFile(File file) async {
+  try {
+    if (!await file.exists() || await file.length() == 0) return;
+    final bytes = await file.readAsBytes();
+    _geo = MmdbReader(bytes);
+    _geoLoad = Future.value();
+  } catch (_) {}
+}
 
 final _serverCache = <int, String?>{};
 var _serverCacheRev = -1;

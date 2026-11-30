@@ -7,11 +7,12 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_state.dart';
 import '../app/backup.dart';
 import '../app/providers.dart';
+import '../app/webdav.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 
-/// F-SET-8: encrypted backup and restore onto a fresh install.
+/// F-SET-8: encrypted backup and restore onto a fresh install (local + WebDAV).
 class BackupPage extends ConsumerStatefulWidget {
   const BackupPage({super.key});
   @override
@@ -20,12 +21,23 @@ class BackupPage extends ConsumerStatefulWidget {
 
 class _BackupPageState extends ConsumerState<BackupPage> {
   bool _busy = false;
+  String? _busyText;
+
+  WebDavConfig _webdavConfig(AppState s) => WebDavConfig(
+        url: s.settings.webdavUrl,
+        username: s.settings.webdavUser,
+        password: s.settings.webdavPass,
+        path: s.settings.webdavPath,
+      );
 
   Future<void> _export() async {
     final s = ref.read(appStateProvider);
     final pass = await _askNewPassphrase();
     if (pass == null || !mounted) return; // cancelled
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyText = tr('正在生成备份...');
+    });
     File? tempFile;
     try {
       tempFile = await s.exportBackup(passphrase: pass.isEmpty ? null : pass);
@@ -47,75 +59,94 @@ class _BackupPageState extends ConsumerState<BackupPage> {
           if (await tempFile.exists()) await tempFile.delete();
         } catch (_) {}
       }
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+      }
     }
   }
 
   /// Empty string = no encryption (after an explicit warning); null = cancel.
-  Future<String?> _askNewPassphrase() async {
+  /// When [requireEncryption] is true (WebDAV cloud sync), plaintext is forbidden.
+  Future<String?> _askNewPassphrase({
+    bool requireEncryption = false,
+    String? title,
+    String? okLabel,
+  }) async {
     final a = TextEditingController();
     final b = TextEditingController();
     var encrypt = true;
     String? err;
     try {
       return await showDialog<String>(
-      context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => AlertDialog(
-          title: Text(tr('备份')),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(tr('备份里有订阅地址、节点密码和私钥，请妥善保管。')),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr('加密（推荐）')),
-                  subtitle: Text(tr('AES-256-GCM，口令经 Argon2id 派生；忘记口令就无法恢复')),
-                  value: encrypt,
-                  onChanged: (v) => set(() => encrypt = v),
-                ),
-                if (encrypt) ...[
-                  TextField(
-                    controller: a,
-                    obscureText: true,
-                    decoration: InputDecoration(labelText: tr('口令')),
-                  ),
-                  TextField(
-                    controller: b,
-                    obscureText: true,
-                    decoration: InputDecoration(
-                      labelText: tr('再输一次'),
-                      errorText: err,
-                    ),
-                  ),
-                ] else
+        context: context,
+        builder: (c) => StatefulBuilder(
+          builder: (c, set) => AlertDialog(
+            title: Text(title ?? tr('备份')),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    tr('不加密的备份任何人拿到都能读取全部节点和订阅。'),
-                    style: TextStyle(color: Theme.of(c).colorScheme.error),
+                    requireEncryption
+                        ? tr('云端同步始终使用 AES-256-GCM 加密（Argon2id 派生口令），不会上传明文；请牢记口令。')
+                        : tr('备份里有订阅地址、节点密码和私钥，请妥善保管。'),
                   ),
-              ],
+                  if (!requireEncryption)
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(tr('加密（推荐）')),
+                      subtitle: Text(tr('AES-256-GCM，口令经 Argon2id 派生；忘记口令就无法恢复')),
+                      value: encrypt,
+                      onChanged: (v) => set(() => encrypt = v),
+                    ),
+                  if (encrypt || requireEncryption) ...[
+                    TextField(
+                      controller: a,
+                      obscureText: true,
+                      decoration: InputDecoration(labelText: tr('口令')),
+                    ),
+                    TextField(
+                      controller: b,
+                      obscureText: true,
+                      decoration: InputDecoration(
+                        labelText: tr('再输一次'),
+                        errorText: err,
+                      ),
+                    ),
+                  ] else
+                    Text(
+                      tr('不加密的备份任何人拿到都能读取全部节点和订阅。'),
+                      style: TextStyle(color: Theme.of(c).colorScheme.error),
+                    ),
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c),
+                child: Text(tr('取消')),
+              ),
+              FilledButton(
+                onPressed: () {
+                  if (!requireEncryption && !encrypt) return Navigator.pop(c, '');
+                  if (a.text.length < 6) {
+                    return set(() => err = tr('口令至少 6 个字符'));
+                  }
+                  if (a.text != b.text) {
+                    return set(() => err = tr('两次输入不一样'));
+                  }
+                  Navigator.pop(c, a.text);
+                },
+                child: Text(okLabel ?? tr('导出')),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: Text(tr('取消')),
-            ),
-            FilledButton(
-              onPressed: () {
-                if (!encrypt) return Navigator.pop(c, '');
-                if (a.text.length < 6) return set(() => err = tr('口令至少 6 个字符'));
-                if (a.text != b.text) return set(() => err = tr('两次输入不一样'));
-                Navigator.pop(c, a.text);
-              },
-              child: Text(tr('导出')),
-            ),
-          ],
         ),
-      ),
-    );
+      );
     } finally {
       a.dispose();
       b.dispose();
@@ -128,6 +159,14 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     if (file == null) return;
     final bytes = await file.readAsBytes();
     if (!mounted) return;
+    await _restoreFromBytes(s, bytes);
+  }
+
+  Future<void> _restoreFromBytes(
+    AppState s,
+    List<int> bytes, {
+    WebDavConfig? preserveWebDav,
+  }) async {
     String? pass;
     if (AppState.isSealedBackup(bytes)) {
       pass = await promptText(
@@ -138,19 +177,28 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       );
       if (pass == null || !mounted) return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyText = tr('正在解密并校验备份...');
+    });
     BackupContents c;
     try {
       c = await s.readBackupBytes(bytes, passphrase: pass);
     } catch (e) {
       if (mounted) {
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
         snack(context, '$e');
       }
       return;
     }
     if (!mounted) return;
-    setState(() => _busy = false);
+    setState(() {
+      _busy = false;
+      _busyText = null;
+    });
     final ok = await confirm(
       context,
       tr('用这个备份替换现在的全部数据？'),
@@ -168,11 +216,28 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       danger: true,
     );
     if (!ok || !mounted) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _busyText = tr('正在恢复数据...');
+    });
     try {
       await s.restore(c);
+      if (preserveWebDav != null && s.lastError == null) {
+        if (s.settings.webdavUrl.isEmpty) {
+          s.settings.webdavUrl = preserveWebDav.url;
+          s.settings.webdavUser = preserveWebDav.username;
+          s.settings.webdavPass = preserveWebDav.password;
+          s.settings.webdavPath = preserveWebDav.effectivePath;
+        }
+        s.settings.webdavLastSync = DateTime.now().millisecondsSinceEpoch;
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+      }
     }
     if (!mounted) return;
     snack(
@@ -181,13 +246,283 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     );
   }
 
+  Future<bool> _configureWebDav(AppState s) async {
+    final urlCtl = TextEditingController(text: s.settings.webdavUrl);
+    final userCtl = TextEditingController(text: s.settings.webdavUser);
+    final passCtl = TextEditingController(text: s.settings.webdavPass);
+    final pathCtl = TextEditingController(text: s.settings.webdavPath);
+    var obscure = true;
+    var testing = false;
+    String? statusMsg;
+    var statusOk = false;
+
+    WebDavConfig draft() => WebDavConfig(
+          url: urlCtl.text.trim(),
+          username: userCtl.text.trim(),
+          password: passCtl.text,
+          path: pathCtl.text.trim().isEmpty
+              ? defaultWebDavPath
+              : pathCtl.text.trim(),
+        );
+
+    try {
+      final saved = await showDialog<bool>(
+        context: context,
+        builder: (c) => StatefulBuilder(
+          builder: (c, set) => AlertDialog(
+            title: Text(tr('配置 WebDAV')),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: urlCtl,
+                    keyboardType: TextInputType.url,
+                    decoration: InputDecoration(
+                      labelText: tr('服务器地址'),
+                      hintText: 'https://dav.jianguoyun.com/dav/',
+                    ),
+                  ),
+                  TextField(
+                    controller: userCtl,
+                    decoration: InputDecoration(labelText: tr('用户名')),
+                  ),
+                  TextField(
+                    controller: passCtl,
+                    obscureText: obscure,
+                    decoration: InputDecoration(
+                      labelText: tr('密码 / 应用密码'),
+                      suffixIcon: IconButton(
+                        tooltip: obscure ? tr('显示') : tr('隐藏'),
+                        icon: Icon(
+                          obscure ? Icons.visibility : Icons.visibility_off,
+                        ),
+                        onPressed: () => set(() => obscure = !obscure),
+                      ),
+                    ),
+                  ),
+                  TextField(
+                    controller: pathCtl,
+                    decoration: InputDecoration(
+                      labelText: tr('远程路径'),
+                      hintText: defaultWebDavPath,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: testing
+                            ? null
+                            : () async {
+                                set(() {
+                                  testing = true;
+                                  statusMsg = null;
+                                });
+                                try {
+                                  await WebDavClient.testConnection(
+                                    draft(),
+                                    proxyPort:
+                                        s.running ? s.settings.mixedPort : null,
+                                  );
+                                  if (c.mounted) {
+                                    set(() {
+                                      statusOk = true;
+                                      statusMsg = tr('连接成功');
+                                    });
+                                  }
+                                } catch (e) {
+                                  if (c.mounted) {
+                                    set(() {
+                                      statusOk = false;
+                                      statusMsg = '$e';
+                                    });
+                                  }
+                                } finally {
+                                  if (c.mounted) set(() => testing = false);
+                                }
+                              },
+                        icon: testing
+                            ? const SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.wifi_tethering, size: 18),
+                        label: Text(tr('测试连接')),
+                      ),
+                    ],
+                  ),
+                  if (statusMsg != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      statusMsg!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: statusOk
+                            ? Theme.of(c).colorScheme.primary
+                            : Theme.of(c).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: Text(tr('取消')),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final cfg = draft();
+                  if (cfg.url.isNotEmpty) {
+                    try {
+                      resolveWebDavBase(cfg.url);
+                      normalizeRemoteSegments(cfg.effectivePath);
+                    } catch (e) {
+                      set(() {
+                        statusOk = false;
+                        statusMsg = '$e';
+                      });
+                      return;
+                    }
+                  }
+                  s.settings.webdavUrl = cfg.url;
+                  s.settings.webdavUser = cfg.username;
+                  s.settings.webdavPass = cfg.password;
+                  s.settings.webdavPath = cfg.effectivePath;
+                  Navigator.pop(c, true);
+                },
+                child: Text(tr('保存')),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (mounted) setState(() {});
+      return saved == true;
+    } finally {
+      urlCtl.dispose();
+      userCtl.dispose();
+      passCtl.dispose();
+      pathCtl.dispose();
+    }
+  }
+
+  Future<void> _webdavUpload() async {
+    final s = ref.read(appStateProvider);
+    var cfg = _webdavConfig(s);
+    if (!cfg.isConfigured) {
+      if (!await _configureWebDav(s) || !mounted) return;
+      cfg = _webdavConfig(s);
+      if (!cfg.isConfigured) return;
+    }
+    final pass = await _askNewPassphrase(
+      requireEncryption: true,
+      title: tr('加密上传到 WebDAV'),
+      okLabel: tr('加密上传'),
+    );
+    if (pass == null || pass.length < 6 || !mounted) return;
+
+    setState(() {
+      _busy = true;
+      _busyText = tr('正在加密并上传到 WebDAV...');
+    });
+    File? tempFile;
+    try {
+      tempFile = await s.exportBackup(passphrase: pass);
+      final bytes = await tempFile.readAsBytes();
+      if (!AppState.isSealedBackup(bytes)) {
+        throw StateError(tr('安全校验失败：仅允许上传加密备份'));
+      }
+      await WebDavClient.upload(
+        cfg,
+        bytes,
+        proxyPort: s.running ? s.settings.mixedPort : null,
+      );
+      s.settings.webdavLastSync = DateTime.now().millisecondsSinceEpoch;
+      if (mounted) snack(context, tr('已加密上传到 WebDAV'));
+    } catch (e) {
+      if (mounted) snack(context, tr('WebDAV 上传失败：{0}', [e]));
+    } finally {
+      if (tempFile != null) {
+        try {
+          if (await tempFile.exists()) await tempFile.delete();
+        } catch (_) {}
+      }
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+      }
+    }
+  }
+
+  Future<void> _webdavDownload() async {
+    final s = ref.read(appStateProvider);
+    var cfg = _webdavConfig(s);
+    if (!cfg.isConfigured) {
+      if (!await _configureWebDav(s) || !mounted) return;
+      cfg = _webdavConfig(s);
+      if (!cfg.isConfigured) return;
+    }
+    setState(() {
+      _busy = true;
+      _busyText = tr('正在从 WebDAV 下载...');
+    });
+    List<int> bytes;
+    try {
+      bytes = await WebDavClient.download(
+        cfg,
+        proxyPort: s.running ? s.settings.mixedPort : null,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _busyText = null;
+        });
+        snack(context, tr('WebDAV 下载失败：{0}', [e]));
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _busyText = null;
+    });
+    await _restoreFromBytes(s, bytes, preserveWebDav: cfg);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final s = ref.watch(appStateProvider);
+    final cfg = _webdavConfig(s);
+    final lastSync = s.settings.webdavLastSync;
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+
     return Scaffold(
       appBar: AppBar(title: Text(tr('备份与恢复'))),
       body: AdaptiveListView(
         children: [
-          if (_busy) const LinearProgressIndicator(),
+          if (_busy) ...[
+            const LinearProgressIndicator(),
+            if (_busyText != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: Text(
+                  _busyText!,
+                  style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              ),
+          ],
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Text(tr('本地备份'), style: tt.titleSmall),
+          ),
           ListTile(
             leading: const Icon(Icons.upload_file),
             title: Text(tr('导出备份')),
@@ -201,6 +536,41 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             subtitle: Text(tr('支持加密（.mimoxbak）和未加密（.zip）的备份；可以在全新安装上恢复')),
             enabled: !_busy,
             onTap: _import,
+          ),
+          const Divider(height: 24),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Text(tr('WebDAV 加密云同步'), style: tt.titleSmall),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cloud_outlined),
+            title: Text(tr('WebDAV 服务器')),
+            subtitle: Text(
+              cfg.isConfigured
+                  ? '${cfg.url} · ${cfg.effectivePath}'
+                  : tr('未配置（支持坚果云、Nextcloud、Alist 等）'),
+            ),
+            trailing: const Icon(Icons.edit_outlined),
+            enabled: !_busy,
+            onTap: () => _configureWebDav(s),
+          ),
+          ListTile(
+            leading: const Icon(Icons.cloud_upload_outlined),
+            title: Text(tr('加密上传到云端')),
+            subtitle: Text(
+              lastSync > 0
+                  ? tr('上次同步：{0} · 始终以 .mimoxbak 加密上传', [fmtTime(lastSync)])
+                  : tr('始终使用 AES-256-GCM 加密上传，不上传明文'),
+            ),
+            enabled: !_busy,
+            onTap: _webdavUpload,
+          ),
+          ListTile(
+            leading: const Icon(Icons.cloud_download_outlined),
+            title: Text(tr('从云端下载恢复')),
+            subtitle: Text(tr('下载云端 .mimoxbak 并用口令解密恢复')),
+            enabled: !_busy,
+            onTap: _webdavDownload,
           ),
         ],
       ),

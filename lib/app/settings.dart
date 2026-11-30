@@ -270,4 +270,17 @@ class AppSettings extends ChangeNotifier {
   /// docs/M3.2.md R8: after a manual update, 'ask' | 'keep' | 'discard' the user's node edits.
   String get patchPolicy => _get('sub.patchPolicy', 'ask');
   set patchPolicy(String v) => _set('sub.patchPolicy', v);
+
+  // ---- WebDAV encrypted cloud sync (never exported in diagnostics)
+  String get webdavUrl => _get('webdav.url', '');
+  set webdavUrl(String v) => _set('webdav.url', v.trim());
+  String get webdavUser => _get('webdav.user', '');
+  set webdavUser(String v) => _set('webdav.user', v.trim());
+  String get webdavPass => _get('webdav.pass', '');
+  set webdavPass(String v) => _set('webdav.pass', v);
+  String get webdavPath => _get('webdav.path', 'MimoX/backup.mimoxbak');
+  set webdavPath(String v) =>
+      _set('webdav.path', v.trim().isEmpty ? 'MimoX/backup.mimoxbak' : v.trim());
+  int get webdavLastSync => _get('webdav.lastSync', 0);
+  set webdavLastSync(int v) => _set('webdav.lastSync', v);
 }

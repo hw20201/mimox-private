@@ -1446,6 +1446,29 @@ class AppState extends ChangeNotifier {
     return r;
   }
 
+  // ---------------------------------------------------------------- geodata
+
+  /// Local file status for `GeoSite.dat` and `geoip.metadb`.
+  Future<List<GeodataFileStatus>> geodataInfo() => geodataStatus(mihomoHome(this));
+
+  File geodataFile(String name) =>
+      File('${mihomoHome(this).path}${Platform.pathSeparator}$name');
+
+  /// Downloads fresh MetaCubeX GeoData with SHA-256 verification and reloads
+  /// mihomo when currently connected.
+  Future<List<GeodataFileStatus>> refreshGeodata({
+    void Function(String name, int received, int total)? onProgress,
+  }) async {
+    final home = mihomoHome(this);
+    final updated = await updateGeodata(
+      home,
+      proxyPort: running ? settings.mixedPort : null,
+      onProgress: onProgress,
+    );
+    if (running) await reapply();
+    return updated;
+  }
+
   // ---------------------------------------------------------------- backup (F-SET-8)
 
   /// Writes a backup to a temp file and returns it; encrypted when
