@@ -325,7 +325,7 @@ class _GroupCard extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 14),
                       child: LayoutBuilder(
                         builder: (context, c) {
-                          final cols = (c.maxWidth / 190).floor().clamp(2, 6);
+                          final cols = (c.maxWidth / 220).floor().clamp(2, 6);
                           final w = (c.maxWidth - (cols - 1) * 8) / cols;
                           return Wrap(
                             spacing: 8,
@@ -379,6 +379,7 @@ class _MemberTile extends StatelessWidget {
     return AnimatedContainer(
       curve: Curves.easeOutCubic,
       duration: const Duration(milliseconds: 180),
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         gradient: selected ? mm.accentSoft : null,
         color: selected ? null : mm.panelHigh,
@@ -427,29 +428,39 @@ class _MemberTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 6),
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    if (stale)
-                      Tag(tr('已移除'), color: mm.muted)
-                    else if (node == null && !isGroup && !builtinOutbounds.contains(m))
-                      Tag(tr('动态'), color: cs.secondary)
-                    else
-                      Text(
-                        isGroup
-                            ? tr('策略组')
-                            : (node?.type ?? (builtinOutbounds.contains(m) ? tr('内置') : '')),
-                        style: TextStyle(fontSize: 11, color: mm.muted),
+                    Expanded(
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (stale)
+                            Tag(tr('已移除'), color: mm.muted)
+                          else if (node == null && !isGroup && !builtinOutbounds.contains(m))
+                            Tag(tr('动态'), color: cs.secondary)
+                          else
+                            Text(
+                              isGroup
+                                  ? tr('策略组')
+                                  : (node?.type ?? (builtinOutbounds.contains(m) ? tr('内置') : '')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 11, color: mm.muted),
+                            ),
+                          if (node != null) NodeTags(node),
+                        ],
                       ),
-                    if (node != null) ...[
+                    ),
+                    if (!isGroup) ...[
                       const SizedBox(width: 6),
-                      NodeTags(node),
-                    ],
-                    const Spacer(),
-                    if (!isGroup)
                       DelayPill(
                         s.delays[m],
                         testing: s.testing.contains(m),
                         onTap: () => s.testOne(m),
                       ),
+                    ],
                   ],
                 ),
               ],

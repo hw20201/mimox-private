@@ -236,6 +236,13 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
         r.errors.add(GenIssue(tr('用户层'), tr('OpenVPN 节点「{0}」缺少用户名或客户端证书，请先编辑节点填写认证信息', [name])));
       }
     }
+    if ('${spec['type'] ?? ''}'.toLowerCase() == 'wireguard') {
+      final rawMtu = spec['mtu'];
+      final mtu = rawMtu is num ? rawMtu.toInt() : int.tryParse('${rawMtu ?? ''}');
+      if (mtu == null || mtu <= 0) {
+        spec['mtu'] = 1280;
+      }
+    }
     proxies.add(spec);
   }
 

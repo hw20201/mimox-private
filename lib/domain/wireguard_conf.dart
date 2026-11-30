@@ -114,6 +114,10 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
       if (d.trim().isNotEmpty) d.trim(),
   ];
   final mtu = int.tryParse(iface['mtu'] ?? '');
+  // Official WireGuard mobile clients and Surfshark default to MTU 1280 when
+  // `.conf` omits `MTU =`; mihomo's built-in 1408 default exceeds PPPoE /
+  // router-proxy tunnel MTU and causes PMTU blackholes on large TLS packets.
+  final effectiveMtu = (mtu != null && mtu > 0) ? mtu : 1280;
 
   // AmneziaWG obfuscation parameters (natively supported by mihomo v1.19+).
   final awg = <String, Object?>{};
@@ -138,7 +142,7 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
       'ip': ?ipv4,
       'ipv6': ?ipv6,
       'peers': parsedPeers,
-      if (mtu != null && mtu > 0) 'mtu': mtu,
+      'mtu': effectiveMtu,
       if (dns.isNotEmpty) ...{
         'dns': dns,
         'remote-dns-resolve': true,
@@ -162,7 +166,7 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
     if (first['pre-shared-key'] != null) 'pre-shared-key': first['pre-shared-key'],
     if (first['allowed-ips'] != null) 'allowed-ips': first['allowed-ips'],
     if (first['reserved'] != null) 'reserved': first['reserved'],
-    if (mtu != null && mtu > 0) 'mtu': mtu,
+    'mtu': effectiveMtu,
     if (first['persistent-keepalive'] != null)
       'persistent-keepalive': first['persistent-keepalive'],
     if (dns.isNotEmpty) ...{

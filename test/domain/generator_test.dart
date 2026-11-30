@@ -360,6 +360,10 @@ void main() {
         ),
       );
       expect(r.ok, isTrue, reason: '${r.errors}');
+      final wgOut = (r.config['proxies'] as List)
+          .cast<Map>()
+          .firstWhere((p) => p['name'] == 'WG-Surfshark');
+      expect(wgOut['mtu'], 1280);
       final dns = r.config['dns'] as Map;
       expect(dns['proxy-server-nameserver'], ['system']);
       final policy = dns['proxy-server-nameserver-policy'] as Map;

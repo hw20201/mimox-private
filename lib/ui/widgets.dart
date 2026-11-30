@@ -626,11 +626,12 @@ class NodeTags extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListenableBuilder(
       listenable: HostResolver.instance,
-      builder: (context, _) => Row(
-        mainAxisSize: MainAxisSize.min,
+      builder: (context, _) => Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           IpTag(nodeIpFamily(node)),
-          const SizedBox(width: 4),
           EngineTag(xray: runsOnXray(node)),
         ],
       ),
