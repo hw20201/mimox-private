@@ -242,6 +242,11 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
       if (mtu == null || mtu <= 0) {
         spec['mtu'] = 1280;
       }
+      final hasV4 = '${spec['ip'] ?? ''}'.trim().isNotEmpty;
+      final hasV6 = '${spec['ipv6'] ?? ''}'.trim().isNotEmpty;
+      if (hasV4 && !hasV6 && '${spec['ip-version'] ?? ''}'.trim().isEmpty) {
+        spec['ip-version'] = 'ipv4';
+      }
     }
     proxies.add(spec);
   }

@@ -364,6 +364,7 @@ void main() {
           .cast<Map>()
           .firstWhere((p) => p['name'] == 'WG-Surfshark');
       expect(wgOut['mtu'], 1280);
+      expect(wgOut['ip-version'], 'ipv4');
       final dns = r.config['dns'] as Map;
       expect(dns['proxy-server-nameserver'], ['system']);
       final policy = dns['proxy-server-nameserver-policy'] as Map;

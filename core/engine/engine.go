@@ -306,8 +306,12 @@ func applyManaged(cfg *config.Config, opts Options) {
 		tun.AutoDetectInterface = false
 		tun.StrictRoute = false
 		tun.Inet4Address = []netip.Prefix{androidTunPrefix}
-		// Routing ::/0 into the TUN too, so IPv6 cannot leak around the VPN.
-		tun.Inet6Address = []netip.Prefix{androidTun6Prefix}
+		// Match the Android VpnService builder: only attach IPv6 when ipv6 is enabled.
+		if cfg.General.IPv6 {
+			tun.Inet6Address = []netip.Prefix{androidTun6Prefix}
+		} else {
+			tun.Inet6Address = nil
+		}
 		if len(tun.DNSHijack) == 0 {
 			tun.DNSHijack = []string{"any:53", "tcp://any:53"}
 		}

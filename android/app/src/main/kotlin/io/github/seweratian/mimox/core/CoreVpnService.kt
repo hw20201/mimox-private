@@ -250,6 +250,7 @@ class CoreVpnService : VpnService() {
         val mode: AppMode,
         val apps: List<String>,
         val mtu: Int,
+        val ipv6: Boolean,
         val allowBypass: Boolean,
         val bypassLan: Boolean,
         val httpPort: Int,
@@ -259,6 +260,7 @@ class CoreVpnService : VpnService() {
                 .putString("mode", mode.name)
                 .putStringSet("apps", apps.toSet())
                 .putInt("mtu", mtu)
+                .putBoolean("ipv6", ipv6)
                 .putBoolean("allowBypass", allowBypass)
                 .putBoolean("bypassLan", bypassLan)
                 .putInt("httpPort", httpPort)
@@ -270,6 +272,7 @@ class CoreVpnService : VpnService() {
                 mode = runCatching { AppMode.valueOf(i.getStringExtra(CoreProtocol.EXTRA_APP_MODE) ?: "ALL") }.getOrDefault(AppMode.ALL),
                 apps = i.getStringArrayListExtra(CoreProtocol.EXTRA_APPS) ?: arrayListOf(),
                 mtu = i.getIntExtra(CoreProtocol.EXTRA_MTU, MTU).coerceIn(1280, 9000),
+                ipv6 = i.getBooleanExtra(CoreProtocol.EXTRA_IPV6, true),
                 allowBypass = i.getBooleanExtra(CoreProtocol.EXTRA_ALLOW_BYPASS, false),
                 bypassLan = i.getBooleanExtra(CoreProtocol.EXTRA_BYPASS_LAN, false),
                 httpPort = i.getIntExtra(CoreProtocol.EXTRA_HTTP_PORT, 0),
@@ -281,6 +284,7 @@ class CoreVpnService : VpnService() {
                     mode = runCatching { AppMode.valueOf(p.getString("mode", "ALL")!!) }.getOrDefault(AppMode.ALL),
                     apps = p.getStringSet("apps", emptySet())!!.toList(),
                     mtu = p.getInt("mtu", MTU).coerceIn(1280, 9000),
+                    ipv6 = p.getBoolean("ipv6", true),
                     allowBypass = p.getBoolean("allowBypass", false),
                     bypassLan = p.getBoolean("bypassLan", false),
                     httpPort = p.getInt("httpPort", 0),
@@ -336,20 +340,28 @@ class CoreVpnService : VpnService() {
             .setSession("MimoX")
             .setMtu(mtu)
             .addAddress(TUN_V4, 30)
-            .addAddress(TUN_V6, 126)
             .addDnsServer(TUN_DNS)
+        if (o.ipv6) {
+            builder.addAddress(TUN_V6, 126)
+        }
         if (o.bypassLan) {
             // Private, link-local and multicast ranges stay on the real
             // network (printers, NAS, casting); everything else, the fake-ip
             // range included, goes into the TUN. IPv6: global unicast only.
             PUBLIC_V4.forEach { r -> r.split('/').let { builder.addRoute(it[0], it[1].toInt()) } }
             builder.addRoute("172.19.0.0", 30) // the TUN's own subnet (DNS)
-            builder.addRoute("2000::", 3)
-            builder.addRoute("fdfe:dcba:9876::", 126)
+            if (o.ipv6) {
+                builder.addRoute("2000::", 3)
+                builder.addRoute("fdfe:dcba:9876::", 126)
+            }
         } else {
             builder.addRoute("0.0.0.0", 0)
-            // IPv6 goes into the TUN too; otherwise it would leak around the VPN.
-            builder.addRoute("::", 0)
+            // Only advertise IPv6 routes when IPv6 is enabled; otherwise apps
+            // see an IPv4-only VPN (matching official WireGuard) and never stall
+            // waiting for IPv6 timeouts on IPv4-only nodes.
+            if (o.ipv6) {
+                builder.addRoute("::", 0)
+            }
         }
         // Apps may bind their sockets to the real network themselves
         // (VpnService.Builder.allowBypass), as in v2rayNG / NekoBox.

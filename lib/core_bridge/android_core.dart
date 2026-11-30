@@ -35,6 +35,7 @@ class AndroidCore extends CoreController {
       'appMode': req.appMode.name.toUpperCase(),
       'apps': req.apps,
       'mtu': req.mtu,
+      'ipv6': req.ipv6,
       'allowBypass': req.allowBypass,
       'bypassLan': req.bypassLan,
       'httpPort': req.httpProxyPort,

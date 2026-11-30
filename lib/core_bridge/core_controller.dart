@@ -23,12 +23,14 @@ class StartRequest {
     required this.configYaml,
     this.appMode = AppMode.all,
     this.apps = const [],
-    this.mtu = 9000,
+    this.mtu = 1500,
+    this.ipv6 = true,
     this.allowBypass = false,
     this.bypassLan = false,
     this.httpProxyPort = 0,
   });
   final int mtu;
+  final bool ipv6;
 
   /// Android VPN options (设置 → VPN): apps may bind around the VPN; private
   /// ranges stay outside it; the VPN carries an HTTP proxy (0 = none).

@@ -27,6 +27,7 @@ object CoreProtocol {
     const val EXTRA_APP_MODE = "app_mode"   // AppMode.name
     const val EXTRA_APPS = "apps"           // ArrayList<String> package names
     const val EXTRA_MTU = "mtu"             // Int, TUN MTU (F-SET-3)
+    const val EXTRA_IPV6 = "ipv6"           // Boolean: assign IPv6 address & routes on TUN
     const val EXTRA_ALLOW_BYPASS = "allow_bypass" // Boolean: apps may bind around the VPN
     const val EXTRA_BYPASS_LAN = "bypass_lan"     // Boolean: private ranges stay outside the TUN
     const val EXTRA_HTTP_PORT = "http_port"       // Int: append an HTTP proxy to the VPN (0 = off)

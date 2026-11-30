@@ -362,6 +362,7 @@ class AppState extends ChangeNotifier {
                 appMode: settings.appMode,
                 apps: settings.apps,
                 mtu: settings.tunMtu,
+                ipv6: settings.ipv6,
                 allowBypass: settings.vpnAllowBypass,
                 bypassLan: settings.vpnBypassLan,
                 httpProxyPort: settings.vpnHttpProxy ? settings.mixedPort : 0,
