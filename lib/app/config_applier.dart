@@ -13,6 +13,7 @@ import '../data/profile_repo.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
+import '../domain/openvpn.dart';
 import '../domain/overrides.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
@@ -119,7 +120,7 @@ class ConfigApplier {
     // ⑪ commit or roll back
     if (err != null) {
       api?.close();
-      if (gen.xrayPlugin != null) xrayPorts.reset();
+      if (gen.xrayPlugin != null || gen.openVpnPlugin != null) xrayPorts.reset();
       await _setStatus(rowId, 'failed', error: err);
       if (wasRunning) {
         await _rollback(profileId);
@@ -167,10 +168,17 @@ class ConfigApplier {
       List<OverrideItem>? overrides,
       bool persistOrphans = false}) async {
     final input = await repo.buildGenInput(profileId, managed: managed);
-    final xray = persistOrphans
-        ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
+    final pluginPorts = persistOrphans
+        ? await xrayPorts.forNodes([
+            for (final n in input.nodes)
+              if (n.xray != null || isOpenVpnNode(n.spec)) n.id,
+          ])
         : null;
-    final gen = generateConfig(input, xrayEndpoints: xray);
+    final gen = generateConfig(
+      input,
+      xrayEndpoints: pluginPorts,
+      openVpnEndpoints: pluginPorts,
+    );
     final warnings = [for (final w in gen.warnings) '$w'];
     if (persistOrphans) {
       if (gen.orphanedAdditionIds.isNotEmpty) {

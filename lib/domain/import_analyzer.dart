@@ -2,10 +2,12 @@ import 'dart:convert';
 
 import 'clash_profile.dart';
 import 'deep_link.dart';
+import 'openvpn.dart';
 import 'share_link.dart';
 import 'singbox.dart';
 import 'util/b64.dart';
 import 'util/link_url.dart';
+import 'wireguard_conf.dart';
 import 'xray.dart';
 import '../l10n/l10n.dart';
 
@@ -128,6 +130,56 @@ List<ImportItem> analyzeImport(String input) {
       }
     } on FormatException {
       // fall through to line-by-line
+    }
+  }
+
+  // ②.5 Whole document: WireGuard / AmneziaWG INI `.conf` (file, paste, or official QR).
+  if (looksLikeWireGuardConf(text)) {
+    try {
+      final node = parseWireGuardConf(text);
+      return [
+        ImportItem(
+          line: 0,
+          raw: 'WireGuard .conf',
+          kind: ImportKind.node,
+          node: node,
+          source: text,
+        ),
+      ];
+    } on FormatException catch (e) {
+      return [
+        ImportItem(
+          line: 0,
+          raw: 'WireGuard .conf',
+          kind: ImportKind.invalid,
+          error: e.message,
+        ),
+      ];
+    }
+  }
+
+  // ②.6 Whole document: OpenVPN `.ovpn` client profile.
+  if (looksLikeOvpn(text)) {
+    try {
+      final node = parseOvpn(text);
+      return [
+        ImportItem(
+          line: 0,
+          raw: 'OpenVPN .ovpn',
+          kind: ImportKind.node,
+          node: node,
+          source: text,
+        ),
+      ];
+    } on FormatException catch (e) {
+      return [
+        ImportItem(
+          line: 0,
+          raw: 'OpenVPN .ovpn',
+          kind: ImportKind.invalid,
+          error: e.message,
+        ),
+      ];
     }
   }
 

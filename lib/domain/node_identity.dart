@@ -36,6 +36,7 @@ Object? _credential(String type, ProxyMap p) => switch (type) {
       'vless' || 'vmess' => p['uuid'],
       'tuic' => p['uuid'] ?? p['token'],
       'wireguard' => p['public-key'],
+      'openvpn' => '${p['proto'] ?? 'udp'}:${p['username'] ?? ''}:${p['cert'] ?? ''}',
       'socks5' || 'http' => '${p['username'] ?? ''}:${p['password'] ?? ''}',
       _ => p['password'],
     };
@@ -46,6 +47,7 @@ const _transportKeys = [
   'tls', 'servername', 'sni', 'alpn', 'flow', 'encryption', 'reality-opts',
   'cipher', 'plugin', 'plugin-opts', 'obfs', 'obfs-password', 'ports',
   'ip', 'ipv6', 'peers', 'reserved', 'dialer-proxy',
+  'proto', 'auth', 'compress', 'amnezia-wg-option',
 ];
 
 String _hash(Map<String, Object?> m) => sha256.convert(utf8.encode(canonicalJson(m))).toString();

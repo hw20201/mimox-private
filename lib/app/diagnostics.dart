@@ -10,19 +10,24 @@ import '../domain/import_analyzer.dart' show redact;
 import 'version.dart';
 
 final _secretYamlLine = RegExp(
-  r'^(\s*(?:-\s*)?(?:password|uuid|private-key|pre-shared-key|obfs-password|auth-str|auth|psk|token|secret|authentication|public-key|peer-public-key|short-id|id|pass|user|username|publicKey|shortId|privateKey|preSharedKey|obfsPassword|mldsa65Verify|secretKey|private-key-passphrase)\s*:\s*)(.+)$',
+  r'^(\s*(?:-\s*)?(?:password|uuid|private-key|pre-shared-key|obfs-password|auth-str|auth|psk|token|secret|authentication|public-key|peer-public-key|short-id|id|pass|user|username|publicKey|shortId|privateKey|preSharedKey|obfsPassword|mldsa65Verify|secretKey|private-key-passphrase|socksPass|socksUser)\s*:\s*)(.+)$',
   multiLine: true,
 );
 
 final _secretJsonPair = RegExp(
-  r'("(?:password|pass|uuid|id|privateKey|preSharedKey|secretKey|secret|token|auth|user|username|obfsPassword|publicKey|shortId|mldsa65Verify)"\s*:\s*")([^"]*)(")',
+  r'("(?:password|pass|uuid|id|privateKey|preSharedKey|secretKey|secret|token|auth|user|username|obfsPassword|publicKey|shortId|mldsa65Verify|socksPass|socksUser|key|cert|ca)"\s*:\s*")([^"]*)(")',
   caseSensitive: false,
 );
 
-/// Masks passwords, keys, UUIDs, tokens and credential URLs in YAML / embedded
-/// JSON config text (SPEC F-OVR-5 / F-SET-10).
+final _pemBlock = RegExp(
+  r'-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----',
+);
+
+/// Masks passwords, keys, UUIDs, tokens, PEM blocks and credential URLs in YAML
+/// / embedded JSON config text (SPEC F-OVR-5 / F-SET-10).
 String redactYamlSecrets(String yaml) {
-  var out = yaml.replaceAllMapped(_secretYamlLine, (m) => '${m[1]}******');
+  var out = yaml.replaceAll(_pemBlock, '******');
+  out = out.replaceAllMapped(_secretYamlLine, (m) => '${m[1]}******');
   out = out.replaceAllMapped(_secretJsonPair, (m) => '${m[1]}******${m[3]}');
   return redact(out);
 }

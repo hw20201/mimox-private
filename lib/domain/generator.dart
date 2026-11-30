@@ -1,5 +1,6 @@
 import 'clash_profile.dart' show ClashProfile, convertRelayGroups;
 import 'member_ref.dart';
+import 'openvpn.dart';
 import 'share_link.dart';
 import 'xray.dart';
 import 'yaml_writer.dart';
@@ -150,6 +151,13 @@ class GenResult {
   /// Nodes that run on the Xray plugin.
   final xrayNodeIds = <int>{};
 
+  /// The in-process OpenVPN bridge config (`core/ovpnplug`), or null when no
+  /// node uses OpenVPN. Written under [openVpnPluginKey] by the managed layer.
+  Map<String, Object?>? openVpnPlugin;
+
+  /// Nodes that run on the OpenVPN bridge.
+  final openVpnNodeIds = <int>{};
+
   bool get ok => errors.isEmpty && yaml != null;
 }
 
@@ -160,12 +168,15 @@ const managedKeys = {
   'external-controller-cors', 'external-ui', 'external-ui-url', 'external-ui-name', 'external-doh-server',
   'secret', 'port', 'socks-port', 'redir-port', 'tproxy-port', 'mixed-port', 'listeners', 'tunnels', 'allow-lan',
   'bind-address', 'authentication', 'skip-auth-prefixes', 'lan-allowed-ips', 'lan-disallowed-ips', 'tun',
-  'profile', 'ipv6', 'mode', xrayPluginKey, selectKey,
+  'profile', 'ipv6', 'mode', xrayPluginKey, openVpnPluginKey, selectKey,
 };
 
 /// Top-level key of the Xray plugin config (core/xrayplug.Key). App-owned:
 /// a subscription or override can never start an Xray process.
 const xrayPluginKey = 'x-mimox-xray';
+
+/// Top-level key of the in-process OpenVPN bridge config (core/ovpnplug.Key).
+const openVpnPluginKey = 'x-mimox-openvpn';
 
 /// The user's choice per group ({group: member}), added by ConfigApplier when
 /// the config goes to the core, so it starts on the chosen nodes
@@ -185,7 +196,11 @@ bool _hasDynamicMembers(Map<String, Object?> spec) =>
 /// [xrayEndpoints] gives each Xray node (by id) its loopback socks port and
 /// account (SPEC §6.4); the app allocates them (XrayPorts) when it is going
 /// to run the result. Null: placeholders, for checks that never run it.
-GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}) {
+GenResult generateConfig(
+  GenInput input, {
+  Map<int, XrayEndpoint>? xrayEndpoints,
+  Map<int, XrayEndpoint>? openVpnEndpoints,
+}) {
   final r = GenResult()..warnings.addAll(input.notes);
 
   // ---- proxy names: unique, never clashing with groups or built-ins
@@ -193,6 +208,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   final taken = <String>{...builtinOutbounds, ...groupNames};
   final proxies = <Map<String, Object?>>[];
   final xrayNodes = <(XrayOutbound, XrayEndpoint)>[];
+  final openVpnNodes = <(String, ProxyMap, XrayEndpoint)>[];
   for (final n in input.nodes) {
     var name = n.displayName.trim().isEmpty ? '节点 ${n.id}' : n.displayName.trim();
     if (taken.contains(name)) {
@@ -217,9 +233,23 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
       proxies.add(xraySocksProxy(name, ep));
       continue;
     }
+    if (isOpenVpnNode(n.spec)) {
+      final ep = openVpnEndpoints == null
+          ? XrayEndpoint(22000 + openVpnNodes.length, 'check', 'check')
+          : openVpnEndpoints[n.id];
+      if (ep == null) {
+        r.errors.add(GenIssue(tr('托管层'), tr('OpenVPN 节点「{0}」没有分配本地端口', [name])));
+        continue;
+      }
+      openVpnNodes.add((name, n.spec, ep));
+      r.openVpnNodeIds.add(n.id);
+      proxies.add(openVpnSocksProxy(name, ep, dialerProxy: n.spec['dialer-proxy']));
+      continue;
+    }
     proxies.add({'name': name, for (final e in n.spec.entries) if (e.key != 'name') e.key: e.value});
   }
   if (xrayNodes.isNotEmpty) r.xrayPlugin = xrayPluginConfig(xrayNodes);
+  if (openVpnNodes.isNotEmpty) r.openVpnPlugin = openVpnPluginConfig(openVpnNodes);
 
   // ---- groups with resolved members (+ group additions)
   final additionsByGroup = <String, List<GroupAddition>>{};
@@ -333,14 +363,19 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   if (m.allowLan && m.lanUser == null) {
     r.errors.add(GenIssue(tr('托管层'), tr('允许局域网连接时必须设置认证（SPEC F-SET-1）')));
   }
-  r.yaml = toYaml(managedLayer(r.config, m, xray: r.xrayPlugin));
+  r.yaml = toYaml(managedLayer(r.config, m, xray: r.xrayPlugin, openVpn: r.openVpnPlugin));
   return r;
 }
 
 /// SPEC §3.9 ⑥: drops every app-owned key, then writes the app's values
-/// first. TUN keeps the stack / MTU an override chose (SPEC §3.11). The Xray
-/// plugin config goes last, under [xrayPluginKey].
-Map<String, Object?> managedLayer(Map<String, Object?> config, ManagedSettings m, {Map<String, Object?>? xray}) {
+/// first. TUN keeps the stack / MTU an override chose (SPEC §3.11). Plugin
+/// configs go last, under [xrayPluginKey] and [openVpnPluginKey].
+Map<String, Object?> managedLayer(
+  Map<String, Object?> config,
+  ManagedSettings m, {
+  Map<String, Object?>? xray,
+  Map<String, Object?>? openVpn,
+}) {
   final tun = config['tun'] is Map ? (config['tun'] as Map) : const {};
   return <String, Object?>{
     'mixed-port': m.mixedPort,
@@ -362,6 +397,7 @@ Map<String, Object?> managedLayer(Map<String, Object?> config, ManagedSettings m
     for (final e in config.entries)
       if (!managedKeys.contains(e.key.toLowerCase())) e.key: e.value,
     xrayPluginKey: ?xray,
+    openVpnPluginKey: ?openVpn,
   };
 }
 
@@ -425,7 +461,7 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
   if (terminal >= 0 && terminal < rules.length - 1) {
     r.warnings.add(GenIssue(tr('覆写后检查'), tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [rules.length - terminal - 1])));
   }
-  r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin));
+  r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin, openVpn: r.openVpnPlugin));
 }
 
 /// F-SET-3 default sniffer: restores hostnames from HTTP/TLS/QUIC and

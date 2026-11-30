@@ -13,7 +13,7 @@ import 'adaptive.dart';
 
 /// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
 /// TLS and advanced are folded. "YAML" edits the node map directly.
-enum _K { text, secret, int, bool, choice, list }
+enum _K { text, secret, int, bool, choice, list, intList, multiline }
 
 class _F {
   const _F(
@@ -47,6 +47,7 @@ const nodeTypes = [
   'socks5',
   'http',
   'wireguard',
+  'openvpn',
 ];
 const _streamTypes = {'vless', 'vmess', 'trojan'};
 const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
@@ -66,13 +67,13 @@ List<_F> get _schema => <_F>[
     types: {'vless', 'vmess', 'tuic'},
     required: true,
   ),
-  _F('username', tr('用户名'), _K.text, tr('基础'), types: {'socks5', 'http'}),
+  _F('username', tr('用户名'), _K.text, tr('基础'), types: {'socks5', 'http', 'openvpn'}),
   _F(
     'password',
     tr('密码'),
     _K.secret,
     tr('基础'),
-    types: {'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http'},
+    types: {'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http', 'openvpn'},
   ),
   _F(
     'cipher',
@@ -125,6 +126,62 @@ List<_F> get _schema => <_F>[
   _F('ip', tr('本机 IPv4'), _K.text, tr('基础'), types: {'wireguard'}),
   _F('ipv6', tr('本机 IPv6'), _K.text, tr('基础'), types: {'wireguard'}),
   _F('pre-shared-key', tr('预共享密钥'), _K.secret, tr('基础'), types: {'wireguard'}),
+  _F('reserved', tr('Reserved（如 1,2,3）'), _K.intList, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('mtu', 'MTU', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('allowed-ips', tr('允许的 IP（逗号分隔）'), _K.list, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('persistent-keepalive', tr('保活间隔（秒）'), _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('remote-dns-resolve', tr('远端 DNS 解析'), _K.bool, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.jc', 'AmneziaWG Jc', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.jmin', 'AmneziaWG Jmin', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.jmax', 'AmneziaWG Jmax', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.s1', 'AmneziaWG S1', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.s2', 'AmneziaWG S2', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.h1', 'AmneziaWG H1', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.h2', 'AmneziaWG H2', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.h3', 'AmneziaWG H3', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F('amnezia-wg-option.h4', 'AmneziaWG H4', _K.int, 'WireGuard / AmneziaWG', types: {'wireguard'}),
+  _F(
+    'proto',
+    tr('协议'),
+    _K.choice,
+    'OpenVPN',
+    types: {'openvpn'},
+    choices: ['udp', 'tcp'],
+  ),
+  _F(
+    'cipher',
+    tr('加密方式'),
+    _K.choice,
+    'OpenVPN',
+    types: {'openvpn'},
+    choices: [
+      'AES-256-GCM',
+      'AES-128-GCM',
+      'AES-192-GCM',
+      'AES-256-CBC',
+      'AES-128-CBC',
+      'AES-192-CBC',
+    ],
+  ),
+  _F(
+    'auth',
+    tr('摘要算法'),
+    _K.choice,
+    'OpenVPN',
+    types: {'openvpn'},
+    choices: ['SHA256', 'SHA512', 'SHA1'],
+  ),
+  _F(
+    'compress',
+    tr('压缩兼容'),
+    _K.choice,
+    'OpenVPN',
+    types: {'openvpn'},
+    choices: ['', 'stub', 'lzo-no'],
+  ),
+  _F('ca', tr('CA 证书（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}),
+  _F('cert', tr('客户端证书（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}),
+  _F('key', tr('客户端私钥（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}),
   _F(
     'obfs',
     tr('混淆'),
@@ -515,7 +572,14 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
               ),
             ),
             obscureText: f.kind == _K.secret,
-            keyboardType: f.kind == _K.int ? TextInputType.number : null,
+            keyboardType: f.kind == _K.int
+                ? TextInputType.number
+                : (f.kind == _K.multiline ? TextInputType.multiline : null),
+            minLines: f.kind == _K.multiline ? 3 : 1,
+            maxLines: f.kind == _K.multiline ? 6 : 1,
+            style: f.kind == _K.multiline
+                ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
+                : null,
             decoration: InputDecoration(
               labelText: f.label + (f.required ? ' *' : ''),
             ),
@@ -524,6 +588,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
               _K.list => [
                 for (final p in x.split(','))
                   if (p.trim().isNotEmpty) p.trim(),
+              ],
+              _K.intList => [
+                for (final p in x.split(','))
+                  if (int.tryParse(p.trim()) != null) int.parse(p.trim()),
               ],
               _ => x.trim(),
             }),
@@ -613,6 +681,12 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                       'udp': true,
                       if (t == 'ss') 'cipher': 'aes-256-gcm',
                       if (t == 'vmess') ...{'cipher': 'auto', 'alterId': 0},
+                      if (t == 'openvpn') ...{
+                        'port': 1194,
+                        'proto': 'udp',
+                        'cipher': 'AES-256-GCM',
+                        'auth': 'SHA256',
+                      },
                     },
                   ),
                 ),

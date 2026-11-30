@@ -22,6 +22,7 @@ import (
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 
+	"github.com/seweratian/mimox/core/ovpnplug"
 	"github.com/seweratian/mimox/core/xrayplug"
 )
 
@@ -104,6 +105,13 @@ func Start(opts Options, configYAML []byte) error {
 		}
 		return err
 	}
+	if err := applyOpenVPN(configYAML); err != nil {
+		if running {
+			C.SetHomeDir(prevHome)
+			C.SetConfig(prevCfg)
+		}
+		return err
+	}
 	applyManaged(cfg, opts)
 	applySelections(cfg, sel)
 	hub.ApplyConfig(cfg)
@@ -132,6 +140,9 @@ func Reload(configYAML []byte) error {
 		return err
 	}
 	if err := applyXray(current, configYAML); err != nil {
+		return err
+	}
+	if err := applyOpenVPN(configYAML); err != nil {
 		return err
 	}
 	applyManaged(cfg, current)
@@ -163,6 +174,19 @@ func applyXray(opts Options, configYAML []byte) error {
 	return nil
 }
 
+// applyOpenVPN reconciles in-process userspace OpenVPN SOCKS5 bridges before
+// mihomo starts dialing their loopback ports.
+func applyOpenVPN(configYAML []byte) error {
+	ov, err := ovpnplug.Extract(configYAML)
+	if err != nil {
+		return fmt.Errorf("openvpn plugin: %w", err)
+	}
+	if err := ovpnplug.Default.Apply(ov); err != nil {
+		return fmt.Errorf("openvpn plugin: %w", err)
+	}
+	return nil
+}
+
 // Stop shuts down every listener (TUN included) and the controller.
 func Stop() {
 	mu.Lock()
@@ -179,6 +203,7 @@ func Stop() {
 	}
 	executor.Shutdown()
 	xrayplug.Default.Stop()
+	ovpnplug.Default.Stop()
 	running = false
 }
 
@@ -211,6 +236,13 @@ func Validate(homeDir string, configYAML []byte) error {
 	}
 	if err := xrayplug.Validate(x); err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
+	}
+	ov, err := ovpnplug.Extract(configYAML)
+	if err != nil {
+		return fmt.Errorf("openvpn plugin: %w", err)
+	}
+	if err := ovpnplug.Validate(ov); err != nil {
+		return fmt.Errorf("openvpn plugin: %w", err)
 	}
 	if _, err := extractSelections(configYAML); err != nil {
 		return err

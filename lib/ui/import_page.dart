@@ -130,7 +130,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       return false;
     }
     _fileName = f.name.replaceAll(
-      RegExp(r'\.(ya?ml|txt|conf|json)$', caseSensitive: false),
+      RegExp(r'\.(ya?ml|txt|conf|json|ovpn)$', caseSensitive: false),
       '',
     );
     _setText(utf8.decode(bytes, allowMalformed: true));
