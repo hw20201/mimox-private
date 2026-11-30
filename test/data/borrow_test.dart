@@ -117,7 +117,7 @@ void main() {
     expect(g.keys, isNot(contains('流媒体')));
     expect(g.keys, isNot(contains('广告拦截')));
     expect(y['rules'], isNot(contains('DOMAIN-SUFFIX,netflix.com,流媒体')));
-    expect(y['rules'], containsAll(['RULE-SET,cn_domain,DIRECT', 'RULE-SET,cn_ip,DIRECT']));
+    expect(y['rules'], containsAll(['GEOSITE,cn,DIRECT', 'GEOIP,cn,DIRECT']));
 
     // The whole library still uses the borrowed rules.
     await repo.setSolo(lib, null);

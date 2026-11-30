@@ -163,27 +163,41 @@ void main() {
     expect(r.errors.map((e) => e.message).join(), contains('循环引用'));
   });
 
-  test('bypass-cn template: stale nodes stay selectable but leave automatic groups', () {
+  test('bypass-cn template: offline MetaCubeX GeoSite/GeoIP with Google & Translate before CN', () {
     final nodes = [node(1, 'A'), node(2, 'old', stale: true)];
     final t = buildTemplate(RuleTemplate.bypassCn, nodes);
     final main = t.groups.firstWhere((g) => g.name == mainGroup);
     final auto = t.groups.firstWhere((g) => g.name == autoGroup);
     expect(main.members, contains(const NodeRef(2)));
     expect(auto.members, [const NodeRef(1)]);
+    expect(t.ruleProviders, isEmpty);
     expect(t.rules.last, 'MATCH,$mainGroup');
-    // Google Play download CDN domains must precede cn_domain / cn_ip so Play Store updates never stall on CN CDN.
-    final cnDomainIdx = t.rules.indexOf('RULE-SET,cn_domain,DIRECT');
-    expect(t.rules.indexOf('DOMAIN-SUFFIX,xn--ngstr-lra8j.com,$mainGroup'), lessThan(cnDomainIdx));
-    expect(t.rules.indexOf('DOMAIN-SUFFIX,googleapis.cn,$mainGroup'), lessThan(cnDomainIdx));
-    expect(t.rules.indexOf('DOMAIN-SUFFIX,gvt1.com,$mainGroup'), lessThan(cnDomainIdx));
+    // Google / Translate / google.cn must precede GEOSITE,cn and GEOIP,cn.
+    final cnSiteIdx = t.rules.indexOf('GEOSITE,cn,DIRECT');
+    expect(t.rules.indexOf('DOMAIN-SUFFIX,google.cn,$mainGroup'), lessThan(cnSiteIdx));
+    expect(t.rules.indexOf('GEOSITE,google,$mainGroup'), lessThan(cnSiteIdx));
   });
 
-  test('default DNS, sniffer, and TUN dns-hijack protect overseas CDNs and Play Store', () {
+  test('fine-grained template: DustinWin .mrs providers and dedicated AI/Google/Media/Telegram groups', () {
+    final nodes = [node(1, 'A'), node(2, 'B')];
+    final t = buildTemplate(RuleTemplate.fine, nodes);
+    final groupNames = [for (final g in t.groups) g.name];
+    expect(groupNames, containsAll([mainGroup, autoGroup, fallbackGroup, aiGroup, googleGroup, mediaGroup, telegramGroup, directGroup]));
+    expect(t.ruleProviders.keys, containsAll(['dw_ai', 'dw_media', 'dw_proxy', 'dw_cn', 'dw_cnip']));
+    final cnIdx = t.rules.indexOf('RULE-SET,dw_cn,$directGroup');
+    expect(t.rules.indexOf('DOMAIN-SUFFIX,google.cn,$googleGroup'), lessThan(cnIdx));
+    expect(t.rules.indexOf('GEOSITE,google,$googleGroup'), lessThan(cnIdx));
+    expect(t.rules.last, 'MATCH,$mainGroup');
+  });
+
+  test('default DNS, sniffer, and TUN dns-hijack protect overseas CDNs and Google Translate/Play', () {
     final dns = defaultDns();
     expect(dns['respect-rules'], isTrue);
     expect(dns['direct-nameserver'], isNotEmpty);
     expect(dns['fallback'], isNotEmpty);
-    expect((dns['fallback-filter'] as Map)['ipcidr'], contains('203.208.32.0/19'));
+    final ff = dns['fallback-filter'] as Map;
+    expect(ff['ipcidr'], contains('203.208.32.0/19'));
+    expect(ff['domain'], containsAll(['+.google.cn', '+.googleapis.cn', '+.xn--ngstr-lra8j.com']));
     final sniffer = defaultSniffer();
     expect(sniffer['override-destination'], isTrue);
     expect(((sniffer['sniff'] as Map)['TLS'] as Map)['override-destination'], isTrue);
@@ -196,6 +210,10 @@ void main() {
   group('mihomo validate (needs build/core/mimox-core.exe)', () {
     Future<void> expectValid(String yaml) async {
       final dir = await Directory.systemTemp.createTemp('mimox-gen-');
+      for (final asset in const ['GeoSite.dat', 'geoip.metadb']) {
+        final src = File('assets/geo/$asset');
+        if (src.existsSync()) src.copySync('${dir.path}/$asset');
+      }
       final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(yaml);
       final res = await Process.run(core.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
       expect('${res.stdout}'.trim(), 'OK', reason: '${res.stdout}${res.stderr}\n$yaml');
@@ -209,6 +227,14 @@ void main() {
         nodes.add(GenNode(id: id++, spec: p, displayName: p['name'] as String));
       }
       final t = buildTemplate(RuleTemplate.bypassCn, nodes);
+      final r = generateConfig(GenInput(nodes: nodes, groups: t.groups, rules: t.rules, ruleProviders: t.ruleProviders));
+      expect(r.ok, isTrue, reason: '${r.errors}');
+      await expectValid(r.yaml!);
+    });
+
+    test('fine-grained DustinWin template validates in real mihomo', () async {
+      final nodes = [node(1, 'US'), node(2, 'HK')];
+      final t = buildTemplate(RuleTemplate.fine, nodes);
       final r = generateConfig(GenInput(nodes: nodes, groups: t.groups, rules: t.rules, ruleProviders: t.ruleProviders));
       expect(r.ok, isTrue, reason: '${r.errors}');
       await expectValid(r.yaml!);

@@ -464,6 +464,15 @@ Map<String, Object?> defaultDns({bool ipv6 = true}) => {
         'geoip': true,
         'geoip-code': 'CN',
         'ipcidr': ['240.0.0.0/4', '0.0.0.0/32', '203.208.32.0/19'],
+        'domain': [
+          '+.google.com',
+          '+.google.cn',
+          '+.g.cn',
+          '+.googleapis.com',
+          '+.googleapis.cn',
+          '+.xn--ngstr-lra8j.com',
+          '+.gvt1.com',
+        ],
       },
     };
 

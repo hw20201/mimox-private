@@ -142,7 +142,12 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                     RadioListTile(
                       value: 'template:bypass_cn',
                       title: Text(tr('绕过大陆')),
-                      subtitle: Text(tr('国内直连，其余走「节点选择」')),
+                      subtitle: Text(tr('内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店')),
+                    ),
+                    RadioListTile(
+                      value: 'template:fine',
+                      title: Text(tr('精细分流（DustinWin）')),
+                      subtitle: Text(tr('每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连')),
                     ),
                     RadioListTile(
                       value: 'template:global',

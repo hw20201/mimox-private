@@ -902,6 +902,7 @@ class ProfilesPageRoute extends StatelessWidget {
 String ruleSourceLabel(AppState s, String? src) {
   if (src == null) return tr('订阅自带规则');
   if (src == 'template:global') return tr('内置模板：全局代理');
+  if (src == 'template:fine') return tr('内置模板：精细分流');
   if (src.startsWith('borrow:')) {
     final id = int.tryParse(src.substring(7));
     final lender = s.profiles.where((p) => p.id == id).firstOrNull;

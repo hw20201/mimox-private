@@ -579,7 +579,9 @@ class ProfileRepo {
     final prepend = [for (final r in userRules) if (r.position == 'prepend') r.raw];
     final append = [for (final r in userRules) if (r.position == 'append') r.raw];
 
-    var ruleSource = solo.isNotEmpty ? 'template:bypass_cn' : p.ruleSource;
+    var ruleSource = solo.isNotEmpty
+        ? ((p.ruleSource?.startsWith('template:') ?? false) ? p.ruleSource : 'template:bypass_cn')
+        : p.ruleSource;
     final notes = <gen.GenIssue>[];
     if (ruleSource != null && ruleSource.startsWith('borrow:')) {
       final lenderId = int.tryParse(ruleSource.substring(7));
@@ -605,7 +607,7 @@ class ProfileRepo {
       ruleSource = 'template:bypass_cn';
     }
     if (ruleSource != null && ruleSource.startsWith('template:')) {
-      final t = ruleSource == 'template:global' ? RuleTemplate.global : RuleTemplate.bypassCn;
+      final t = parseRuleTemplate(ruleSource);
       // Template groups only cover this profile's own nodes; additions are layered on top.
       final tpl = buildTemplate(t, [for (final n in own) _genNode(n)]);
       return gen.GenInput(
