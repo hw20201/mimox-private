@@ -26,10 +26,16 @@ void main() {
     expect(code('hk01'), 'HK');
     expect(code('jp-2 iplc'), 'JP');
     expect(code('sgv4'), 'SG');
+    expect(code('us'), 'US');
+    expect(code(' hk '), 'HK');
+    expect(code('uk'), 'GB');
+    expect(code('de'), 'DE');
   });
 
   test('no false hits', () {
     expect(code('NO.1 节点'), isNull);
+    expect(code('no'), isNull);
+    expect(code('for us'), isNull);
     expect(code('MyVPS'), isNull);
     expect(code('Houston'), isNull); // "us" inside a word
     expect(code('剩余流量：100G'), isNull);

@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_state.dart';
+import '../../app/host_resolver.dart';
 import '../../app/providers.dart';
 import '../../core_bridge/core_controller.dart';
 import '../../domain/geo_region.dart';
@@ -77,7 +78,10 @@ Region? nodeRegion(AppState s, String name) {
       }
     });
   }
-  return regionFor(name, server: server, geoip: _geo?.country);
+  final direct = regionFor(name, server: server, geoip: _geo?.country);
+  if (direct != null || server == null || _geo == null) return direct;
+  final ip = HostResolver.instance.resolve(server)?.primaryIp;
+  return ip == null ? null : regionFor(name, server: ip, geoip: _geo?.country);
 }
 
 List<RegionNodes> groupByRegion(
@@ -164,14 +168,25 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     }
   }
 
+  void _onHostResolved() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    HostResolver.instance.addListener(_onHostResolved);
     if (_geo == null) {
       loadGeoIp().then((_) {
         if (mounted) setState(() {});
       });
     }
+  }
+
+  @override
+  void dispose() {
+    HostResolver.instance.removeListener(_onHostResolved);
+    super.dispose();
   }
 
   ({double lat, double lon}) get _home {

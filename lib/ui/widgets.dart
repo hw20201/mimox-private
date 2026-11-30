@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../app/host_resolver.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart' show xrayOf, runsOnXray;
@@ -603,9 +604,17 @@ Map<String, Object?>? nodeSpecOf(Node n) {
 }
 
 /// The node's IP family with the user's edits applied (docs/M3.2.md R5).
+/// Domain servers lazily resolve via encrypted DoH so real `v4` / `v6` / `v4/v6`
+/// badges replace `DNS` without plaintext ISP queries or Fake-IP pollution.
 IpFamily? nodeIpFamily(Node n) {
   final spec = nodeSpecOf(n);
-  return spec == null ? null : ipFamilyOf(spec);
+  if (spec == null) return null;
+  final raw = ipFamilyOf(spec);
+  if (raw != IpFamily.domain) return raw;
+  final server = spec['server'];
+  if (server is! String) return raw;
+  final resolved = HostResolver.instance.resolve(server);
+  return resolved != null && resolved.family != IpFamily.domain ? resolved.family : raw;
 }
 
 /// The small labels after a node's name: IP family, and the core that runs
@@ -615,13 +624,16 @@ class NodeTags extends StatelessWidget {
   final Node node;
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        IpTag(nodeIpFamily(node)),
-        const SizedBox(width: 4),
-        EngineTag(xray: runsOnXray(node)),
-      ],
+    return ListenableBuilder(
+      listenable: HostResolver.instance,
+      builder: (context, _) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IpTag(nodeIpFamily(node)),
+          const SizedBox(width: 4),
+          EngineTag(xray: runsOnXray(node)),
+        ],
+      ),
     );
   }
 }

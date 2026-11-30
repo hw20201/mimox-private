@@ -140,6 +140,13 @@ Region? _regionOf(String name) {
     if (_wordLikeLower.contains(c)) continue;
     if (RegExp('(?<![a-z])$c(?=[-_ ]?[0-9]|v[46](?![a-z]))').hasMatch(lower)) return r;
   }
+  // 6. Standalone 2-letter country code as the entire node name ("us", "hk", "uk").
+  final trimmed = lower.trim();
+  if (trimmed.length == 2 && RegExp(r'^[a-z]{2}$').hasMatch(trimmed) && trimmed != 'no') {
+    final code = trimmed.toUpperCase();
+    final r = regionByCode[code == 'UK' ? 'GB' : code];
+    if (r != null) return r;
+  }
   return null;
 }
 
