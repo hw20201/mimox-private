@@ -1375,4 +1375,20 @@ const en = <String, String>{
   '跟随系统 / 路由器（默认）': 'Follow system / router (default)',
   '国内防劫持 DoH': 'China anti-hijack DoH',
   '海外 DoH': 'Overseas DoH',
+  // ---- Smart DNS guard & advisories
+  '检测到本地 DNS 异常，已自动切换为「国内防劫持 DoH」并恢复连接':
+      'Local DNS issue detected; switched to "China anti-hijack DoH" and restored connection',
+  '检测到系统 DNS 返回异常地址，已自动切换为「海外 DoH」并恢复连接':
+      'System DNS returned unexpected results; switched to "Overseas DoH" and restored connection',
+  '「{0}」可能受 DNS 污染或直连限制': '"{0}" may be blocked by DNS poisoning or direct-access restrictions',
+  '当前自定义 DNS 可能返回了异常地址': 'Your custom DNS may be returning poisoned addresses',
+  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 MimoX 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。':
+      'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nSet a chained front proxy for this node (MimoX will automatically resolve its domain via overseas DoH through that front proxy), or edit the node to use a verified real IP.',
+  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议先导入一个可用节点作为它的前置链式代理，或在节点编辑中将地址改为已验证的真实 IP。':
+      'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nImport a working node to use as a chained front proxy, or edit this node to use a verified real IP.',
+  '检测到当前网络可直连海外 DoH，但与你自定义 DNS 对 {0} 的解析结果不一致。\n\n建议在「DNS 与 TUN」中切回「跟随系统 / 路由器（默认）」或「海外 DoH」。':
+      'Overseas DoH is directly reachable on this network, and its answer for {0} disagrees with your custom DNS.\n\nOpen "DNS & TUN" and switch to "Follow system / router (default)" or "Overseas DoH".',
+  '暂不处理': 'Dismiss',
+  '配置链式代理': 'Set chained proxy',
+  '打开 DNS 设置': 'Open DNS settings',
 };

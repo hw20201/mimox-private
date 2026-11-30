@@ -29,9 +29,11 @@ import '../domain/share_link.dart';
 import '../domain/tun_plan.dart';
 import '../domain/xray.dart';
 import '../domain/overrides.dart';
+import '../domain/yaml_writer.dart';
 import 'auto_engine.dart';
 import 'backup.dart';
 import 'diagnostics.dart';
+import 'dns_guard.dart';
 import 'tun_ports.dart';
 import 'updater.dart' show lastWindowsUpdateFailure;
 import 'update_controller.dart';
@@ -557,6 +559,7 @@ class AppState extends ChangeNotifier {
         await _stopTun();
         await core.stop();
         _detach();
+        _dnsAdvisedNodeIds.clear();
       });
 
   /// Re-applies the active profile if running (after any change that affects it).
@@ -936,7 +939,12 @@ class AppState extends ChangeNotifier {
         delays[m] = r[m] ?? -1;
       }
       await refreshGroups();
-      await _autoEngine([for (final m in g.members) if ((r[m] ?? -1) <= 0) m]);
+      final failed = [for (final m in g.members) if ((r[m] ?? -1) <= 0) m];
+      await _autoEngine(failed);
+      final stillFailed = [for (final m in failed) if ((delays[m] ?? -1) <= 0) m];
+      if (stillFailed.isNotEmpty) {
+        await _diagnoseFailedNodes(stillFailed, allowAutoSwitch: stillFailed.length == g.members.length);
+      }
     } finally {
       testing.remove(g.name);
       notifyListeners();
@@ -951,7 +959,12 @@ class AppState extends ChangeNotifier {
     try {
       final d = await a.delay(proxy, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
       delays[proxy] = d ?? -1;
-      if (autoSwitch && (d ?? -1) <= 0) await _autoEngine([proxy]);
+      if (autoSwitch && (d ?? -1) <= 0) {
+        await _autoEngine([proxy]);
+        if ((delays[proxy] ?? -1) <= 0) {
+          await _diagnoseFailedNodes([proxy], allowAutoSwitch: true);
+        }
+      }
     } finally {
       testing.remove(proxy);
       notifyListeners();
@@ -967,10 +980,18 @@ class AppState extends ChangeNotifier {
   /// (the process proxy's driver is missing). The shell offers to install
   /// it right away, instead of the connection failing quietly.
   final _takeoverNeeds = StreamController<String>.broadcast();
+  final _dnsAdvisories = StreamController<DnsAdvisory>.broadcast();
   Stream<String> get takeoverNeeds => _takeoverNeeds.stream;
   Stream<String> get notices => _notices.stream;
+  Stream<DnsAdvisory> get dnsAdvisories => _dnsAdvisories.stream;
 
   bool _autoEngineBusy = false;
+  bool _dnsGuardBusy = false;
+  DateTime? _dnsAutoTriedAt;
+  final _dnsAdvisedNodeIds = <int>{};
+
+  @visibleForTesting
+  DnsProbeFn? dnsProbeOverride;
 
   /// When each node was last tried on Xray by [_autoEngine]; a node that
   /// neither engine reaches is not retried (with two reloads) on every test.
@@ -1009,8 +1030,9 @@ class AppState extends ChangeNotifier {
   }
 
   /// After connecting or switching: the node the main group is using right
-  /// now gets one test, so a node only Xray reaches is switched before the
-  /// user decides it is broken.
+  /// now gets one test, so a node only Xray reaches is switched automatically,
+  /// and DNS hijack / poisoning is detected or advised before the user decides
+  /// the node is broken.
   Future<void> _checkNodeInUse() async {
     final a = api;
     if (a == null) return;
@@ -1021,9 +1043,128 @@ class AppState extends ChangeNotifier {
       name = g.now;
     }
     final n = name == null ? null : nodeByName[name];
-    if (n == null || n.engine != engineAuto || !canRunOnXray(n) || runsOnXray(n)) return;
+    if (n == null) return;
+    final xrayEligible = n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n);
+    final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
+    if (!xrayEligible && !dnsEligible) return;
     final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
-    if ((d ?? -1) <= 0) await _autoEngine([name]);
+    if ((d ?? -1) > 0) return;
+    if (xrayEligible) {
+      await _autoEngine([name]);
+      if ((delays[name] ?? -1) > 0) return;
+    }
+    if (dnsEligible) {
+      await _diagnoseFailedNodes([name], allowAutoSwitch: true);
+    }
+  }
+
+  List<String> _runningProxyServerNameservers() {
+    final dns = gen?.config['dns'];
+    if (dns is! Map) return const [];
+    final psn = dns['proxy-server-nameserver'];
+    if (psn is! List) return const [];
+    return [for (final x in psn) x.toString().trim().toLowerCase()];
+  }
+
+  /// Smart DNS self-healing & poisoning advisor:
+  /// - If local UDP/53 DNS is hijacked/broken (or system DNS conflicts with
+  ///   direct overseas DoH), trials the matching DoH preset and keeps it ONLY
+  ///   when the failed node actually recovers (`delay > 0`); otherwise rolls
+  ///   back cleanly to `system`.
+  /// - If a bare WireGuard/OpenVPN or commercial VPN domain cannot be fixed
+  ///   automatically on an unflipped network, emits a one-time actionable
+  ///   [DnsAdvisory] prompting the user to set a chained front proxy.
+  Future<void> _diagnoseFailedNodes(List<String> failed, {required bool allowAutoSwitch}) async {
+    if (demoMode || _dnsGuardBusy || api == null || !running || failed.isEmpty) return;
+
+    (String name, Node node, String host)? pick;
+    for (final name in failed) {
+      final n = nodeByName[name];
+      if (n == null) continue;
+      final host = bareDomainHostForNode(n);
+      if (host == null) continue;
+      final proto = n.type.toLowerCase();
+      final highPriority = proto == 'wireguard' || proto == 'openvpn' || isLikelyCommercialVpnHost(host);
+      pick ??= (name, n, host);
+      if (highPriority) {
+        pick = (name, n, host);
+        break;
+      }
+    }
+    if (pick == null) return;
+    final (nodeName, node, host) = pick;
+
+    final psn = _runningProxyServerNameservers();
+    final isSystemOnly = psn.length == 1 && psn.first == 'system';
+    final usingCustomCnDoh = !isSystemOnly &&
+        psn.any((s) => s.contains('223.5.5.5') || s.contains('223.6.6.6') || s.contains('doh.pub') || s.contains('119.29.29.29'));
+    final now = DateTime.now();
+    final cooldownOk = _dnsAutoTriedAt == null || now.difference(_dnsAutoTriedAt!) >= const Duration(minutes: 10);
+    final canAutoSwitch = allowAutoSwitch && settings.dnsYaml == null && isSystemOnly && cooldownOk;
+
+    if (!canAutoSwitch && _dnsAdvisedNodeIds.contains(node.id)) return;
+
+    final hasFrontCandidates = nodeByName.values.any(
+      (other) => other.id != node.id && other.type.toLowerCase() != 'http',
+    );
+
+    _dnsGuardBusy = true;
+    try {
+      final prevDnsYaml = settings.dnsYaml;
+      var triedPreset = false;
+      final outcome = await runDnsGuard(
+        nodeName: nodeName,
+        node: node,
+        host: host,
+        canAutoSwitchPreset: canAutoSwitch,
+        usingCustomCnDoh: usingCustomCnDoh,
+        hasFrontCandidates: hasFrontCandidates,
+        recentLogLines: [for (final l in recentLogs) l.payload],
+        probe: dnsProbeOverride ?? probeDnsHealth,
+        applyPreset: (preset) async {
+          if (preset != null) {
+            triedPreset = true;
+            settings.dnsYaml = toYaml(dnsPresetConfig(preset, ipv6: settings.ipv6));
+          } else {
+            settings.dnsYaml = prevDnsYaml;
+          }
+          final ok = await _apply();
+          if (!ok) {
+            settings.dnsYaml = prevDnsYaml;
+            return false;
+          }
+          if (preset != null) {
+            // Confirm the preset actually took effect (e.g. not shadowed by a
+            // subscription's own `dns:` block when `dnsForce` is off).
+            final updatedPsn = _runningProxyServerNameservers();
+            if (updatedPsn.length == 1 && updatedPsn.first == 'system') {
+              settings.dnsYaml = prevDnsYaml;
+              return false;
+            }
+          }
+          return true;
+        },
+        delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+      );
+
+      if (triedPreset) _dnsAutoTriedAt = DateTime.now();
+
+      if (outcome.switchedPreset != null) {
+        delays[nodeName] = outcome.delayMs!;
+        await refreshGroups();
+        final msg = outcome.switchedPreset == DnsPreset.overseasDoh
+            ? tr('检测到系统 DNS 返回异常地址，已自动切换为「海外 DoH」并恢复连接')
+            : tr('检测到本地 DNS 异常，已自动切换为「国内防劫持 DoH」并恢复连接');
+        _notices.add(msg);
+      } else if (outcome.advisory != null && _dnsAdvisedNodeIds.add(outcome.advisory!.nodeId)) {
+        _dnsAdvisories.add(outcome.advisory!);
+      }
+    } catch (_) {
+      // Never surface background DNS probe errors as fatal connection errors.
+    } finally {
+      _dnsGuardBusy = false;
+      notifyListeners();
+    }
   }
 
   /// F-RUN-2. Managed by the app (mihomo's embed mode refuses PATCH /configs).
@@ -1674,6 +1815,9 @@ class AppState extends ChangeNotifier {
     _autoUpdate?.cancel();
     _statusSub?.cancel();
     _detach();
+    _dnsAdvisories.close();
+    _notices.close();
+    _takeoverNeeds.close();
     core.dispose();
     db.close();
     super.dispose();

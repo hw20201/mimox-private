@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../app/app_state.dart';
 import '../app/deep_links.dart';
 import '../app/demo.dart';
+import '../app/dns_guard.dart';
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../core_bridge/core_controller.dart';
@@ -15,7 +16,9 @@ import '../app/updater.dart' show Release;
 import 'common.dart';
 import 'compact_home.dart';
 import 'desktop_frame.dart';
+import 'dns_page.dart';
 import 'import_page.dart';
+import 'node_form.dart';
 import 'takeover.dart';
 import '../core_bridge/tun_service.dart';
 import 'update_ui.dart';
@@ -82,6 +85,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   StreamSubscription<String>? _needs;
   bool _offering = false;
 
+  /// Smart DNS advisor when a failing node needs user action (e.g. chained proxy).
+  StreamSubscription<DnsAdvisory>? _dnsAdvisories;
+  bool _showingDnsAdvisory = false;
+
   /// F-IMP-7: `clash://` and `mimox://` deep links open the import preview only.
   StreamSubscription<DeepLinkImport>? _deepLinks;
 
@@ -107,6 +114,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
     });
     _deepLinks = DeepLinks.instance.stream.listen(_openDeepLink);
+    _dnsAdvisories = s.dnsAdvisories.listen(_showDnsAdvisory);
     final pending = DeepLinks.instance.takePending();
     if (pending != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _openDeepLink(pending));
@@ -131,11 +139,63 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     }
   }
 
+  Future<void> _showDnsAdvisory(DnsAdvisory adv) async {
+    if (!mounted || _showingDnsAdvisory) return;
+    _showingDnsAdvisory = true;
+    try {
+      final isChain = adv.kind == DnsAdvisoryKind.needsChainedProxy;
+      final title = isChain
+          ? tr('「{0}」可能受 DNS 污染或直连限制', [adv.nodeName])
+          : tr('当前自定义 DNS 可能返回了异常地址');
+      final body = isChain
+          ? (adv.hasFrontCandidates
+                ? tr(
+                    '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 MimoX 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。',
+                    [adv.host],
+                  )
+                : tr(
+                    '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议先导入一个可用节点作为它的前置链式代理，或在节点编辑中将地址改为已验证的真实 IP。',
+                    [adv.host],
+                  ))
+          : tr(
+              '检测到当前网络可直连海外 DoH，但与你自定义 DNS 对 {0} 的解析结果不一致。\n\n建议在「DNS 与 TUN」中切回「跟随系统 / 路由器（默认）」或「海外 DoH」。',
+              [adv.host],
+            );
+      final action = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: Text(title),
+          content: Text(body),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(c).pop(false),
+              child: Text(tr('暂不处理')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(c).pop(true),
+              child: Text(isChain ? tr('配置链式代理') : tr('打开 DNS 设置')),
+            ),
+          ],
+        ),
+      );
+      if (action == true && mounted) {
+        if (isChain) {
+          await push(context, NodeFormPage(nodeId: adv.nodeId));
+        } else {
+          await push(context, const DnsTunPage());
+        }
+      }
+    } finally {
+      _showingDnsAdvisory = false;
+    }
+  }
+
   @override
   void dispose() {
     _notices?.cancel();
     _updates?.cancel();
     _needs?.cancel();
+    _dnsAdvisories?.cancel();
     _deepLinks?.cancel();
     demoTab.removeListener(_demoTab);
     super.dispose();

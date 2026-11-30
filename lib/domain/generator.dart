@@ -571,7 +571,7 @@ Map<String, Object?> dnsPresetConfig(DnsPreset preset, {bool ipv6 = true}) {
 Map<String, Object?> defaultDns({bool ipv6 = true}) =>
     dnsPresetConfig(DnsPreset.system, ipv6: ipv6);
 
-String? _normalizePublicDomain(Object? raw) {
+String? normalizePublicDomain(Object? raw) {
   if (raw is! String) return null;
   var h = raw.trim().toLowerCase();
   if (h.isEmpty) return null;
@@ -600,7 +600,7 @@ String? _normalizePublicDomain(Object? raw) {
 List<String> _proxyDomainHosts(Map<String, Object?> p) {
   final out = <String>[];
   void add(Object? raw) {
-    final h = _normalizePublicDomain(raw);
+    final h = normalizePublicDomain(raw);
     if (h != null && !out.contains(h)) out.add(h);
   }
 

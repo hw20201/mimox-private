@@ -78,6 +78,10 @@ void main() {
       expect(gen.ok, isTrue, reason: '${gen.errors}');
       final dir = await Directory.systemTemp.createTemp('mimox-http-obfs-mihomo-');
       addTearDown(() => dir.delete(recursive: true));
+      for (final asset in const ['GeoSite.dat', 'geoip.metadb']) {
+        final src = File('assets/geo/$asset');
+        if (src.existsSync()) src.copySync('${dir.path}/$asset');
+      }
       final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(gen.yaml!);
       final r = await Process.run(coreBin.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
       expect('${r.stdout}'.trim(), 'OK', reason: '${r.stdout}${r.stderr}');
