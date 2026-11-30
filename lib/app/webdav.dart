@@ -13,12 +13,16 @@ class WebDavConfig {
     this.username = '',
     this.password = '',
     this.path = defaultWebDavPath,
+    this.allowInsecureHttp = false,
   });
 
   final String url;
   final String username;
   final String password;
   final String path;
+
+  /// Explicit opt-in for non-loopback `http://` servers (e.g. LAN NAS / Alist).
+  final bool allowInsecureHttp;
 
   bool get isConfigured => url.trim().isNotEmpty;
 
@@ -35,15 +39,30 @@ class WebDavException implements Exception {
   String toString() => message;
 }
 
+bool _isLoopbackHost(String host) {
+  final h = host.toLowerCase();
+  if (h == 'localhost' || h == '::1') return true;
+  final ip = InternetAddress.tryParse(h);
+  return ip != null && ip.isLoopback;
+}
+
 /// Validates and normalizes the WebDAV base URL with a trailing slash.
-Uri resolveWebDavBase(String baseUrl) {
+/// Remote connections require HTTPS by default to protect Basic Auth credentials.
+Uri resolveWebDavBase(String baseUrl, {bool allowInsecureHttp = false}) {
   final raw = baseUrl.trim();
   if (raw.isEmpty) throw WebDavException(tr('请先填写 WebDAV 服务器地址'));
   final uri = Uri.tryParse(raw);
   if (uri == null ||
       (uri.scheme != 'http' && uri.scheme != 'https') ||
       uri.host.isEmpty) {
-    throw WebDavException(tr('WebDAV 地址格式无效（需以 http:// 或 https:// 开头）'));
+    throw WebDavException(tr('WebDAV 地址格式无效（需以 https:// 开头）'));
+  }
+  if (uri.scheme == 'http' &&
+      !_isLoopbackHost(uri.host) &&
+      !allowInsecureHttp) {
+    throw WebDavException(
+      tr('远端 WebDAV 默认要求 HTTPS，以防账号密码明文传输；内网服务可手动开启「允许不安全的 HTTP」'),
+    );
   }
   final normPath = uri.path.isEmpty
       ? '/'
@@ -78,14 +97,20 @@ Uri _appendSegments(Uri base, List<String> segments, {bool trailingSlash = false
 
 /// Full target URI for uploading/downloading the backup file.
 Uri resolveWebDavFileUri(WebDavConfig cfg) {
-  final base = resolveWebDavBase(cfg.url);
+  final base = resolveWebDavBase(
+    cfg.url,
+    allowInsecureHttp: cfg.allowInsecureHttp,
+  );
   final segments = normalizeRemoteSegments(cfg.effectivePath);
   return _appendSegments(base, segments);
 }
 
 /// Parent directory URIs that should exist before `PUT` (each with trailing `/`).
 List<Uri> resolveWebDavParentDirs(WebDavConfig cfg) {
-  final base = resolveWebDavBase(cfg.url);
+  final base = resolveWebDavBase(
+    cfg.url,
+    allowInsecureHttp: cfg.allowInsecureHttp,
+  );
   final segments = normalizeRemoteSegments(cfg.effectivePath);
   if (segments.length <= 1) return const [];
   return [
@@ -122,7 +147,10 @@ class WebDavClient {
 
   /// Verifies server reachability and credentials.
   static Future<void> testConnection(WebDavConfig cfg, {int? proxyPort}) async {
-    final base = resolveWebDavBase(cfg.url);
+    final base = resolveWebDavBase(
+      cfg.url,
+      allowInsecureHttp: cfg.allowInsecureHttp,
+    );
     normalizeRemoteSegments(cfg.effectivePath);
     final client = _client(proxyPort);
     try {

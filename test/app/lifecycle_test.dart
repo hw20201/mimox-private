@@ -230,6 +230,34 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(exitCalls, 1);
 
+    // 5. suspendLightweight defers exit across external system pickers (normal,
+    // cancelled, and thrown errors), then resumes normal exit if still backgrounded.
+    state.setUiBackground(false);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final picked = await state.suspendLightweight(() async {
+      state.setUiBackground(true);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(exitCalls, 1);
+      state.setUiBackground(false);
+      return 'backup.mimoxbak';
+    });
+    expect(picked, 'backup.mimoxbak');
+    await Future<void>.delayed(const Duration(milliseconds: 90));
+    expect(exitCalls, 1);
+
+    await expectLater(
+      state.suspendLightweight(() async {
+        state.setUiBackground(true);
+        await Future<void>.delayed(const Duration(milliseconds: 90));
+        expect(exitCalls, 1);
+        throw StateError('picker failed');
+      }),
+      throwsStateError,
+    );
+    // Still backgrounded after picker threw -> hold released, timer fires normally.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(exitCalls, 2);
+
     // Core was never stopped or reloaded throughout the entire lifecycle.
     expect(core.stopCalls, 0);
     expect(core.reloadCalls, 0);

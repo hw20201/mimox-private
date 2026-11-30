@@ -219,6 +219,23 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  int _lightweightHoldCount = 0;
+
+  /// Defers Android lightweight background exit while an external system
+  /// activity (file picker, gallery picker, save dialog) is open.
+  Future<T> suspendLightweight<T>(Future<T> Function() action) async {
+    _lightweightHoldCount++;
+    _cancelLightweightExit();
+    try {
+      return await action();
+    } finally {
+      _lightweightHoldCount--;
+      if (_lightweightHoldCount == 0 && uiBackground) {
+        _scheduleLightweightExit();
+      }
+    }
+  }
+
   void _cancelLightweightExit() {
     _lightweightTimer?.cancel();
     _lightweightTimer = null;
@@ -226,7 +243,13 @@ class AppState extends ChangeNotifier {
 
   void _scheduleLightweightExit() {
     _cancelLightweightExit();
-    if (!uiBackground || !settings.androidLightweight || !running || demoMode) return;
+    if (!uiBackground ||
+        !settings.androidLightweight ||
+        !running ||
+        demoMode ||
+        _lightweightHoldCount > 0) {
+      return;
+    }
     final c = core;
     final exitFn = onLightweightExit ??
         (Platform.isAndroid && c is AndroidCore ? c.exitUiKeepCore : null);
@@ -235,7 +258,7 @@ class AppState extends ChangeNotifier {
     _lightweightTimer = Timer(delay, () async {
       _lightweightTimer = null;
       if (!uiBackground || !settings.androidLightweight || !running || demoMode) return;
-      if (busy || testing.isNotEmpty) {
+      if (busy || testing.isNotEmpty || _lightweightHoldCount > 0) {
         _scheduleLightweightExit();
         return;
       }
@@ -1493,7 +1516,16 @@ class AppState extends ChangeNotifier {
       bytes.length > 8 && String.fromCharCodes(bytes.take(8)) == 'MIMOXBK1';
 
   /// Reads (and decrypts) a backup for the preview; nothing is written yet.
-  Future<BackupContents> readBackupBytes(List<int> bytes, {String? passphrase}) async {
+  /// When [requireSealed] is true (e.g. WebDAV cloud restore), plaintext ZIPs
+  /// are rejected before reading.
+  Future<BackupContents> readBackupBytes(
+    List<int> bytes, {
+    String? passphrase,
+    bool requireSealed = false,
+  }) async {
+    if (requireSealed && !isSealedBackup(bytes)) {
+      throw BackupException(tr('云端文件不是加密的 .mimoxbak 备份，已拒绝恢复'));
+    }
     var zip = bytes;
     if (isSealedBackup(bytes)) {
       if (passphrase == null) throw BackupException(tr('这个备份已加密，需要口令'));

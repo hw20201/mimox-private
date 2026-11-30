@@ -119,7 +119,10 @@ class _ImportPageState extends ConsumerState<ImportPage> {
 
   /// F-IMP-5: a file goes through the same flow as pasted text.
   Future<bool> _fromFile() async {
-    final f = await FilePicker.pickFile(dialogTitle: tr('选择文件'));
+    final s = ref.read(appStateProvider);
+    final f = await s.suspendLightweight(
+      () => FilePicker.pickFile(dialogTitle: tr('选择文件')),
+    );
     if (f == null) return false;
     final bytes = await f.readAsBytes();
     if (bytes.length > 16 << 20) {
@@ -161,7 +164,10 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   }
 
   Future<bool> _scanImage() async {
-    final img = await ImagePicker().pickImage(source: ImageSource.gallery);
+    final s = ref.read(appStateProvider);
+    final img = await s.suspendLightweight(
+      () => ImagePicker().pickImage(source: ImageSource.gallery),
+    );
     if (img == null) return false;
     final ctl = MobileScannerController();
     try {

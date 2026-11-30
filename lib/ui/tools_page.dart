@@ -217,10 +217,12 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
       final s = ref.read(appStateProvider);
       final bytes = await s.exportDiagnosticsBundle();
       final stamp = DateTime.now().toIso8601String().substring(0, 10);
-      final saved = await FilePicker.saveFile(
-        dialogTitle: tr('保存诊断包'),
-        fileName: 'MimoX-diagnostics-$stamp.zip',
-        bytes: Uint8List.fromList(bytes),
+      final saved = await s.suspendLightweight(
+        () => FilePicker.saveFile(
+          dialogTitle: tr('保存诊断包'),
+          fileName: 'MimoX-diagnostics-$stamp.zip',
+          bytes: Uint8List.fromList(bytes),
+        ),
       );
       if (mounted) snack(context, saved == null ? tr('已取消') : tr('诊断包已保存'));
     } catch (e) {

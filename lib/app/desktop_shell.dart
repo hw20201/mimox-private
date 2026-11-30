@@ -143,8 +143,26 @@ class Autostart {
 
 /// Ensures Windows per-user URL scheme handlers exist after an in-app ZIP
 /// upgrade (from pre-0.7.7) or moved portable folder (SPEC F-IMP-7).
-/// Never overwrites another client's `clash://` handler.
+/// Checks the merged `HKCR` view (both HKCU and HKLM) so it never shadows
+/// another Clash client registered either per-user or machine-wide.
 class UrlSchemes {
+  /// Returns true when MimoX should write `HKCU\Software\Classes\<scheme>`.
+  static bool shouldRegister({
+    required String? effectiveCommand,
+    required String exe,
+    required bool overwriteOther,
+  }) {
+    final wantCmd = '"$exe" "%1"'.toLowerCase();
+    if (effectiveCommand != null && effectiveCommand.trim().isNotEmpty) {
+      final low = effectiveCommand.toLowerCase();
+      if (low.contains(wantCmd)) return false;
+      if (!overwriteOther && !low.contains('mimox.exe')) {
+        return false; // preserve another Clash client's HKCU or HKLM registration
+      }
+    }
+    return true;
+  }
+
   static Future<void> ensureRegistered() async {
     if (!Platform.isWindows) return;
     final exe = Platform.resolvedExecutable;
@@ -161,15 +179,25 @@ class UrlSchemes {
   }) async {
     final base = 'HKCU\\Software\\Classes\\$scheme';
     final cmdKey = '$base\\shell\\open\\command';
+    final mergedCmdKey = 'HKCR\\$scheme\\shell\\open\\command';
     final wantCmd = '"$exe" "%1"';
     try {
-      final q = await Process.run('reg', ['query', cmdKey, '/ve']);
-      if (q.exitCode == 0) {
-        final out = '${q.stdout}';
-        if (out.toLowerCase().contains(wantCmd.toLowerCase())) return;
-        if (!overwriteOther && !out.toLowerCase().contains('mimox.exe')) {
-          return; // preserve another Clash client's registration
-        }
+      // Query HKCR first so machine-wide (HKLM) handlers from other Clash
+      // clients are seen and never shadowed by adding an HKCU entry.
+      String? effective;
+      final qMerged = await Process.run('reg', ['query', mergedCmdKey, '/ve']);
+      if (qMerged.exitCode == 0) {
+        effective = '${qMerged.stdout}';
+      } else {
+        final qUser = await Process.run('reg', ['query', cmdKey, '/ve']);
+        if (qUser.exitCode == 0) effective = '${qUser.stdout}';
+      }
+      if (!shouldRegister(
+        effectiveCommand: effective,
+        exe: exe,
+        overwriteOther: overwriteOther,
+      )) {
+        return;
       }
       await Process.run('reg', ['add', base, '/ve', '/t', 'REG_SZ', '/d', desc, '/f']);
       await Process.run('reg', ['add', base, '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f']);

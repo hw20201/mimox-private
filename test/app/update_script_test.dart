@@ -76,6 +76,79 @@ void main() {
     expect(await lastWindowsUpdateFailure(dir), isNotNull);
   }, skip: !Platform.isWindows);
 
+  test('Windows keeps backup and refuses to relaunch when rollback also fails', () async {
+    final dir = await Directory.systemTemp.createTemp('MimoX rollback-fail ');
+    Directory? preservedBackup;
+    addTearDown(() async {
+      final b = preservedBackup;
+      if (b != null) await _deleteTempDir(b);
+      await _deleteTempDir(dir);
+    });
+    final dest = await Directory('${dir.path}/install').create();
+    final dataDir = await Directory('${dest.path}/data').create();
+    await File('${dest.path}/mimox.exe').writeAsString('old exe');
+    await File('${dataDir.path}/app.so').writeAsString('old app');
+    final lockedFile = File('${dest.path}/locked.dll');
+    await lockedFile.writeAsString('old locked dll');
+    final marker = File('${dest.path}/restarted-broken.txt');
+    final app = File('${dest.path}/restart.cmd');
+    await app.writeAsString('@echo off\r\necho broken > "%~dp0restarted-broken.txt"\r\n');
+
+    final archive = Archive()
+      ..addFile(ArchiveFile.string('mimox.exe', 'new exe'))
+      ..addFile(ArchiveFile.string('data/app.so', 'new app'))
+      ..addFile(ArchiveFile.string('locked.dll', 'new locked dll'));
+    final zip = File('${dir.path}/release.zip');
+    await zip.writeAsBytes(ZipEncoder().encode(archive));
+
+    // Hold a real Windows FileShare.Read handle on locked.dll (same sharing mode
+    // as a loaded DLL): backup can still read it, while both copy AND rollback
+    // fail when trying to overwrite it.
+    final holder = await Process.start(
+      'powershell',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        r'$fs = [IO.File]::Open($env:LOCK_TARGET, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read); Write-Output "LOCKED"; Start-Sleep -Seconds 60; $fs.Close()',
+      ],
+      environment: {'LOCK_TARGET': lockedFile.path},
+    );
+    try {
+      await holder.stdout
+          .transform(const SystemEncoding().decoder)
+          .firstWhere((s) => s.contains('LOCKED'))
+          .timeout(const Duration(seconds: 10));
+      expect(await startWindowsUpdate(zip, executable: app.path, appPid: 2147483647), isNull);
+      final log = File('${dir.path}/mimox-update.log');
+      String text = '';
+      for (var i = 0; i < 200; i++) {
+        if (await log.exists()) {
+          text = await log.readAsString();
+          if (text.contains('rollback incomplete')) break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(text, contains('rollback incomplete'));
+      final m = RegExp(r'backup kept at ([^\r\n(]+)').firstMatch(text);
+      expect(m, isNotNull);
+      final backupDir = Directory(m!.group(1)!.trim());
+      preservedBackup = backupDir;
+      expect(await backupDir.exists(), isTrue);
+      expect(await File('${backupDir.path}/mimox.exe').readAsString(), 'old exe');
+      expect(await File('${backupDir.path}/locked.dll').readAsString(), 'old locked dll');
+      // Must NOT relaunch when rollback is incomplete.
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(await marker.exists(), isFalse);
+      final report = await lastWindowsUpdateFailure(dir);
+      expect(report, contains('rollback incomplete'));
+      expect(report, contains(backupDir.path));
+    } finally {
+      holder.kill();
+      await holder.exitCode.timeout(const Duration(seconds: 5), onTimeout: () => -1);
+    }
+  }, skip: !Platform.isWindows);
+
   test('a failed update is reported once, a good one not at all', () async {
     final dir = await Directory.systemTemp.createTemp('mimox-upd');
     addTearDown(() => dir.delete(recursive: true));

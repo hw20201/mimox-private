@@ -207,6 +207,7 @@ try {
   $backup = Join-Path $env:TEMP ('mimox-backup-' + [guid]::NewGuid())
   $created = New-Object System.Collections.Generic.List[string]
   $backedUp = $false
+  $keepBackup = $false
   $manifest = Join-Path $destClean '.mimox-files'
   $manifestBackedUp = $false
   New-Item -ItemType Directory -Force -Path $backup | Out-Null
@@ -273,33 +274,70 @@ try {
   Log ('FAILED: ' + $_.Exception.Message)
   if ($backedUp) {
     Log 'rolling back'
+    $rollbackErrors = New-Object System.Collections.Generic.List[string]
     try {
       foreach ($rel in $created) {
         $p = Join-Path $destClean $rel
         if (Test-Path -LiteralPath $p -PathType Leaf) {
-          Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+          $removed = $false
+          $rmErr = $null
+          for ($try = 0; $try -lt 4; $try++) {
+            try {
+              Remove-Item -LiteralPath $p -Force
+              $removed = $true
+              break
+            } catch {
+              $rmErr = $_.Exception.Message
+              Start-Sleep -Milliseconds 150
+            }
+          }
+          if (-not $removed -and (Test-Path -LiteralPath $p -PathType Leaf)) {
+            $rollbackErrors.Add('remove ' + $rel + ': ' + $rmErr)
+          }
         }
       }
       foreach ($bf in Get-ChildItem -LiteralPath $backup -Recurse -File) {
         $rel = $bf.FullName.Substring($bakPrefix.Length)
         $dstFile = Join-Path $destClean $rel
-        try {
-          $dstDir = Split-Path -Parent $dstFile
-          if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
-          [IO.File]::Copy($bf.FullName, $dstFile, $true)
-        } catch {}
+        $restored = $false
+        $rsErr = $null
+        for ($try = 0; $try -lt 8; $try++) {
+          try {
+            $dstDir = Split-Path -Parent $dstFile
+            if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
+            [IO.File]::Copy($bf.FullName, $dstFile, $true)
+            $restored = $true
+            break
+          } catch {
+            $rsErr = $_.Exception.Message
+            Start-Sleep -Milliseconds 250
+          }
+        }
+        if (-not $restored) {
+          $rollbackErrors.Add('restore ' + $rel + ': ' + $rsErr)
+        }
       }
       if ($manifestBackedUp -and (Test-Path -LiteralPath (Join-Path $backup '.mimox-files') -PathType Leaf)) {
-        [IO.File]::Copy((Join-Path $backup '.mimox-files'), $manifest, $true)
+        try {
+          [IO.File]::Copy((Join-Path $backup '.mimox-files'), $manifest, $true)
+        } catch {
+          $rollbackErrors.Add('restore .mimox-files: ' + $_.Exception.Message)
+        }
       }
-      Log 'rolled back'
     } catch {
-      Log ('rollback warning: ' + $_.Exception.Message)
+      $rollbackErrors.Add($_.Exception.Message)
+    }
+    if ($rollbackErrors.Count -eq 0) {
+      Log 'rolled back'
+    } else {
+      $keepBackup = $true
+      $restart = $false
+      Log ('FAILED: rollback incomplete; backup kept at ' + $backup + ' (' + ($rollbackErrors -join '; ') + ')')
     }
   }
 } finally {
   if ($tmp -and (Test-Path -LiteralPath $tmp)) { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-  if ($backup -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+  if (-not $keepBackup -and $backup -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
 }
 if ($restart) {
   try {
@@ -315,8 +353,11 @@ Future<String?> lastWindowsUpdateFailure(Directory updatesDir) async {
   if (!await log.exists()) return null;
   final lines = await log.readAsLines();
   await log.delete();
-  final failed = lines.where((l) => l.contains('FAILED: ')).firstOrNull;
-  if (failed != null) return failed.substring(failed.indexOf('FAILED: ') + 8);
+  final failed = [
+    for (final l in lines)
+      if (l.contains('FAILED: ')) l.substring(l.indexOf('FAILED: ') + 8),
+  ];
+  if (failed.isNotEmpty) return failed.join(' | ');
   return lines.any((line) => line.endsWith(' OK')) ? null : 'Windows update interrupted';
 }
 

@@ -28,6 +28,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         username: s.settings.webdavUser,
         password: s.settings.webdavPass,
         path: s.settings.webdavPath,
+        allowInsecureHttp: s.settings.webdavAllowHttp,
       );
 
   Future<void> _export() async {
@@ -45,10 +46,12 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       final name = 'MimoX-$stamp.${pass.isEmpty ? 'zip' : 'mimoxbak'}';
       final bytes = await tempFile.readAsBytes();
       // The picker writes the bytes itself (SAF on Android, a save dialog on desktop).
-      final saved = await FilePicker.saveFile(
-        dialogTitle: tr('保存备份'),
-        fileName: name,
-        bytes: bytes,
+      final saved = await s.suspendLightweight(
+        () => FilePicker.saveFile(
+          dialogTitle: tr('保存备份'),
+          fileName: name,
+          bytes: bytes,
+        ),
       );
       if (mounted) snack(context, saved == null ? tr('已取消') : tr('备份已保存'));
     } catch (e) {
@@ -155,7 +158,9 @@ class _BackupPageState extends ConsumerState<BackupPage> {
 
   Future<void> _import() async {
     final s = ref.read(appStateProvider);
-    final file = await FilePicker.pickFile(dialogTitle: tr('选择备份'));
+    final file = await s.suspendLightweight(
+      () => FilePicker.pickFile(dialogTitle: tr('选择备份')),
+    );
     if (file == null) return;
     final bytes = await file.readAsBytes();
     if (!mounted) return;
@@ -166,7 +171,12 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     AppState s,
     List<int> bytes, {
     WebDavConfig? preserveWebDav,
+    bool requireSealed = false,
   }) async {
+    if (requireSealed && !AppState.isSealedBackup(bytes)) {
+      snack(context, tr('云端文件不是加密的 .mimoxbak 备份，已拒绝恢复'));
+      return;
+    }
     String? pass;
     if (AppState.isSealedBackup(bytes)) {
       pass = await promptText(
@@ -183,7 +193,11 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     });
     BackupContents c;
     try {
-      c = await s.readBackupBytes(bytes, passphrase: pass);
+      c = await s.readBackupBytes(
+        bytes,
+        passphrase: pass,
+        requireSealed: requireSealed,
+      );
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -228,6 +242,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
           s.settings.webdavUser = preserveWebDav.username;
           s.settings.webdavPass = preserveWebDav.password;
           s.settings.webdavPath = preserveWebDav.effectivePath;
+          s.settings.webdavAllowHttp = preserveWebDav.allowInsecureHttp;
         }
         s.settings.webdavLastSync = DateTime.now().millisecondsSinceEpoch;
       }
@@ -251,6 +266,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     final userCtl = TextEditingController(text: s.settings.webdavUser);
     final passCtl = TextEditingController(text: s.settings.webdavPass);
     final pathCtl = TextEditingController(text: s.settings.webdavPath);
+    var allowHttp = s.settings.webdavAllowHttp;
     var obscure = true;
     var testing = false;
     String? statusMsg;
@@ -263,6 +279,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
           path: pathCtl.text.trim().isEmpty
               ? defaultWebDavPath
               : pathCtl.text.trim(),
+          allowInsecureHttp: allowHttp,
         );
 
     try {
@@ -309,7 +326,14 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                       hintText: defaultWebDavPath,
                     ),
                   ),
-                  const SizedBox(height: 12),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(tr('允许不安全的 HTTP')),
+                    subtitle: Text(tr('仅建议内网自建 NAS / Alist；公网请始终使用 HTTPS')),
+                    value: allowHttp,
+                    onChanged: (v) => set(() => allowHttp = v),
+                  ),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       OutlinedButton.icon(
@@ -378,7 +402,10 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   final cfg = draft();
                   if (cfg.url.isNotEmpty) {
                     try {
-                      resolveWebDavBase(cfg.url);
+                      resolveWebDavBase(
+                        cfg.url,
+                        allowInsecureHttp: cfg.allowInsecureHttp,
+                      );
                       normalizeRemoteSegments(cfg.effectivePath);
                     } catch (e) {
                       set(() {
@@ -392,6 +419,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   s.settings.webdavUser = cfg.username;
                   s.settings.webdavPass = cfg.password;
                   s.settings.webdavPath = cfg.effectivePath;
+                  s.settings.webdavAllowHttp = cfg.allowInsecureHttp;
                   Navigator.pop(c, true);
                 },
                 child: Text(tr('保存')),
@@ -493,7 +521,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       _busy = false;
       _busyText = null;
     });
-    await _restoreFromBytes(s, bytes, preserveWebDav: cfg);
+    await _restoreFromBytes(s, bytes, preserveWebDav: cfg, requireSealed: true);
   }
 
   @override

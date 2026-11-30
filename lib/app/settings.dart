@@ -215,16 +215,24 @@ class AppSettings extends ChangeNotifier {
   String get logLevel => _get('log.level', 'info');
   set logLevel(String v) => _set('log.level', v);
 
-  /// Everything above, for the backup (F-SET-8). Secrets stay inside the
-  /// encrypted archive.
-  Map<String, Object?> export() => {for (final k in _p.getKeys()) k: _p.get(k)};
+  /// Device-local credentials that must never be written into exported backups
+  /// (especially unencrypted local ZIP exports); re-enter on a new device.
+  static const backupExcludedKeys = {'webdav.pass'};
+
+  /// Everything above except [backupExcludedKeys], for the backup (F-SET-8).
+  Map<String, Object?> export() => {
+        for (final k in _p.getKeys())
+          if (!backupExcludedKeys.contains(k)) k: _p.get(k),
+      };
 
   Future<void> import(Map<String, Object?> m) async {
     final previousKeys = _p.getKeys();
     for (final e in m.entries) {
+      if (backupExcludedKeys.contains(e.key)) continue;
       if (!await _write(e.key, e.value)) throw StateError('Could not restore preference ${e.key}');
     }
     for (final key in previousKeys.difference(m.keys.toSet())) {
+      if (backupExcludedKeys.contains(key)) continue;
       if (!await _p.remove(key)) throw StateError('Could not clear preference $key');
     }
     notifyListeners();
@@ -271,7 +279,7 @@ class AppSettings extends ChangeNotifier {
   String get patchPolicy => _get('sub.patchPolicy', 'ask');
   set patchPolicy(String v) => _set('sub.patchPolicy', v);
 
-  // ---- WebDAV encrypted cloud sync (never exported in diagnostics)
+  // ---- WebDAV encrypted cloud sync (never exported in diagnostics; password excluded from backups)
   String get webdavUrl => _get('webdav.url', '');
   set webdavUrl(String v) => _set('webdav.url', v.trim());
   String get webdavUser => _get('webdav.user', '');
@@ -281,6 +289,8 @@ class AppSettings extends ChangeNotifier {
   String get webdavPath => _get('webdav.path', 'MimoX/backup.mimoxbak');
   set webdavPath(String v) =>
       _set('webdav.path', v.trim().isEmpty ? 'MimoX/backup.mimoxbak' : v.trim());
+  bool get webdavAllowHttp => _get('webdav.allowHttp', false);
+  set webdavAllowHttp(bool v) => _set('webdav.allowHttp', v);
   int get webdavLastSync => _get('webdav.lastSync', 0);
   set webdavLastSync(int v) => _set('webdav.lastSync', v);
 }
