@@ -79,7 +79,7 @@ void main() {
       expect(y.containsKey(k), isFalse, reason: k);
     }
     // TUN is app-owned (F-SET-3): parameters from settings, switch from the platform.
-    expect(y['tun'], {'enable': false, 'stack': 'gvisor', 'mtu': 9000, 'dns-hijack': ['any:53', 'tcp://any:53']});
+    expect(y['tun'], {'enable': false, 'stack': 'gvisor', 'mtu': 1500, 'dns-hijack': ['any:53', 'tcp://any:53']});
     expect(y['mixed-port'], 7891);
     expect(y['allow-lan'], false);
     expect(y['dns'], {'enable': true}, reason: 'non-managed extras are kept');
@@ -193,6 +193,8 @@ void main() {
   test('default DNS follows system without hardcoded mainland DoH and protects overseas CDNs', () {
     final dns = defaultDns();
     expect(dns['respect-rules'], isTrue);
+    expect(dns['fake-ip-filter-mode'], 'rule');
+    expect(dns['fake-ip-filter'], containsAll(['DOMAIN-SUFFIX,google.cn,fake-ip', 'GEOSITE,cn,real-ip', 'MATCH,fake-ip']));
     expect(dns['default-nameserver'], ['system']);
     expect(dns['proxy-server-nameserver'], ['system']);
     expect(dns['direct-nameserver'], ['system']);
@@ -208,8 +210,9 @@ void main() {
     final sniffer = defaultSniffer();
     expect(sniffer['override-destination'], isTrue);
     expect(((sniffer['sniff'] as Map)['TLS'] as Map)['override-destination'], isTrue);
-    expect(((sniffer['sniff'] as Map)['QUIC'] as Map)['override-destination'], isTrue);
+    expect((sniffer['sniff'] as Map).containsKey('QUIC'), isFalse);
     expect(const ManagedSettings().sniffer, isTrue);
+    expect(const ManagedSettings().tunMtu, 1500);
   });
 
   // Strongest check: the real mihomo accepts what we generate (SPEC §9).

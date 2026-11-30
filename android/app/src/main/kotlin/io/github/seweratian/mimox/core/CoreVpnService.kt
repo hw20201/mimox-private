@@ -366,6 +366,11 @@ class CoreVpnService : VpnService() {
             return "none of the apps in the allow list is installed any more: choose the apps again"
         }
 
+        // Snapshot the real underlying non-VPN network's DNS BEFORE establishing
+        // the VPN interface so `cm.activeNetwork` cannot return our own TUN.
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val initialDns = collectSystemDns(cm, findUnderlyingNetwork(cm))
+
         val pfd: ParcelFileDescriptor = builder.establish()
             ?: return "VPN permission was revoked or another VPN is always-on"
         val fd = pfd.detachFd() // Go owns it from here on
@@ -374,8 +379,7 @@ class CoreVpnService : VpnService() {
         activeSecret = secret
         val sock = CoreProtocol.controllerSocket(this)
         sock.delete()
-        val cm = getSystemService(ConnectivityManager::class.java)
-        pushSystemDns(collectSystemDns(cm, runCatching { cm.activeNetwork }.getOrNull()), force = true)
+        pushSystemDns(initialDns, force = true)
         val err = NativeCore.nativeStart(
             CoreProtocol.homeDir(this).absolutePath,
             config.absolutePath,
@@ -491,6 +495,29 @@ class CoreVpnService : VpnService() {
 
     // --- network changes (SPEC F-RUN-9) ---
 
+    private fun isUnderlyingNetwork(cm: ConnectivityManager, network: Network?): Boolean {
+        if (network == null) return false
+        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return false
+        return !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun findUnderlyingNetwork(cm: ConnectivityManager): Network? {
+        val active = runCatching { cm.activeNetwork }.getOrNull()
+        if (isUnderlyingNetwork(cm, active) && collectSystemDns(cm, active).isNotEmpty()) {
+            return active
+        }
+        var fallback: Network? = if (isUnderlyingNetwork(cm, active)) active else null
+        val all = runCatching { cm.allNetworks }.getOrNull() ?: emptyArray()
+        for (n in all) {
+            if (!isUnderlyingNetwork(cm, n)) continue
+            if (collectSystemDns(cm, n).isNotEmpty()) return n
+            if (fallback == null) fallback = n
+        }
+        return fallback
+    }
+
     private fun collectSystemDns(cm: ConnectivityManager, network: Network?): String {
         val lp = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() } ?: return ""
         return formatLinkDns(lp)
@@ -513,30 +540,37 @@ class CoreVpnService : VpnService() {
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
-        activeNetwork = runCatching { cm.activeNetwork }.getOrNull()
+        activeNetwork = findUnderlyingNetwork(cm)
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (!isUnderlyingNetwork(cm, network)) return
                 update(network)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                 if (network != activeNetwork) update(network)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (!isUnderlyingNetwork(cm, network)) return
                 if (activeNetwork == null || network == activeNetwork) {
                     activeNetwork = network
                     val dns = formatLinkDns(linkProperties)
-                    worker.execute { pushSystemDns(dns) }
+                    if (dns.isNotEmpty()) {
+                        worker.execute { pushSystemDns(dns) }
+                    }
                 }
             }
 
             override fun onLost(network: Network) {
                 if (network == activeNetwork) {
-                    activeNetwork = null
-                    setUnderlyingNetworks(null)
+                    val next = findUnderlyingNetwork(cm)?.takeIf { it != network }
+                    activeNetwork = next
+                    setUnderlyingNetworks(next?.let { arrayOf(it) })
+                    val nextDns = collectSystemDns(cm, next)
                     worker.execute {
-                        pushSystemDns("")
+                        pushSystemDns(nextDns)
                         if (coreRunning) runCatching { NativeCore.nativeCloseConnections() }
                     }
                 }
@@ -549,7 +583,7 @@ class CoreVpnService : VpnService() {
                 val dns = collectSystemDns(cm, network)
                 // SPEC F-RUN-9 / §6.1: sync underlying DNS and close stale connections when switching networks.
                 worker.execute {
-                    pushSystemDns(dns)
+                    if (dns.isNotEmpty()) pushSystemDns(dns)
                     if (switched && coreRunning) runCatching { NativeCore.nativeCloseConnections() }
                 }
             }
@@ -907,7 +941,7 @@ class CoreVpnService : VpnService() {
 
         private const val TAG = "MimoXCore"
         private const val NOTIFICATION_ID = 1
-        private const val MTU = 9000
+        private const val MTU = 1500
         // Must match engine.androidTunPrefix in core/engine/engine.go.
         private const val TUN_V4 = "172.19.0.1"
         private const val TUN_DNS = "172.19.0.2"

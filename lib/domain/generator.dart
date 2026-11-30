@@ -49,7 +49,7 @@ class ManagedSettings {
     this.ipv6 = true,
     this.mode = 'rule',
     this.tunStack = 'gvisor',
-    this.tunMtu = 9000,
+    this.tunMtu = 1500,
     this.dns,
     this.dnsForce = false,
     this.sniffer = true,
@@ -464,8 +464,10 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
   r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin));
 }
 
-/// F-SET-3 default sniffer: restores hostnames from HTTP/TLS/QUIC and
-/// overrides stale/polluted destination IPs (matches v2rayNG sniffing).
+/// F-SET-3 default sniffer: restores hostnames from HTTP/TLS and overrides
+/// stale/polluted destination IPs. QUIC (UDP 443) sniffing is omitted by
+/// default because holding UDP/443 flows and rewriting DstIP stalls WeChat,
+/// Xiaohongshu, and Weibo CDN image transfers (UDP:443 -> 0 B received).
 Map<String, Object?> defaultSniffer() => {
       'enable': true,
       'parse-pure-ip': true,
@@ -473,7 +475,6 @@ Map<String, Object?> defaultSniffer() => {
       'sniff': {
         'HTTP': {'ports': [80, '8080-8880'], 'override-destination': true},
         'TLS': {'ports': [443, 8443], 'override-destination': true},
-        'QUIC': {'ports': [443, 8443], 'override-destination': true},
       },
       'skip-domain': ['Mijia Cloud', '+.push.apple.com'],
     };
@@ -495,18 +496,30 @@ enum DnsPreset {
   overseasDoh,
 }
 
+/// Rule-based fake-ip filter: keeps Google/overseas domains on fake-ip (zero
+/// CN DNS pollution) while returning real IPs for private/LAN and `geosite:cn`
+/// (WeChat, Xiaohongshu, Weibo, QQ, Alipay, etc.) so domestic apps never cache
+/// `198.18.x.x` fake-IPs that blackhole into `GEOIP,private,DIRECT`.
 const _defaultFakeIpFilter = [
-  '*.lan',
-  '*.local',
-  '*.localdomain',
-  '+.msftconnecttest.com',
-  '+.msftncsi.com',
-  'time.*.com',
-  'ntp.*.com',
-  '+.pool.ntp.org',
-  '+.stun.*.*',
-  '+.stun.*.*.*',
-  'localhost.ptlogin2.qq.com',
+  'DOMAIN-SUFFIX,google.cn,fake-ip',
+  'DOMAIN-SUFFIX,g.cn,fake-ip',
+  'DOMAIN-SUFFIX,googleapis.cn,fake-ip',
+  'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,fake-ip',
+  'GEOSITE,google,fake-ip',
+  'GEOSITE,private,real-ip',
+  'GEOSITE,cn,real-ip',
+  'DOMAIN-SUFFIX,lan,real-ip',
+  'DOMAIN-SUFFIX,local,real-ip',
+  'DOMAIN-SUFFIX,localdomain,real-ip',
+  'DOMAIN-SUFFIX,msftconnecttest.com,real-ip',
+  'DOMAIN-SUFFIX,msftncsi.com,real-ip',
+  'DOMAIN-WILDCARD,time.*.com,real-ip',
+  'DOMAIN-WILDCARD,ntp.*.com,real-ip',
+  'DOMAIN-SUFFIX,pool.ntp.org,real-ip',
+  'DOMAIN-WILDCARD,*.stun.*.*,real-ip',
+  'DOMAIN-WILDCARD,*.stun.*.*.*,real-ip',
+  'DOMAIN,localhost.ptlogin2.qq.com,real-ip',
+  'MATCH,fake-ip',
 ];
 
 const _defaultFallbackFilter = {
@@ -531,6 +544,7 @@ Map<String, Object?> dnsPresetConfig(DnsPreset preset, {bool ipv6 = true}) {
     'ipv6': ipv6,
     'enhanced-mode': 'fake-ip',
     'fake-ip-range': '198.18.0.1/16',
+    'fake-ip-filter-mode': 'rule',
     'fake-ip-filter': List<String>.from(_defaultFakeIpFilter),
     'respect-rules': true,
   };

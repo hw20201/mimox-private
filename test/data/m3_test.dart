@@ -198,7 +198,7 @@ prepend-rules:
       final y = yamlOf(o);
       expect(y['mixed-port'], 7897);
       expect(y.containsKey('external-controller'), isFalse);
-      expect(y['tun'], {'enable': false, 'stack': 'system', 'mtu': 9000, 'dns-hijack': ['any:53', 'tcp://any:53']}, reason: 'override may pick the stack, never the switch');
+      expect(y['tun'], {'enable': false, 'stack': 'system', 'mtu': 1500, 'dns-hijack': ['any:53', 'tcp://any:53']}, reason: 'override may pick the stack, never the switch');
       expect((y['rules'] as List).first, 'DOMAIN-SUFFIX,openai.com,AI');
       expect((y['proxy-groups'] as List).first, containsPair('name', 'AI'));
       expect(await applier.core.validate(o.gen!.yaml!), isNull);

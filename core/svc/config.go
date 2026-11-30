@@ -197,9 +197,19 @@ func BuildTunConfig(r TunRequest) ([]byte, error) {
 		"tun":               tun,
 		// Fake-ip: programs get placeholder addresses, and the domain name
 		// travels on to the user core, which matches its domain rules.
+		// Domestic social/CDN and LAN domains stay real-ip so apps like WeChat
+		// never cache stale 198.18.x.x addresses.
 		"dns": map[string]any{
 			"enable": true, "ipv6": r.IPv6, "enhanced-mode": "fake-ip", "fake-ip-range": "198.18.0.1/16",
-			"nameserver": []string{"223.5.5.5", "119.29.29.29"},
+			"fake-ip-filter": []string{
+				"*.lan", "*.local", "*.localdomain",
+				"+.msftconnecttest.com", "+.msftncsi.com",
+				"localhost.ptlogin2.qq.com",
+				"+.weixin.qq.com", "+.wechat.com", "+.qpic.cn", "+.qlogo.cn", "+.tc.qq.com",
+				"+.rednotecdn.com", "+.xhscdn.com", "+.xiaohongshu.com",
+				"+.sinaimg.cn", "+.weibo.com", "+.weibo.cn",
+			},
+			"nameserver": []string{"system"},
 		},
 		"proxies": proxies,
 		"rules":   rules,

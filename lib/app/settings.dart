@@ -208,7 +208,7 @@ class AppSettings extends ChangeNotifier {
   set sniffer(bool v) => _set('net.sniffer', v);
   String get tunStack => _get('tun.stack', 'gvisor');
   set tunStack(String v) => _set('tun.stack', v);
-  int get tunMtu => _get('tun.mtu', 9000);
+  int get tunMtu => _get('tun.mtu', 1500);
   set tunMtu(int v) => _set('tun.mtu', v);
 
   // ---- logs (F-MON-3)
