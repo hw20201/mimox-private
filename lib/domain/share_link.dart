@@ -316,6 +316,7 @@ ProxyMap _vmess(String body) {
     p['client-fingerprint'] = str('fp').isNotEmpty ? str('fp') : 'chrome';
     final alpn = _csv(str('alpn'));
     if (alpn != null) p['alpn'] = alpn;
+    if (str('pcs').isNotEmpty) p['fingerprint'] = _sha256Pin(str('pcs'));
     final ech = echOptsFromParam(str('ech'));
     if (ech != null && tls != 'reality') p['ech-opts'] = ech;
   }
@@ -652,14 +653,14 @@ String _hp(ProxyMap p) => '${hostForUrl(_s(p['server']))}:${p['port']}';
 String _ui(String v) => Uri.encodeComponent(v);
 
 Map<String, String?> _exportTls(ProxyMap p, Set<String> used, {required String sniKey, bool includeReality = true}) {
-  used.addAll(['tls', 'client-fingerprint', 'alpn', sniKey, 'skip-cert-verify', 'ech-opts', if (includeReality) ...['reality-opts', 'fingerprint']]);
+  used.addAll(['tls', 'client-fingerprint', 'alpn', sniKey, 'skip-cert-verify', 'ech-opts', 'fingerprint', if (includeReality) 'reality-opts']);
   final reality = includeReality ? p['reality-opts'] as Map? : null;
   return {
     'security': reality != null ? 'reality' : (p['tls'] == true ? 'tls' : null),
     'sni': _opt(p[sniKey]),
     'fp': _opt(p['client-fingerprint']),
     'alpn': (p['alpn'] as List?)?.join(','),
-    if (includeReality) 'pcs': _opt(p['fingerprint']),
+    'pcs': _opt(p['fingerprint']),
     if (reality == null) 'ech': echParamFromOpts(p['ech-opts']),
     if (includeReality) 'pbk': _opt(reality?['public-key']),
     if (includeReality) 'sid': _opt(reality?['short-id']),
@@ -755,6 +756,7 @@ String _exportVmess(ProxyMap p, Set<String> used) {
     'sni': tls['sni'] ?? '',
     'alpn': tls['alpn'] ?? '',
     'fp': tls['fp'] ?? '',
+    if (tls['pcs'] != null) 'pcs': tls['pcs'],
     if (tls['ech'] != null) 'ech': tls['ech'],
     if (p['skip-cert-verify'] == true) 'allowInsecure': '1',
   };

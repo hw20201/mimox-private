@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/domain/generator.dart';
@@ -244,7 +246,8 @@ void main() {
       expect(openVpnControlKeyProblem('tls-crypt-v2', static), isNotNull);
       expect(openVpnControlKeyProblem('', ''), isNull);
 
-      // Bare auth-user-pass imports with remote-dns-resolve=true, and generator gives a clear error until credentials are filled.
+      // Bare auth-user-pass leaves DNS to server push unless dhcp-option DNS is set,
+      // and generator gives a clear error until credentials are filled.
       const bareAuthOvpn = '''
 client
 dev tun
@@ -256,11 +259,145 @@ $_testCaPem
 </ca>
 ''';
       final parsed = parseOvpn(bareAuthOvpn);
-      expect(parsed['remote-dns-resolve'], isTrue);
-      expect(parsed['dns'], ['1.1.1.1', '8.8.8.8']);
+      expect(parsed.containsKey('remote-dns-resolve'), isFalse);
+      expect(parsed.containsKey('dns'), isFalse);
       final genMissing = _gen([GenNode(id: 1, spec: parsed, displayName: 'Surfshark-OVPN')]);
       expect(genMissing.ok, isFalse);
       expect(genMissing.errors.map((e) => e.message).join(), contains('缺少用户名或客户端证书'));
+    });
+
+    test('chained proxy remark rename, UDP front filtering, and multi-hop > 5', () async {
+      final dir = await Directory.systemTemp.createTemp('mimox-chain-ext-');
+      final db = AppDb(NativeDatabase.memory());
+      addTearDown(() async {
+        await db.close();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      });
+      final repo = ProfileRepo(db, dir);
+      // 7-node chain + a plain HTTP node
+      final specs = <Map<String, Object?>>[
+        {'name': 'PlainHTTP', 'type': 'http', 'server': '10.0.0.1', 'port': 8080},
+        {'name': 'Hop0', 'type': 'ss', 'server': 's0.example.com', 'port': 8388, 'cipher': 'aes-128-gcm', 'password': 'p', 'udp': true},
+        for (var i = 1; i <= 6; i++)
+          {'name': 'Hop$i', 'type': 'ss', 'server': 's$i.example.com', 'port': 8388, 'cipher': 'aes-128-gcm', 'password': 'p', 'dialer-proxy': 'Hop${i - 1}', 'udp': true},
+      ];
+      final ids = await repo.addToLibrary(specs, pick: false);
+      final libId = (await repo.node(ids.last))!.ownerProfile;
+
+      // requireUdp excludes plain HTTP fronts.
+      final udpTargets = await repo.availableDialerTargets(excludeNodeId: ids.last, requireUdp: true);
+      expect(udpTargets.nodes, isNot(contains('PlainHTTP')));
+      expect(udpTargets.nodes, contains('Hop0'));
+
+      // Renaming Hop0 keeps Hop1's dialer-proxy intact!
+      await repo.setRemark(ids[1], 'Hop0-Renamed');
+      final hop1 = (await repo.node(ids[2]))!;
+      expect(repo.effectiveSpec(hop1)['dialer-proxy'], 'Hop0-Renamed');
+
+      // Solo Hop6 resolves all 6 hops transitively (> 5)!
+      await repo.setSolo(libId, ids.last);
+      final input = await repo.buildGenInput(libId);
+      final r = generateConfig(input);
+      expect(r.ok, isTrue, reason: '${r.errors}');
+      final names = (r.config['proxies'] as List).cast<Map>().map((p) => p['name']).toSet();
+      expect(names, containsAll(['Hop0-Renamed', 'Hop1', 'Hop2', 'Hop3', 'Hop4', 'Hop5', 'Hop6']));
+    });
+
+    test('dual-core edits keep VMess fingerprint, Hysteria2 hop-interval, and VLESS REALITY spiderX; UDP=false applies to Xray', () {
+      const pin = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+      const pbk = 'Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw';
+
+      // VMess with pinned cert fingerprint keeps Xray outbound after server edit.
+      final vmess = <String, Object?>{
+        'name': 'vm', 'type': 'vmess', 'server': 'a.example.com', 'port': 443,
+        'uuid': _uuid, 'alterId': 0, 'cipher': 'auto', 'network': 'tcp', 'tls': true,
+        'servername': 'a.example.com', 'fingerprint': pin, 'udp': true,
+      };
+      final vmXray = xrayOutboundFromMihomo(vmess);
+      expect(vmXray, isNotNull);
+      expect(jsonEncode(vmXray), contains(pin));
+
+      // Hysteria2 with hop-interval keeps Xray outbound directly.
+      final hy2 = <String, Object?>{
+        'name': 'h', 'type': 'hysteria2', 'server': 'h.example.com', 'port': 443,
+        'password': 'pw', 'ports': '20000-30000', 'hop-interval': '30',
+      };
+      final hyXray = xrayOutboundFromMihomo(hy2);
+      expect(hyXray, isNotNull);
+      expect(jsonEncode(hyXray), contains('"interval":"30"'));
+
+      // VLESS REALITY SNI edit preserves spiderX from stored Xray outbound.
+      final vlessBefore = <String, Object?>{
+        'name': 'vl', 'type': 'vless', 'server': 'a.example.com', 'port': 443,
+        'uuid': _uuid, 'network': 'tcp', 'tls': true, 'servername': 'a.example.com',
+        'client-fingerprint': 'chrome', 'reality-opts': {'public-key': pbk, 'short-id': 'ab'},
+      };
+      final storedVless = xrayOutboundFromLink(
+        'vless://$_uuid@a.example.com:443?encryption=none&type=tcp&security=reality&sni=a.example.com&fp=chrome&pbk=$pbk&sid=ab&spx=%2Fsecret',
+      );
+      final rebuiltVless = xrayAfterEdit(
+        vlessBefore,
+        {...vlessBefore, 'servername': 'b.example.com'},
+        storedVless,
+      )!;
+      expect(((rebuiltVless['streamSettings'] as Map)['realitySettings'] as Map)['spiderX'], '/secret');
+      expect(((rebuiltVless['streamSettings'] as Map)['realitySettings'] as Map)['serverName'], 'b.example.com');
+
+      // UDP=false is honored on both mihomo socks proxy and Xray socks inbound.
+      final genUdpOff = _gen([
+        GenNode(
+          id: 1,
+          displayName: 'VL-NoUdp',
+          spec: {...vlessBefore, 'udp': false},
+          xray: storedVless,
+        ),
+      ]);
+      expect(genUdpOff.ok, isTrue);
+      final proxy = (genUdpOff.config['proxies'] as List).cast<Map>().single;
+      expect(proxy['udp'], isFalse);
+      final inbound = ((genUdpOff.xrayPlugin!['inbounds'] as List).single as Map)['settings'] as Map;
+      expect(inbound['udp'], isFalse);
+    });
+
+    test('auto_engine skips nodes edited off Xray and keeps DB consistent when rollback reapply fails', () async {
+      final vless = <String, Object?>{
+        'name': 'V1', 'type': 'vless', 'server': 'a.example.com', 'port': 443,
+        'uuid': _uuid, 'network': 'tcp', 'udp': true,
+      };
+      final stored = xrayOutboundFromMihomo(vless)!;
+      final editedOffXray = Node(
+        id: 1,
+        ownerProfile: 1,
+        source: 'subscription',
+        type: 'vless',
+        upstreamName: 'V1',
+        mihomoSpec: jsonEncode(vless),
+        xrayOutbound: jsonEncode(stored),
+        userPatch: jsonEncode({'dialer-proxy': 'Front'}),
+        fpFull: 'f',
+        fpCore: 'c',
+        caps: 3,
+        engine: engineAuto,
+        stale: false,
+        needsReview: false,
+        hidden: false,
+        favorite: false,
+        sortOrder: 0,
+      );
+      expect(canRunOnXray(editedOffXray), isFalse);
+      expect(xrayRetryCandidates(['V1'], {'V1': editedOffXray}, {}), isEmpty);
+
+      // Rollback reapply failure restores DB engine to match the live Xray core.
+      final cleanNode = editedOffXray.copyWith(userPatch: const Value(null));
+      final engines = <int, String>{1: engineAuto};
+      var calls = 0;
+      await tryOnXray(
+        {'V1': cleanNode},
+        setEngine: (id, e) async => engines[id] = e,
+        reapply: () async => (++calls) == 1, // 1st apply succeeds, rollback fails
+        delay: (_) async => -1,
+      );
+      expect(engines[1], engineAutoXray);
     });
 
     test('an edit Xray cannot carry drops the Xray outbound and removing it restores Xray', () async {

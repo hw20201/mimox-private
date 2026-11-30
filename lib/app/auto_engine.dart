@@ -15,7 +15,7 @@ Map<String, Node> xrayRetryCandidates(
   return {
     for (final name in failed)
       if (nodeByName[name] case final n?)
-        if (n.engine == engineAuto && n.xrayOutbound != null && !runsOnXray(n) &&
+        if (n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) &&
             t.difference(triedAt[n.id] ?? DateTime(2000)) > retryAfter)
           name: n,
   };
@@ -47,17 +47,26 @@ Future<Map<String, int>> tryOnXray(
     final names = cands.keys.toList();
     final results = await Future.wait([for (final name in names) delay(name)]);
     final ok = <String, int>{};
-    var back = false;
+    final reverted = <Node>[];
     for (final (i, name) in names.indexed) {
       final d = results[i];
       if (d != null && d > 0) {
         ok[name] = d;
       } else {
-        await setEngine(cands[name]!.id, engineAuto);
-        back = true;
+        final node = cands[name]!;
+        await setEngine(node.id, engineAuto);
+        reverted.add(node);
       }
     }
-    if (back) await reapply();
+    if (reverted.isNotEmpty) {
+      // If rollback reload fails, the core is still running those nodes on Xray;
+      // keep DB state consistent with the live core instead of diverging.
+      if (!await reapply()) {
+        for (final n in reverted) {
+          await setEngine(n.id, engineAutoXray);
+        }
+      }
+    }
     return ok;
   } catch (_) {
     for (final n in switched) {

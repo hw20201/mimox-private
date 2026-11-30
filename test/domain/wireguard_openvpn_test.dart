@@ -115,6 +115,77 @@ Reserved = AQID
       expect(n['port'], 51820);
       expect(n['reserved'], [1, 2, 3]);
     });
+
+    test('preserves multiple [Peer] sections cleanly without merging fields across peers', () async {
+      const multiPeerConf = '''
+[Interface]
+PrivateKey = cOFA+1234567890abcdefghijklmnopqrstuvwxyzAA=
+Address = 10.0.0.2/32, fd00::2/128
+
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+Endpoint = peer1.example.com:51820
+AllowedIPs = 10.10.0.0/16
+
+[Peer]
+PublicKey = GNKdkNOL4AoN6tbmVVEpBxOeaYe3cW3rwgjlNzCwgyQ=
+PresharedKey = IX30ycnOkaHM8rMjbQO+5uJxsTF5c6o09g6bSYQiO+s=
+Endpoint = peer2.example.com:51821
+AllowedIPs = 0.0.0.0/0, ::/0
+PersistentKeepalive = 25
+''';
+      final n = parseWireGuardConf(multiPeerConf, fallbackName: 'MultiWG');
+      expect(n['peers'], isA<List>());
+      final peers = (n['peers'] as List).cast<Map>();
+      expect(peers, hasLength(2));
+      expect(peers[0]['server'], 'peer1.example.com');
+      expect(peers[0]['port'], 51820);
+      expect(peers[0].containsKey('pre-shared-key'), isFalse);
+      expect(peers[0].containsKey('persistent-keepalive'), isFalse);
+      expect(peers[1]['server'], 'peer2.example.com');
+      expect(peers[1]['port'], 51821);
+      expect(peers[1]['pre-shared-key'], 'IX30ycnOkaHM8rMjbQO+5uJxsTF5c6o09g6bSYQiO+s=');
+      expect(peers[1]['persistent-keepalive'], 25);
+
+      final gen = generateConfig(
+        GenInput(
+          nodes: [GenNode(id: 1, spec: n, displayName: 'MultiWG')],
+          groups: const [
+            GenGroup(name: 'Proxy', spec: {'type': 'select'}, members: [NodeRef(1)]),
+          ],
+          rules: const ['MATCH,Proxy'],
+        ),
+      );
+      expect(gen.ok, isTrue, reason: '${gen.errors}');
+      await _validateWithRealCore(gen.yaml!);
+    });
+
+    test('supports IPv6-only WireGuard .conf', () async {
+      const v6Only = '''
+[Interface]
+PrivateKey = cOFA+1234567890abcdefghijklmnopqrstuvwxyzAA=
+Address = fd00::2/128
+
+[Peer]
+PublicKey = bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=
+Endpoint = [2001:db8::1]:51820
+AllowedIPs = ::/0
+''';
+      final n = parseWireGuardConf(v6Only);
+      expect(n.containsKey('ip'), isFalse);
+      expect(n['ipv6'], 'fd00::2');
+      final gen = generateConfig(
+        GenInput(
+          nodes: [GenNode(id: 1, spec: n, displayName: 'WG-V6Only')],
+          groups: const [
+            GenGroup(name: 'Proxy', spec: {'type': 'select'}, members: [NodeRef(1)]),
+          ],
+          rules: const ['MATCH,Proxy'],
+        ),
+      );
+      expect(gen.ok, isTrue, reason: '${gen.errors}');
+      await _validateWithRealCore(gen.yaml!);
+    });
   });
 
   group('Native mihomo OpenVPN .ovpn import, validation, and redaction', () {
@@ -328,6 +399,91 @@ auth-user-pass
       final rCipher = analyzeImport(badCipherOvpn);
       expect(rCipher.single.kind, ImportKind.invalid);
       expect(rCipher.single.error, contains('BF-CBC'));
+
+      // Unsupported certificate constraints must be rejected instead of silently ignored.
+      for (final directive in ['verify-x509-name server.example.com name', 'peer-fingerprint AA:BB:CC']) {
+        final ovpn = '''
+client
+dev tun
+remote vpn.example.com 1194
+$directive
+<ca>
+$_testCaPem
+</ca>
+auth-user-pass
+''';
+        final r = analyzeImport(ovpn);
+        expect(r.single.kind, ImportKind.invalid, reason: directive);
+        expect(r.single.error, contains(directive.split(' ').first));
+      }
+    });
+
+    test('respects <connection>, rport, remote proto precedence, OpenVPN 2.6 default data-ciphers, and optional dhcp-option DNS', () async {
+      const ovpn = '''
+client
+dev tun
+rport 8443
+<connection>
+remote conn1.example.com 443 tcp-client
+</connection>
+<connection>
+remote conn2.example.com 1194 udp
+</connection>
+proto udp
+<ca>
+$_testCaPem
+</ca>
+<auth-user-pass>
+alice
+pw
+</auth-user-pass>
+''';
+      expect(looksLikeOvpn(ovpn), isTrue);
+      final n = parseOvpn(ovpn);
+      expect(n['server'], 'conn1.example.com');
+      expect(n['port'], 443);
+      // Global `proto udp` after <connection> must NOT overwrite remote's `tcp`.
+      expect(n['proto'], 'tcp');
+      // Omitting data-ciphers advertises OpenVPN 2.6 negotiation list including AES-128-GCM.
+      expect(n['data-ciphers'], containsAll(['AES-256-GCM', 'AES-128-GCM', 'CHACHA20-POLY1305']));
+      // Without dhcp-option DNS, do not force public DNS over server-pushed intranet DNS.
+      expect(n.containsKey('dns'), isFalse);
+      expect(n.containsKey('remote-dns-resolve'), isFalse);
+
+      // Explicit rport + dhcp-option DNS are respected.
+      const ovpnRportDns = '''
+client
+dev tun
+rport 8443
+remote rport.example.com
+dhcp-option DNS 10.8.0.1
+<ca>
+$_testCaPem
+</ca>
+<auth-user-pass>
+alice
+pw
+</auth-user-pass>
+''';
+      final n2 = parseOvpn(ovpnRportDns);
+      expect(n2['port'], 8443);
+      expect(n2['dns'], ['10.8.0.1']);
+      expect(n2['remote-dns-resolve'], isTrue);
+
+      final gen = generateConfig(
+        GenInput(
+          nodes: [
+            GenNode(id: 1, spec: n, displayName: 'OVPN-Conn'),
+            GenNode(id: 2, spec: n2, displayName: 'OVPN-Rport'),
+          ],
+          groups: const [
+            GenGroup(name: 'Proxy', spec: {'type': 'select'}, members: [NodeRef(1), NodeRef(2)]),
+          ],
+          rules: const ['MATCH,Proxy'],
+        ),
+      );
+      expect(gen.ok, isTrue, reason: '${gen.errors}');
+      await _validateWithRealCore(gen.yaml!);
     });
   });
 }

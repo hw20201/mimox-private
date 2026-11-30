@@ -193,7 +193,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   final groupNames = {for (final g in input.groups) g.name};
   final taken = <String>{...builtinOutbounds, ...groupNames};
   final proxies = <Map<String, Object?>>[];
-  final xrayNodes = <(XrayOutbound, XrayEndpoint)>[];
+  final xrayNodes = <(XrayOutbound, XrayEndpoint, bool)>[];
   for (final n in input.nodes) {
     var name = n.displayName.trim().isEmpty ? '节点 ${n.id}' : n.displayName.trim();
     if (taken.contains(name)) {
@@ -217,9 +217,10 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
         r.errors.add(GenIssue(tr('托管层'), tr('Xray 节点「{0}」没有分配本地端口', [name])));
         continue;
       }
-      xrayNodes.add((x, ep));
+      final udp = n.spec['udp'] != false;
+      xrayNodes.add((x, ep, udp));
       r.xrayNodeIds.add(n.id);
-      proxies.add(xraySocksProxy(name, ep));
+      proxies.add(xraySocksProxy(name, ep, udp: udp));
       continue;
     }
     final spec = <String, Object?>{
@@ -251,7 +252,9 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
       r.errors.add(GenIssue(tr('静态检查'), msg));
     }
   }
-  if (xrayNodes.isNotEmpty) r.xrayPlugin = xrayPluginConfig(xrayNodes);
+  if (xrayNodes.isNotEmpty) {
+    r.xrayPlugin = xrayPluginConfigWithUdp(xrayNodes);
+  }
 
   // ---- groups with resolved members (+ group additions)
   final additionsByGroup = <String, List<GroupAddition>>{};
@@ -488,7 +491,10 @@ Map<String, Object?> defaultDns({bool ipv6 = true}) => {
       ],
       'respect-rules': true,
       'default-nameserver': ['223.5.5.5', '119.29.29.29'],
-      'proxy-server-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+      // Include `system` so routers that already provide clean overseas DNS
+      // (or overseas networks) resolve proxy endpoints cleanly instead of
+      // being forced solely through mainland DNS servers.
+      'proxy-server-nameserver': ['system', 'https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
       'direct-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
       'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
       'fallback': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],

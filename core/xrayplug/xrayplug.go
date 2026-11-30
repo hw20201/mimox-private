@@ -11,6 +11,7 @@ package xrayplug
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,14 +64,163 @@ type inbound struct {
 	Port   int    `json:"port"`
 }
 
-// Validate checks the extracted plugin config (loopback-only inbounds and
-// valid ports) without starting Xray.
+// Validate checks the extracted plugin config (loopback-only inbounds,
+// valid ports, and required outbound fields) without starting Xray.
 func Validate(cfg []byte) error {
 	if len(cfg) == 0 {
 		return nil
 	}
-	_, err := inboundAddrs(cfg)
-	return err
+	if _, err := inboundAddrs(cfg); err != nil {
+		return err
+	}
+	return validateOutbounds(cfg)
+}
+
+// ValidateWithBinary additionally runs `xray run -test -config stdin:` when
+// the Xray binary exists on disk so invalid outbounds are caught at preflight.
+func ValidateWithBinary(bin string, cfg []byte) error {
+	if len(cfg) == 0 {
+		return nil
+	}
+	if err := Validate(cfg); err != nil {
+		return err
+	}
+	if bin == "" {
+		return nil
+	}
+	if _, err := os.Stat(bin); err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "run", "-test", "-config", "stdin:")
+	cmd.Stdin = bytes.NewReader(cfg)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET="+os.TempDir())
+	configureCmd(cmd)
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(out.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("xray test: %s", msg)
+	}
+	return nil
+}
+
+func validateOutbounds(cfg []byte) error {
+	var c struct {
+		Outbounds []struct {
+			Tag            string          `json:"tag"`
+			Protocol       string          `json:"protocol"`
+			Settings       json.RawMessage `json:"settings"`
+			StreamSettings *struct {
+				Security        string `json:"security"`
+				RealitySettings *struct {
+					PublicKey string `json:"publicKey"`
+				} `json:"realitySettings"`
+			} `json:"streamSettings"`
+		} `json:"outbounds"`
+	}
+	if err := json.Unmarshal(cfg, &c); err != nil {
+		return fmt.Errorf("xray outbounds: %w", err)
+	}
+	for i, o := range c.Outbounds {
+		if strings.TrimSpace(o.Protocol) == "" {
+			return fmt.Errorf("xray outbound #%d missing protocol", i+1)
+		}
+		if o.StreamSettings != nil && strings.EqualFold(o.StreamSettings.Security, "reality") {
+			if o.StreamSettings.RealitySettings == nil || strings.TrimSpace(o.StreamSettings.RealitySettings.PublicKey) == "" {
+				return fmt.Errorf("xray outbound %q reality missing publicKey", o.Tag)
+			}
+		}
+		switch strings.ToLower(o.Protocol) {
+		case "vless", "vmess":
+			var s struct {
+				Vnext []struct {
+					Address string `json:"address"`
+					Port    int    `json:"port"`
+					Users   []struct {
+						ID string `json:"id"`
+					} `json:"users"`
+				} `json:"vnext"`
+			}
+			if err := json.Unmarshal(o.Settings, &s); err != nil || len(s.Vnext) == 0 {
+				return fmt.Errorf("xray %s outbound %q missing vnext", o.Protocol, o.Tag)
+			}
+			v := s.Vnext[0]
+			if strings.TrimSpace(v.Address) == "" || v.Port <= 0 || v.Port > 65535 || len(v.Users) == 0 || strings.TrimSpace(v.Users[0].ID) == "" {
+				return fmt.Errorf("xray %s outbound %q missing address, port, or user id", o.Protocol, o.Tag)
+			}
+		case "trojan":
+			var s struct {
+				Servers []struct {
+					Address  string `json:"address"`
+					Port     int    `json:"port"`
+					Password string `json:"password"`
+				} `json:"servers"`
+			}
+			if err := json.Unmarshal(o.Settings, &s); err != nil || len(s.Servers) == 0 {
+				return fmt.Errorf("xray trojan outbound %q missing servers", o.Tag)
+			}
+			sv := s.Servers[0]
+			if strings.TrimSpace(sv.Address) == "" || sv.Port <= 0 || sv.Port > 65535 || sv.Password == "" {
+				return fmt.Errorf("xray trojan outbound %q missing address, port, or password", o.Tag)
+			}
+		case "shadowsocks":
+			var s struct {
+				Servers []struct {
+					Address  string `json:"address"`
+					Port     int    `json:"port"`
+					Method   string `json:"method"`
+					Password string `json:"password"`
+				} `json:"servers"`
+			}
+			if err := json.Unmarshal(o.Settings, &s); err != nil || len(s.Servers) == 0 {
+				return fmt.Errorf("xray shadowsocks outbound %q missing servers", o.Tag)
+			}
+			sv := s.Servers[0]
+			if strings.TrimSpace(sv.Address) == "" || sv.Port <= 0 || sv.Port > 65535 || strings.TrimSpace(sv.Method) == "" || sv.Password == "" {
+				return fmt.Errorf("xray shadowsocks outbound %q missing address, port, method, or password", o.Tag)
+			}
+		case "hysteria":
+			var s struct {
+				Address string `json:"address"`
+				Port    int    `json:"port"`
+			}
+			if err := json.Unmarshal(o.Settings, &s); err != nil || strings.TrimSpace(s.Address) == "" || s.Port <= 0 || s.Port > 65535 {
+				return fmt.Errorf("xray hysteria outbound %q missing address or port", o.Tag)
+			}
+		case "wireguard":
+			var s struct {
+				SecretKey string   `json:"secretKey"`
+				Address   []string `json:"address"`
+				Peers     []struct {
+					PublicKey string `json:"publicKey"`
+					Endpoint  string `json:"endpoint"`
+				} `json:"peers"`
+			}
+			if err := json.Unmarshal(o.Settings, &s); err != nil || strings.TrimSpace(s.SecretKey) == "" || len(s.Address) == 0 || len(s.Peers) == 0 {
+				return fmt.Errorf("xray wireguard outbound %q missing secretKey, address, or peers", o.Tag)
+			}
+			if strings.TrimSpace(s.Peers[0].PublicKey) == "" || strings.TrimSpace(s.Peers[0].Endpoint) == "" {
+				return fmt.Errorf("xray wireguard outbound %q peer missing publicKey or endpoint", o.Tag)
+			}
+		case "socks", "http":
+			var s struct {
+				Servers []struct {
+					Address string `json:"address"`
+					Port    int    `json:"port"`
+				} `json:"servers"`
+			}
+			if err := json.Unmarshal(o.Settings, &s); err != nil || len(s.Servers) == 0 || strings.TrimSpace(s.Servers[0].Address) == "" || s.Servers[0].Port <= 0 || s.Servers[0].Port > 65535 {
+				return fmt.Errorf("xray %s outbound %q missing server address or port", o.Protocol, o.Tag)
+			}
+		}
+	}
+	return nil
 }
 
 // inboundAddrs checks the plugin config and returns the host:port endpoints to

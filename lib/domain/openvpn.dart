@@ -81,7 +81,7 @@ bool looksLikeOvpn(String text) {
           .hasMatch(text);
   if (!hasRemote) return false;
   return RegExp(
-    r'^\s*(?:client\b|dev\s+(?:tun|tap)|proto\s+(?:udp|tcp)|<ca>|cipher\s+|data-ciphers\s+|auth-user-pass\b)',
+    r'^\s*(?:client\b|dev\s+(?:tun|tap)|proto\s+(?:udp|tcp)|<ca>|<connection>|cipher\s+|data-ciphers\s+|auth-user-pass\b)',
     caseSensitive: false,
     multiLine: true,
   ).hasMatch(text);
@@ -92,7 +92,8 @@ bool looksLikeOvpn(String text) {
 ProxyMap parseOvpn(String text, {String? fallbackName}) {
   String remote = '';
   int? port;
-  String proto = 'udp';
+  String? remoteProto;
+  String? globalProto;
   String cipher = '';
   List<String> dataCiphers = const [];
   String fallbackCipher = '';
@@ -113,6 +114,8 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
 
   String? activeTag;
   final tagBuf = StringBuffer();
+  var inConnection = false;
+  var connectionIndex = 0;
 
   for (final rawLine in const LineSplitter().convert(text)) {
     final trimmed = rawLine.trim();
@@ -153,13 +156,27 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
       continue;
     }
 
+    if (trimmed.toLowerCase() == '</connection>') {
+      inConnection = false;
+      continue;
+    }
+
     final openTag = RegExp(r'^<([a-z0-9_-]+)>$', caseSensitive: false)
         .firstMatch(trimmed);
     if (openTag != null) {
-      activeTag = openTag.group(1)!.toLowerCase();
+      final tag = openTag.group(1)!.toLowerCase();
+      if (tag == 'connection') {
+        inConnection = true;
+        connectionIndex++;
+        continue;
+      }
+      activeTag = tag;
       tagBuf.clear();
       continue;
     }
+
+    // Only apply directives from the first <connection> block; ignore fallback blocks.
+    if (inConnection && connectionIndex > 1) continue;
 
     final tokens = _tokenizeOvpnLine(trimmed);
     if (tokens.isEmpty) continue;
@@ -167,6 +184,10 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
     final args = tokens.skip(1).toList();
 
     switch (dir) {
+      case 'verify-x509-name' || 'peer-fingerprint':
+        throw FormatException(
+          tr('内置 OpenVPN 暂不支持 {0} 服务端证书校验约束，为避免静默失效已拒绝导入', [dir]),
+        );
       case 'dev':
         if (args.isNotEmpty && args.first.toLowerCase().startsWith('tap')) {
           throw FormatException(tr('内置 OpenVPN 仅支持 TUN 模式（dev tun），不支持 TAP 模式'));
@@ -179,16 +200,22 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
             if (p != null && p > 0 && p <= 65535) port = p;
           }
           if (args.length >= 3) {
-            proto = _normalizeProto(args[2]);
+            remoteProto = _normalizeProto(args[2]);
           }
         }
-      case 'port':
+      case 'port' || 'rport':
         if (port == null && args.isNotEmpty) {
           final p = int.tryParse(args[0]);
           if (p != null && p > 0 && p <= 65535) port = p;
         }
       case 'proto':
-        if (args.isNotEmpty) proto = _normalizeProto(args[0]);
+        if (args.isNotEmpty) {
+          if (inConnection) {
+            remoteProto ??= _normalizeProto(args[0]);
+          } else {
+            globalProto = _normalizeProto(args[0]);
+          }
+        }
       case 'cipher':
         if (cipher.isEmpty && args.isNotEmpty) {
           cipher = _normalizeCipher(args[0]);
@@ -252,13 +279,31 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
   if (activeTag != null) {
     throw FormatException(tr('.ovpn 内联标签 <{0}> 未闭合', [activeTag]));
   }
+  if (inConnection) {
+    throw FormatException(tr('.ovpn 内联标签 <{0}> 未闭合', ['connection']));
+  }
   if (remote.isEmpty) {
     throw FormatException(tr('.ovpn 缺少 remote 服务器地址'));
   }
   port ??= 1194;
-  if (cipher.isEmpty) cipher = 'AES-256-GCM';
-  if (!openVpnSupportedCiphers.contains(cipher)) {
+  final proto = remoteProto ?? globalProto ?? 'udp';
+  if (cipher.isEmpty) {
+    cipher = 'AES-256-GCM';
+    if (dataCiphers.isEmpty) {
+      // OpenVPN 2.6 default negotiation list so AES-128-GCM-only servers succeed.
+      dataCiphers = const ['AES-256-GCM', 'AES-128-GCM', 'CHACHA20-POLY1305'];
+    }
+  } else if (!openVpnSupportedCiphers.contains(cipher)) {
     throw FormatException(tr('内置 OpenVPN 不支持加密算法：{0}', [cipher]));
+  } else if (dataCiphers.isEmpty) {
+    // Preserve explicit cipher as fallback while allowing modern GCM/ChaCha negotiation.
+    dataCiphers = <String>{
+      cipher,
+      'AES-256-GCM',
+      'AES-128-GCM',
+      'CHACHA20-POLY1305',
+    }.toList();
+    if (fallbackCipher.isEmpty) fallbackCipher = cipher;
   }
   if (auth.isEmpty) auth = 'SHA256';
   if (!openVpnSupportedAuths.contains(auth)) {
@@ -320,8 +365,12 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
     if (username.isNotEmpty) 'username': username,
     if (password.isNotEmpty) 'password': password,
     'mtu': ?mtu,
-    'remote-dns-resolve': true,
-    'dns': dns.isNotEmpty ? dns : ['1.1.1.1', '8.8.8.8'],
+    // Only override DNS when the profile explicitly declares dhcp-option DNS,
+    // so server-pushed intranet DNS keeps working when omitted.
+    if (dns.isNotEmpty) ...{
+      'remote-dns-resolve': true,
+      'dns': dns,
+    },
     'udp': true,
   };
 }

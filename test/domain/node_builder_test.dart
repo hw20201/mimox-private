@@ -129,6 +129,13 @@ List<(String, NodeDraft)> allDrafts() {
           );
           add('wg-v6server', wg()..server = '2001:db8::1');
           add(
+            'wg-v6only',
+            wg()
+              ..wgAddress4 = ''
+              ..wgAddress6 = 'fd00::2/128'
+              ..wgAllowedIps = '::/0',
+          );
+          add(
             'wg-amnezia',
             wg()
               ..wgAwgJc = '4'
@@ -555,10 +562,34 @@ void main() {
       expect(paths, isNot(contains('alpn')), reason: proto);
       expect(paths, isNot(contains('ech-opts.enable')), reason: proto);
     }
-    // Native mihomo OpenVPN supports udp, tfo, ip-version, and mutually exclusive control keys.
+    // Native mihomo OpenVPN supports tfo, ip-version, and mutually exclusive control keys
+    // (UDP is always enabled in mihomo for OpenVPN/Hysteria2/TUIC so the toggle is hidden).
     final ovpnBase = visibleNodeFormPaths({'type': 'openvpn'});
-    expect(ovpnBase, containsAll(['udp', 'tfo', 'ip-version', 'ca', 'tls-auth', 'tls-crypt', 'tls-crypt-v2', 'comp-lzo']));
+    expect(ovpnBase, containsAll(['tfo', 'ip-version', 'ca', 'tls-auth', 'tls-crypt', 'tls-crypt-v2', 'comp-lzo']));
+    expect(ovpnBase, isNot(contains('udp')));
     expect(ovpnBase, isNot(contains('key-direction')));
+    expect(visibleNodeFormPaths({'type': 'hysteria2'}), isNot(contains('udp')));
+    expect(visibleNodeFormPaths({'type': 'tuic'}), isNot(contains('udp')));
+
+    // Pruning REALITY with empty client-fingerprint fills default 'chrome'.
+    final realityNoFp = <String, Object?>{
+      'type': 'vless',
+      'network': 'tcp',
+      'tls': true,
+      'reality-opts': {'public-key': _pbk},
+    };
+    pruneInconsistentNodeFields(realityNoFp);
+    expect(realityNoFp['client-fingerprint'], 'chrome');
+
+    // Invalid REALITY key (43 chars but not valid base64url) & Hysteria2 port 65536 rejected.
+    final badReality = _base(NodeProto.vless)
+      ..sec = NodeSec.reality
+      ..realityPublicKey = '!' * 43;
+    expect(badReality.problem, contains('REALITY'));
+    final badHop = _base(NodeProto.hysteria2)..hopPorts = '65536';
+    expect(badHop.problem, contains('65535'));
+    final badHopRange = _base(NodeProto.hysteria2)..hopPorts = '30000-20000';
+    expect(badHopRange.problem, contains('65535'));
 
     final ovpnWithAuth = visibleNodeFormPaths({'type': 'openvpn', 'tls-auth': _ovpnStaticKey});
     expect(ovpnWithAuth, containsAll(['tls-auth', 'key-direction']));

@@ -1021,7 +1021,7 @@ class AppState extends ChangeNotifier {
       name = g.now;
     }
     final n = name == null ? null : nodeByName[name];
-    if (n == null || n.engine != engineAuto || n.xrayOutbound == null || runsOnXray(n)) return;
+    if (n == null || n.engine != engineAuto || !canRunOnXray(n) || runsOnXray(n)) return;
     final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
     if ((d ?? -1) <= 0) await _autoEngine([name]);
   }

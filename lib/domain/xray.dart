@@ -141,6 +141,13 @@ String? _bandwidth(Object? v) {
 XrayOutbound? xrayOutboundFromMihomo(ProxyMap p) {
   if (hasDialerProxy(p)) return null;
   if (p['type'] == 'wireguard') return xrayWireguardFromMihomo(p);
+  if (p['type'] == 'hysteria2') {
+    try {
+      return xrayHysteria2FromMihomo(p);
+    } on FormatException {
+      return null;
+    }
+  }
   try {
     final link = exportShareLink(p);
     if (link.link == null || link.lostFields.isNotEmpty) return null;
@@ -164,9 +171,9 @@ XrayOutbound? xrayWireguardFromMihomo(ProxyMap p) {
   final sk = '${p['private-key'] ?? ''}'.trim();
   final pk = '${p['public-key'] ?? ''}'.trim();
   final ip = '${p['ip'] ?? ''}'.trim();
-  if (server.isEmpty || port == null || sk.isEmpty || pk.isEmpty || ip.isEmpty) return null;
-  String cidr(String v, int bits) => v.contains('/') ? v : '$v/$bits';
   final ipv6 = '${p['ipv6'] ?? ''}'.trim();
+  if (server.isEmpty || port == null || sk.isEmpty || pk.isEmpty || (ip.isEmpty && ipv6.isEmpty)) return null;
+  String cidr(String v, int bits) => v.contains('/') ? v : '$v/$bits';
   final allowed = p['allowed-ips'] is List
       ? [for (final a in p['allowed-ips'] as List) '$a']
       : const ['0.0.0.0/0', '::/0'];
@@ -177,7 +184,7 @@ XrayOutbound? xrayWireguardFromMihomo(ProxyMap p) {
     'protocol': 'wireguard',
     'settings': {
       'secretKey': sk,
-      'address': [cidr(ip, 32), if (ipv6.isNotEmpty) cidr(ipv6, 128)],
+      'address': [if (ip.isNotEmpty) cidr(ip, 32), if (ipv6.isNotEmpty) cidr(ipv6, 128)],
       'peers': [
         {
           'publicKey': pk,
@@ -268,6 +275,7 @@ XrayOutbound _vmess(String body) {
     if (str('sni').isNotEmpty) 'sni': str('sni'),
     if (str('alpn').isNotEmpty) 'alpn': str('alpn'),
     if (str('fp').isNotEmpty) 'fp': str('fp'),
+    if (str('pcs').isNotEmpty) 'pcs': str('pcs'),
     if (str('ech').isNotEmpty) 'ech': str('ech'),
     if (str('host').isNotEmpty) 'host': str('host'),
     if (str('path').isNotEmpty) 'path': str('path'),
@@ -673,23 +681,27 @@ class XrayEndpoint {
 }
 
 /// The mihomo proxy that stands for an Xray node.
-ProxyMap xraySocksProxy(String name, XrayEndpoint e) => {
+ProxyMap xraySocksProxy(String name, XrayEndpoint e, {bool udp = true}) => {
       'name': name,
       'type': 'socks5',
       'server': '127.0.0.1',
       'port': e.port,
       'username': e.user,
       'password': e.pass,
-      'udp': true,
+      'udp': udp,
     };
 
 /// The Xray config for the plugin: one socks inbound per node, routed to
 /// that node's outbound. Same shape as core/engine/xray_acceptance_test.go.
-Map<String, Object?> xrayPluginConfig(List<(XrayOutbound, XrayEndpoint)> nodes) {
+Map<String, Object?> xrayPluginConfig(List<(XrayOutbound, XrayEndpoint)> nodes) =>
+    xrayPluginConfigWithUdp([for (final (o, e) in nodes) (o, e, true)]);
+
+/// Like [xrayPluginConfig], honoring per-node UDP enablement on each inbound.
+Map<String, Object?> xrayPluginConfigWithUdp(List<(XrayOutbound, XrayEndpoint, bool)> nodes) {
   final inbounds = <Object?>[];
   final outbounds = <Object?>[];
   final rules = <Object?>[];
-  for (final (i, (o, e)) in nodes.indexed) {
+  for (final (i, (o, e, udp)) in nodes.indexed) {
     final n = i + 1;
     inbounds.add({
       'tag': 'in-$n',
@@ -698,7 +710,7 @@ Map<String, Object?> xrayPluginConfig(List<(XrayOutbound, XrayEndpoint)> nodes) 
       'protocol': 'socks',
       'settings': {
         'auth': 'password',
-        'udp': true,
+        'udp': udp,
         'ip': '127.0.0.1',
         'accounts': [
           {'user': e.user, 'pass': e.pass},

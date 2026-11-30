@@ -444,7 +444,8 @@ class ProfileRepo {
     return report;
   }
 
-  /// Node ids referenced by any selection or group addition (= "user data").
+  /// Node ids referenced by any selection, group addition, library pick, or
+  /// `dialer-proxy` chain (= "user data", protected from deletion on refresh).
   Future<Set<int>> _referencedNodeIds() async {
     final ids = <int>{};
     for (final s in await db.select(db.selections).get()) {
@@ -458,6 +459,22 @@ class ProfileRepo {
     // Picked into the library: keep it (as stale) if the subscription drops it.
     for (final p in await db.select(db.libraryPicks).get()) {
       ids.add(p.nodeId);
+    }
+    // Referenced as a chained front proxy (`dialer-proxy`): protect from refresh deletion.
+    final allNodes = await db.select(db.nodes).get();
+    final dialTargets = <String>{};
+    for (final n in allNodes) {
+      if (n.mihomoSpec == null) continue;
+      final dp = '${effectiveSpec(n)['dialer-proxy'] ?? ''}'.trim();
+      if (dp.isNotEmpty && !builtinOutbounds.contains(dp)) dialTargets.add(dp);
+    }
+    if (dialTargets.isNotEmpty) {
+      for (final n in allNodes) {
+        final name = (n.remark ?? n.upstreamName).trim();
+        if (dialTargets.contains(name) || dialTargets.contains(n.upstreamName.trim())) {
+          ids.add(n.id);
+        }
+      }
     }
     return ids;
   }
@@ -574,7 +591,7 @@ class ProfileRepo {
     final includedNames = {for (final n in included) n.remark ?? n.upstreamName};
     var frontier = [for (final n in included) _genNode(n)];
     List<Node>? allCandidateNodes;
-    for (var hop = 0; hop < 5 && frontier.isNotEmpty; hop++) {
+    while (frontier.isNotEmpty) {
       final wanted = <String>[];
       for (final gn in frontier) {
         final dp = '${gn.spec['dialer-proxy'] ?? ''}'.trim();
@@ -896,8 +913,24 @@ class ProfileRepo {
     ));
   }
 
-  Future<void> setRemark(int id, String? remark) => (db.update(db.nodes)..where((n) => n.id.equals(id)))
-      .write(NodesCompanion(remark: Value(remark == null || remark.trim().isEmpty ? null : remark.trim())));
+  Future<void> setRemark(int id, String? remark) => db.transaction(() async {
+        final existing = await node(id);
+        final nextRemark = (remark == null || remark.trim().isEmpty) ? null : remark.trim();
+        await (db.update(db.nodes)..where((n) => n.id.equals(id)))
+            .write(NodesCompanion(remark: Value(nextRemark)));
+        if (existing == null) return;
+        final oldName = (existing.remark ?? existing.upstreamName).trim();
+        final newName = (nextRemark ?? existing.upstreamName).trim();
+        if (oldName.isEmpty || newName.isEmpty || oldName == newName) return;
+        // Keep any `dialer-proxy` references pointing at this node intact.
+        for (final other in await db.select(db.nodes).get()) {
+          if (other.id == id || other.mihomoSpec == null) continue;
+          final eff = effectiveSpec(other);
+          if ('${eff['dialer-proxy'] ?? ''}'.trim() != oldName) continue;
+          final updated = Map<String, Object?>.from(eff)..['dialer-proxy'] = newName;
+          await saveNodeSpec(other.id, updated);
+        }
+      });
 
   /// Hidden from the 代理 page's node lists (F-PRX-6); still in the config.
   Future<void> setHidden(int id, bool v) =>
@@ -908,7 +941,13 @@ class ProfileRepo {
 
   /// All existing policy groups (of the active profile) and node names across
   /// the database that can serve as a `dialer-proxy` chain front.
-  Future<({List<String> groups, List<String> nodes})> availableDialerTargets({int? excludeNodeId}) async {
+  /// When [requireUdp] is true (e.g. WireGuard or OpenVPN over UDP), plain HTTP
+  /// proxies and nodes with `udp: false` are excluded because UDP handshakes
+  /// require a UDP-capable front proxy.
+  Future<({List<String> groups, List<String> nodes})> availableDialerTargets({
+    int? excludeNodeId,
+    bool requireUdp = false,
+  }) async {
     final active = await activeProfile();
     final groupNames = <String>[];
     if (active != null) {
@@ -935,6 +974,10 @@ class ProfileRepo {
     ];
     for (final n in sorted) {
       if (excludeNodeId != null && n.id == excludeNodeId) continue;
+      if (requireUdp) {
+        if (n.type.toLowerCase() == 'http') continue;
+        if (n.mihomoSpec != null && effectiveSpec(n)['udp'] == false) continue;
+      }
       final name = (n.remark ?? n.upstreamName).trim();
       if (name.isEmpty || builtinOutbounds.contains(name)) continue;
       if (seen.add(name)) nodeNames.add(name);
@@ -1130,6 +1173,9 @@ bool runsOnXray(Node n) {
 /// that carries more than mihomo's map can (xhttp extra, ...).
 const _xrayNeutralKeys = {'name', 'udp'};
 
+/// True when [n] currently has a valid Xray outbound (including after any user edits).
+bool canRunOnXray(Node n) => _xrayForEdits(n) != null;
+
 /// The Xray outbound that matches [edited] (the node's mihomo map after the
 /// user's change to [before]), or null when Xray cannot run it as edited —
 /// mihomo runs it then. Never the old outbound for a changed node: the plugin
@@ -1142,7 +1188,23 @@ XrayOutbound? xrayAfterEdit(ProxyMap before, ProxyMap edited, XrayOutbound store
       if (canonicalJson(before[k]) != canonicalJson(edited[k])) k,
   }..removeAll(_xrayNeutralKeys);
   if (changed.isEmpty) return stored;
-  return xrayOutboundFromMihomo(edited);
+  final rebuilt = xrayOutboundFromMihomo(edited);
+  if (rebuilt == null) return null;
+  // Preserve Xray-only REALITY parameters (`spiderX`, `mldsa65Verify`) that
+  // mihomo's map does not store, when the edited node keeps the same REALITY key.
+  final oldReality = (stored['streamSettings'] as Map?)?['realitySettings'] as Map?;
+  final newReality = (rebuilt['streamSettings'] as Map?)?['realitySettings'] as Map?;
+  if (oldReality != null &&
+      newReality != null &&
+      oldReality['publicKey'] == newReality['publicKey']) {
+    if (oldReality['spiderX'] != null && newReality['spiderX'] == null) {
+      newReality['spiderX'] = oldReality['spiderX'];
+    }
+    if (oldReality['mldsa65Verify'] != null && newReality['mldsa65Verify'] == null) {
+      newReality['mldsa65Verify'] = oldReality['mldsa65Verify'];
+    }
+  }
+  return rebuilt;
 }
 
 /// The outbound the plugin would run for [n] with the user's patch applied.

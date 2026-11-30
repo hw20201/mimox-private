@@ -56,9 +56,16 @@ const _tlsToggleTypes = {'vless', 'vmess', 'socks5', 'http'};
 const _alwaysTlsTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
 const _tlsAnyTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http'};
 const _echTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls'};
-const _udpTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'openvpn', 'socks5'};
+const _udpTypes = {'vless', 'vmess', 'trojan', 'ss', 'anytls', 'wireguard', 'socks5'};
 const _tfoTypes = {'vless', 'vmess', 'trojan', 'ss', 'anytls', 'openvpn', 'socks5', 'http'};
 const _ipVerTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'openvpn', 'socks5', 'http'};
+
+bool _requiresUdpFront(ProxyMap m) {
+  final t = '${m['type'] ?? ''}'.toLowerCase();
+  if (t == 'wireguard' || t == 'hysteria2' || t == 'tuic') return true;
+  if (t == 'openvpn') return '${m['proto'] ?? 'udp'}'.toLowerCase() != 'tcp';
+  return false;
+}
 
 bool _empty(Object? v) => v == null || v.toString().trim().isEmpty;
 
@@ -109,6 +116,7 @@ void pruneInconsistentNodeFields(ProxyMap m) {
     m.remove('fingerprint');
   } else if (_hasReality(m)) {
     m.remove('alpn');
+    if (_empty(m['client-fingerprint'])) m['client-fingerprint'] = 'chrome';
   }
   if (t == 'hysteria2' && (m['obfs']?.toString().isEmpty ?? true)) {
     m.remove('obfs-password');
@@ -703,11 +711,20 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         _yamlCtl.text = toYaml(_m);
       }
     }
-    _chainTargets = await s.repo.availableDialerTargets(excludeNodeId: widget.nodeId);
+    _chainTargets = await s.repo.availableDialerTargets(
+      excludeNodeId: widget.nodeId,
+      requireUdp: _requiresUdpFront(_m),
+    );
     if (mounted) setState(() => _loaded = true);
   }
 
   Future<void> _pickChainTarget(String ctlKey) async {
+    final targets = await ref.read(appStateProvider).repo.availableDialerTargets(
+      excludeNodeId: widget.nodeId,
+      requireUdp: _requiresUdpFront(_m),
+    );
+    if (!mounted) return;
+    setState(() => _chainTargets = targets);
     final cur = '${_m['dialer-proxy'] ?? ''}'.trim();
     final chosen = await showModalBottomSheet<String>(
       context: context,
@@ -793,6 +810,9 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
           (_get(m, f.path) ?? '') == '') {
         return tr('请填写「{0}」', [f.label]);
       }
+    }
+    if (_hasReality(m) && _empty(m['client-fingerprint'])) {
+      return tr('REALITY 节点必须设置 uTLS 浏览器指纹（如 chrome）');
     }
     // A front referenced by name lives elsewhere in the profile; stand in for
     // it so the core checks this node (the generator checks the name later).

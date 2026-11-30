@@ -18,10 +18,10 @@ bool looksLikeWireGuardConf(String text) {
 }
 
 /// Parses a WireGuard / AmneziaWG `.conf` INI document into a mihomo
-/// `type: wireguard` proxy map.
+/// `type: wireguard` proxy map (preserving multiple `[Peer]` sections cleanly).
 ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
   final iface = <String, String>{};
-  final peer = <String, String>{};
+  final peers = <Map<String, String>>[];
   var section = '';
 
   for (final rawLine in const LineSplitter().convert(text)) {
@@ -32,6 +32,7 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
     final secMatch = RegExp(r'^\[([^\]]+)\]$').firstMatch(trimmed);
     if (secMatch != null) {
       section = secMatch.group(1)!.trim().toLowerCase();
+      if (section == 'peer') peers.add(<String, String>{});
       continue;
     }
     final eq = trimmed.indexOf('=');
@@ -44,24 +45,50 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
     if (val.isEmpty) continue;
     if (section == 'interface') {
       iface[key] = val;
-    } else if (section == 'peer' && !peer.containsKey(key)) {
-      peer[key] = val;
+    } else if (section == 'peer' && peers.isNotEmpty) {
+      peers.last[key] = val;
     }
   }
 
   final privKey = iface['privatekey'] ?? '';
-  final pubKey = peer['publickey'] ?? '';
-  final endpoint = peer['endpoint'] ?? '';
   if (privKey.isEmpty) {
     throw FormatException(tr('WireGuard 配置缺少 PrivateKey'));
   }
-  if (pubKey.isEmpty) {
+  if (peers.isEmpty) {
     throw FormatException(tr('WireGuard 配置缺少 PublicKey'));
   }
-  if (endpoint.isEmpty) {
-    throw FormatException(tr('WireGuard 配置缺少 Endpoint'));
+
+  final parsedPeers = <Map<String, Object?>>[];
+  for (final peer in peers) {
+    final pubKey = peer['publickey'] ?? '';
+    final endpoint = peer['endpoint'] ?? '';
+    if (pubKey.isEmpty) {
+      throw FormatException(tr('WireGuard 配置缺少 PublicKey'));
+    }
+    if (endpoint.isEmpty) {
+      throw FormatException(tr('WireGuard 配置缺少 Endpoint'));
+    }
+    final (server, port) = _splitHostPort(endpoint);
+    final allowedIps = [
+      for (final a in (peer['allowedips'] ?? '').split(','))
+        if (a.trim().isNotEmpty) a.trim(),
+    ];
+    final keepalive = int.tryParse(peer['persistentkeepalive'] ?? '');
+    final reserved = _parseReserved(peer['reserved'] ?? iface['reserved']);
+    parsedPeers.add(<String, Object?>{
+      'server': server,
+      'port': port,
+      'public-key': pubKey,
+      if ((peer['presharedkey'] ?? '').isNotEmpty)
+        'pre-shared-key': peer['presharedkey'],
+      if (allowedIps.isNotEmpty)
+        'allowed-ips': allowedIps
+      else if (peers.length > 1)
+        'allowed-ips': const ['0.0.0.0/0', '::/0'],
+      'reserved': ?reserved,
+      if (keepalive != null && keepalive > 0) 'persistent-keepalive': keepalive,
+    });
   }
-  final (server, port) = _splitHostPort(endpoint);
 
   String? ipv4;
   String? ipv6;
@@ -86,13 +113,7 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
     for (final d in (iface['dns'] ?? '').split(','))
       if (d.trim().isNotEmpty) d.trim(),
   ];
-  final allowedIps = [
-    for (final a in (peer['allowedips'] ?? '').split(','))
-      if (a.trim().isNotEmpty) a.trim(),
-  ];
   final mtu = int.tryParse(iface['mtu'] ?? '');
-  final keepalive = int.tryParse(peer['persistentkeepalive'] ?? '');
-  final reserved = _parseReserved(peer['reserved'] ?? iface['reserved']);
 
   // AmneziaWG obfuscation parameters (natively supported by mihomo v1.19+).
   final awg = <String, Object?>{};
@@ -101,25 +122,49 @@ ProxyMap parseWireGuardConf(String text, {String? fallbackName}) {
     if (v != null) awg[k] = v;
   }
 
+  final first = parsedPeers.first;
+  final firstServer = '${first['server']}';
   final name = (fallbackName != null && fallbackName.trim().isNotEmpty)
       ? fallbackName.trim()
-      : 'WireGuard ($server)';
+      : 'WireGuard ($firstServer)';
 
+  if (parsedPeers.length > 1) {
+    return <String, Object?>{
+      'name': name,
+      'type': 'wireguard',
+      'server': firstServer,
+      'port': first['port'],
+      'private-key': privKey,
+      'ip': ?ipv4,
+      'ipv6': ?ipv6,
+      'peers': parsedPeers,
+      if (mtu != null && mtu > 0) 'mtu': mtu,
+      if (dns.isNotEmpty) ...{
+        'dns': dns,
+        'remote-dns-resolve': true,
+      },
+      if (awg.isNotEmpty) 'amnezia-wg-option': awg,
+      'udp': true,
+    };
+  }
+
+  // Single peer: use `peers:` when non-default allowed-ips are present? No:
+  // mihomo reads flat single-peer fields cleanly (and Xray maps them 1:1).
   return <String, Object?>{
     'name': name,
     'type': 'wireguard',
-    'server': server,
-    'port': port,
+    'server': firstServer,
+    'port': first['port'],
     'private-key': privKey,
-    'public-key': pubKey,
+    'public-key': first['public-key'],
     'ip': ?ipv4,
     'ipv6': ?ipv6,
-    if ((peer['presharedkey'] ?? '').isNotEmpty)
-      'pre-shared-key': peer['presharedkey'],
-    if (allowedIps.isNotEmpty) 'allowed-ips': allowedIps,
-    'reserved': ?reserved,
+    if (first['pre-shared-key'] != null) 'pre-shared-key': first['pre-shared-key'],
+    if (first['allowed-ips'] != null) 'allowed-ips': first['allowed-ips'],
+    if (first['reserved'] != null) 'reserved': first['reserved'],
     if (mtu != null && mtu > 0) 'mtu': mtu,
-    if (keepalive != null && keepalive > 0) 'persistent-keepalive': keepalive,
+    if (first['persistent-keepalive'] != null)
+      'persistent-keepalive': first['persistent-keepalive'],
     if (dns.isNotEmpty) ...{
       'dns': dns,
       'remote-dns-resolve': true,

@@ -209,13 +209,31 @@ func Validate(homeDir string, configYAML []byte) error {
 	if err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
 	}
-	if err := xrayplug.Validate(x); err != nil {
+	if err := xrayplug.ValidateWithBinary(defaultXrayBin(), x); err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
 	}
 	if _, err := extractSelections(configYAML); err != nil {
 		return err
 	}
 	return nil
+}
+
+func defaultXrayBin() string {
+	if current.XrayBin != "" {
+		return current.XrayBin
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	dir := filepath.Dir(exe)
+	for _, name := range []string{"xray.exe", "xray", "libxray.so"} {
+		cand := filepath.Join(dir, name)
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return ""
 }
 
 // CloseConnections closes all active tracked connections (e.g. on Android

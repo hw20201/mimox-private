@@ -52,6 +52,12 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   }
 
   Future<void> _pickChainTarget() async {
+    final targets = await ref
+        .read(appStateProvider)
+        .repo
+        .availableDialerTargets(requireUdp: d.requiresUdpFront);
+    if (!mounted) return;
+    setState(() => _chainTargets = targets);
     final chosen = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
@@ -754,7 +760,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
           if (d.proto == NodeProto.wireguard) _group('WireGuard', _wireguard()),
           if (d.proto == NodeProto.openvpn) _group('OpenVPN', _openvpn()),
-          if (d.proto != NodeProto.http)
+          if (d.udpConfigurable)
             SettingsGroup(
               children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
             ),

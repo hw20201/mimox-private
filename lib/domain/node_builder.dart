@@ -224,6 +224,21 @@ class NodeDraft {
       hasBuiltinTls(proto) || (netsOf(proto).isNotEmpty && sec == NodeSec.tls);
   bool get usesReality => netsOf(proto).isNotEmpty && sec == NodeSec.reality;
 
+  /// Protocols whose `udp` toggle actually takes effect on the running core
+  /// (HTTP has no UDP; Hysteria2 / TUIC / OpenVPN always carry UDP in mihomo).
+  bool get udpConfigurable =>
+      proto != NodeProto.http &&
+      proto != NodeProto.hysteria2 &&
+      proto != NodeProto.tuic &&
+      proto != NodeProto.openvpn;
+
+  /// True when the outer handshake requires UDP (so an HTTP front cannot chain it).
+  bool get requiresUdpFront =>
+      proto == NodeProto.wireguard ||
+      proto == NodeProto.hysteria2 ||
+      proto == NodeProto.tuic ||
+      (proto == NodeProto.openvpn && ovpnProto != 'tcp');
+
   /// Skipping TLS certificate verification is only supported by mihomo (Xray
   /// removed allowInsecure and requires pinned SHA-256 instead). Hiding /
   /// clearing it whenever mihomo cannot run the node prevents zero-core dead ends.
@@ -350,8 +365,11 @@ class NodeDraft {
         if (wgPreSharedKey.trim().isNotEmpty && !_wgKey(wgPreSharedKey)) {
           return tr('预共享密钥应是 WireGuard 密钥（44 位 Base64）');
         }
-        if (!_ip(wgAddress4, v6: false)) return tr('本机 IPv4 地址不对，例如 10.0.0.2');
-        if (wgAddress6.trim().isNotEmpty && !_ip(wgAddress6, v6: true)) {
+        final hasV4 = wgAddress4.trim().isNotEmpty;
+        final hasV6 = wgAddress6.trim().isNotEmpty;
+        if (!hasV4 && !hasV6) return tr('请填写本机 IPv4 或 IPv6 地址，例如 10.0.0.2');
+        if (hasV4 && !_ip(wgAddress4, v6: false)) return tr('本机 IPv4 地址不对，例如 10.0.0.2');
+        if (hasV6 && !_ip(wgAddress6, v6: true)) {
           return tr('本机 IPv6 地址不对');
         }
         if (wgReserved.trim().isNotEmpty && _reserved == null) {
@@ -406,7 +424,7 @@ class NodeDraft {
       }
     }
     if (usesReality) {
-      if (realityPublicKey.trim().length != 43) return tr('REALITY 公钥应是 43 个字符');
+      if (!_realityKey(realityPublicKey)) return tr('REALITY 公钥应是 43 位 Base64URL（32 字节 X25519 公钥）');
       if (!RegExp(r'^[0-9a-fA-F]{0,16}$').hasMatch(realityShortId.trim()) ||
           realityShortId.trim().length.isOdd) {
         return tr('Short ID 是 0–16 位偶数长度的十六进制');
@@ -420,9 +438,8 @@ class NodeDraft {
       }
     }
     if (proto == NodeProto.hysteria2) {
-      if (hopPorts.trim().isNotEmpty &&
-          !RegExp(r'^\d+(-\d+)?(,\d+(-\d+)?)*$').hasMatch(hopPorts.replaceAll(' ', ''))) {
-        return tr('跳跃端口写成 20000-30000 或 443,8443');
+      if (hopPorts.trim().isNotEmpty && !_validPortSpec(hopPorts)) {
+        return tr('跳跃端口写成 20000-30000 或 443,8443（范围 1–65535）');
       }
       // Salamander's PSK is at least 4 bytes (Xray finalmask/salamander).
       if (obfsPassword.isNotEmpty && utf8.encode(obfsPassword).length < 4) {
@@ -464,6 +481,31 @@ class NodeDraft {
     if (RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(t)) return true;
     final b = _tryBase64(t);
     return b != null && b.length == 32;
+  }
+
+  static bool _realityKey(String k) {
+    final t = k.trim();
+    if (t.length != 43 || !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(t)) return false;
+    try {
+      return base64Url.decode(base64Url.normalize(t)).length == 32;
+    } on FormatException {
+      return false;
+    }
+  }
+
+  static bool _validPortSpec(String raw) {
+    final clean = raw.replaceAll(' ', '');
+    if (!RegExp(r'^\d+(-\d+)?(,\d+(-\d+)?)*$').hasMatch(clean)) return false;
+    for (final seg in clean.split(',')) {
+      final parts = seg.split('-');
+      final a = int.tryParse(parts[0]);
+      if (a == null || a < 1 || a > 65535) return false;
+      if (parts.length == 2) {
+        final b = int.tryParse(parts[1]);
+        if (b == null || b < 1 || b > 65535 || b < a) return false;
+      }
+    }
+    return true;
   }
 
   static bool _ip(String v, {required bool v6}) {
@@ -662,7 +704,7 @@ class NodeDraft {
           'private-key': wgPrivateKey.trim(),
           'public-key': wgPeerPublicKey.trim(),
           if (wgPreSharedKey.trim().isNotEmpty) 'pre-shared-key': wgPreSharedKey.trim(),
-          'ip': wgAddress4.trim().split('/').first,
+          if (wgAddress4.trim().isNotEmpty) 'ip': wgAddress4.trim().split('/').first,
           if (wgAddress6.trim().isNotEmpty) 'ipv6': wgAddress6.trim().split('/').first,
           'allowed-ips': _allowed,
           if (_reserved != null) 'reserved': _reserved,
@@ -694,9 +736,7 @@ class NodeDraft {
           if (username.trim().isNotEmpty) 'username': username.trim(),
           if (password.isNotEmpty) 'password': password,
           if (ovpnMtu.trim().isNotEmpty) 'mtu': int.parse(ovpnMtu.trim()),
-          'remote-dns-resolve': true,
-          'dns': ['1.1.1.1', '8.8.8.8'],
-          'udp': udp,
+          'udp': true,
         },
       NodeProto.socks5 => {
           ...base,
@@ -724,7 +764,10 @@ class NodeDraft {
         'protocol': 'wireguard',
         'settings': {
           'secretKey': wgPrivateKey.trim(),
-          'address': [_cidr(wgAddress4, 32), if (wgAddress6.trim().isNotEmpty) _cidr(wgAddress6, 128)],
+          'address': [
+            if (wgAddress4.trim().isNotEmpty) _cidr(wgAddress4, 32),
+            if (wgAddress6.trim().isNotEmpty) _cidr(wgAddress6, 128),
+          ],
           'peers': [
             {
               'publicKey': wgPeerPublicKey.trim(),
