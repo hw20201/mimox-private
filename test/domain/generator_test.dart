@@ -190,16 +190,20 @@ void main() {
     expect(t.rules.last, 'MATCH,$mainGroup');
   });
 
-  test('default DNS follows system without hardcoded mainland DoH and protects overseas CDNs', () {
+  test('default DNS keeps system for proxy endpoints and CN DoH for domestic apps', () {
     final dns = defaultDns();
     expect(dns['respect-rules'], isTrue);
     expect(dns['fake-ip-filter-mode'], 'rule');
     expect(dns['fake-ip-filter'], containsAll(['DOMAIN-SUFFIX,google.cn,fake-ip', 'GEOSITE,cn,real-ip', 'MATCH,fake-ip']));
-    expect(dns['default-nameserver'], ['system']);
+    expect(dns['default-nameserver'], ['223.5.5.5', '119.29.29.29', 'system']);
     expect(dns['proxy-server-nameserver'], ['system']);
-    expect(dns['direct-nameserver'], ['system']);
-    expect(dns['nameserver'], ['system']);
+    expect(dns['direct-nameserver'], ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']);
+    expect(dns['nameserver'], ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']);
     expect(dns['fallback'], isNotEmpty);
+    final scoped = defaultDnsWithProxyServerNameservers(['https://1.1.1.1/dns-query']);
+    expect(scoped['proxy-server-nameserver'], ['https://1.1.1.1/dns-query']);
+    expect(scoped['direct-nameserver'], ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']);
+    expect(scoped['nameserver'], ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']);
     final ff = dns['fallback-filter'] as Map;
     expect(ff['ipcidr'], contains('203.208.32.0/19'));
     expect(ff['domain'], containsAll(['+.google.cn', '+.googleapis.cn', '+.xn--ngstr-lra8j.com']));

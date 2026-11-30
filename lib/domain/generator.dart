@@ -550,12 +550,17 @@ Map<String, Object?> dnsPresetConfig(DnsPreset preset, {bool ipv6 = true}) {
   };
   switch (preset) {
     case DnsPreset.system:
+      // Proxy server endpoints follow OS / router DNS (`system`) so flipped
+      // routers and overseas networks never race against mainland DoH, while
+      // domestic `direct-nameserver` / `nameserver` keep battle-tested mainland
+      // DoH so WeChat / Xiaohongshu / Weibo CDNs stay fast and immune to
+      // Android carrier UDP/53 glitches or roaming-SIM overseas CDN routing.
       return {
         ...base,
-        'default-nameserver': ['system'],
+        'default-nameserver': ['223.5.5.5', '119.29.29.29', 'system'],
         'proxy-server-nameserver': ['system'],
-        'direct-nameserver': ['system'],
-        'nameserver': ['system'],
+        'direct-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+        'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
         'fallback': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
         'fallback-filter': _defaultFallbackFilter,
       };
@@ -579,6 +584,18 @@ Map<String, Object?> dnsPresetConfig(DnsPreset preset, {bool ipv6 = true}) {
       };
   }
 }
+
+/// Returns the default DNS map with ONLY `proxy-server-nameserver` replaced.
+/// Used by smart DNS auto-recovery so switching node-endpoint DNS never
+/// disrupts `direct-nameserver` / `nameserver` for domestic apps.
+Map<String, Object?> defaultDnsWithProxyServerNameservers(
+  List<String> proxyServerNameservers, {
+  bool ipv6 = true,
+}) =>
+    {
+      ...defaultDns(ipv6: ipv6),
+      'proxy-server-nameserver': List<String>.from(proxyServerNameservers),
+    };
 
 /// Default DNS (SPEC F-SET-2, P0): follows OS / router DNS (`system`) with
 /// overseas DoH fallback routed via proxy through `respect-rules`.

@@ -1124,7 +1124,15 @@ class AppState extends ChangeNotifier {
         applyPreset: (preset) async {
           if (preset != null) {
             triedPreset = true;
-            settings.dnsYaml = toYaml(dnsPresetConfig(preset, ipv6: settings.ipv6));
+            // Only change `proxy-server-nameserver` (node endpoint resolution);
+            // never overwrite `direct-nameserver` / `nameserver` so domestic
+            // apps (WeChat, Xiaohongshu, Weibo) are never routed to overseas CDNs.
+            final psn = switch (preset) {
+              DnsPreset.overseasDoh => const ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+              DnsPreset.cnDoh => const ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+              DnsPreset.system => const ['system'],
+            };
+            settings.dnsYaml = toYaml(defaultDnsWithProxyServerNameservers(psn, ipv6: settings.ipv6));
           } else {
             settings.dnsYaml = prevDnsYaml;
           }

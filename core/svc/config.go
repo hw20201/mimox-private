@@ -209,7 +209,7 @@ func BuildTunConfig(r TunRequest) ([]byte, error) {
 				"+.rednotecdn.com", "+.xhscdn.com", "+.xiaohongshu.com",
 				"+.sinaimg.cn", "+.weibo.com", "+.weibo.cn",
 			},
-			"nameserver": []string{"system"},
+			"nameserver": []string{"223.5.5.5", "119.29.29.29"},
 		},
 		"proxies": proxies,
 		"rules":   rules,
