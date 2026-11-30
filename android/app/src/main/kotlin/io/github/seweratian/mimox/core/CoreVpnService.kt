@@ -11,6 +11,7 @@ import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.ProxyInfo
@@ -103,6 +104,7 @@ class CoreVpnService : VpnService() {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var activeNetwork: Network? = null
+    private var lastSystemDns: String? = null
     /** The card's node (its group's choice), read every few seconds. */
     @Volatile private var cardNode: String? = null
     private var lastUp = 0L
@@ -372,6 +374,8 @@ class CoreVpnService : VpnService() {
         activeSecret = secret
         val sock = CoreProtocol.controllerSocket(this)
         sock.delete()
+        val cm = getSystemService(ConnectivityManager::class.java)
+        pushSystemDns(collectSystemDns(cm, runCatching { cm.activeNetwork }.getOrNull()), force = true)
         val err = NativeCore.nativeStart(
             CoreProtocol.homeDir(this).absolutePath,
             config.absolutePath,
@@ -487,6 +491,25 @@ class CoreVpnService : VpnService() {
 
     // --- network changes (SPEC F-RUN-9) ---
 
+    private fun collectSystemDns(cm: ConnectivityManager, network: Network?): String {
+        val lp = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() } ?: return ""
+        return formatLinkDns(lp)
+    }
+
+    private fun formatLinkDns(lp: LinkProperties): String =
+        lp.dnsServers
+            .mapNotNull { it.hostAddress?.trim() }
+            .filter { it.isNotEmpty() && it != TUN_DNS }
+            .distinct()
+            .joinToString(",")
+
+    /** Must run on [worker]. */
+    private fun pushSystemDns(servers: String, force: Boolean = false) {
+        if (!force && servers == lastSystemDns) return
+        lastSystemDns = servers
+        runCatching { NativeCore.nativeUpdateSystemDns(servers) }
+    }
+
     private fun registerNetworkCallback() {
         if (networkCallback != null) return
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -500,11 +523,20 @@ class CoreVpnService : VpnService() {
                 if (network != activeNetwork) update(network)
             }
 
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                if (activeNetwork == null || network == activeNetwork) {
+                    activeNetwork = network
+                    val dns = formatLinkDns(linkProperties)
+                    worker.execute { pushSystemDns(dns) }
+                }
+            }
+
             override fun onLost(network: Network) {
                 if (network == activeNetwork) {
                     activeNetwork = null
                     setUnderlyingNetworks(null)
                     worker.execute {
+                        pushSystemDns("")
                         if (coreRunning) runCatching { NativeCore.nativeCloseConnections() }
                     }
                 }
@@ -514,11 +546,11 @@ class CoreVpnService : VpnService() {
                 val switched = activeNetwork != null && activeNetwork != network
                 activeNetwork = network
                 setUnderlyingNetworks(arrayOf(network))
-                // SPEC F-RUN-9 / §6.1: close stale connections when switching networks.
-                if (switched) {
-                    worker.execute {
-                        if (coreRunning) runCatching { NativeCore.nativeCloseConnections() }
-                    }
+                val dns = collectSystemDns(cm, network)
+                // SPEC F-RUN-9 / §6.1: sync underlying DNS and close stale connections when switching networks.
+                worker.execute {
+                    pushSystemDns(dns)
+                    if (switched && coreRunning) runCatching { NativeCore.nativeCloseConnections() }
                 }
             }
         }

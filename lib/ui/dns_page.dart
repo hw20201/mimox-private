@@ -6,7 +6,7 @@ import 'package:yaml/yaml.dart';
 
 import 'mimo_dropdown.dart';
 import '../app/providers.dart';
-import '../domain/generator.dart' show defaultDns;
+import '../domain/generator.dart' show DnsPreset, defaultDns, dnsPresetConfig;
 import '../domain/yaml_writer.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
@@ -22,11 +22,31 @@ class DnsTunPage extends ConsumerStatefulWidget {
 class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   late final _dns = TextEditingController(
     text: ref.read(settingsProvider).dnsYaml ?? toYaml(defaultDns(ipv6: ref.read(settingsProvider).ipv6)),
-  );
+  )..addListener(_onDnsEdited);
   String? _dnsError;
+
+  void _onDnsEdited() {
+    if (mounted) setState(() {});
+  }
+
+  DnsPreset? _matchedPreset(bool ipv6) {
+    final text = _dns.text.trim();
+    for (final p in DnsPreset.values) {
+      if (text == toYaml(dnsPresetConfig(p, ipv6: ipv6)).trim()) return p;
+    }
+    return null;
+  }
+
+  void _applyPreset(DnsPreset preset, bool ipv6) {
+    setState(() {
+      _dnsError = null;
+      _dns.text = toYaml(dnsPresetConfig(preset, ipv6: ipv6));
+    });
+  }
 
   @override
   void dispose() {
+    _dns.removeListener(_onDnsEdited);
     _dns.dispose();
     super.dispose();
   }
@@ -81,6 +101,37 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
               st.dnsForce = v;
               await _reapply();
             },
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  tr('快速预设（点选后点「保存 DNS」生效）'),
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final entry in [
+                      (DnsPreset.system, tr('跟随系统 / 路由器（默认）')),
+                      (DnsPreset.cnDoh, tr('国内防劫持 DoH')),
+                      (DnsPreset.overseasDoh, tr('海外 DoH')),
+                    ])
+                      ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: _matchedPreset(st.ipv6) == entry.$1,
+                        onSelected: (_) => _applyPreset(entry.$1, st.ipv6),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),

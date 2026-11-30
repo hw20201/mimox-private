@@ -30,6 +30,9 @@ object NativeCore {
     /** Closes active connections after a network switch (SPEC F-RUN-9 / §6.1). */
     external fun nativeCloseConnections()
 
+    /** Pushes underlying network DNS servers (comma-separated IPs) into mihomo's system DNS resolver. */
+    external fun nativeUpdateSystemDns(servers: String)
+
     external fun nativeValidate(homeDir: String, configPath: String): String?
 
     /** Tools request file -> response file (core/tools/call.go). */

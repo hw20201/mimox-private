@@ -190,14 +190,21 @@ void main() {
     expect(t.rules.last, 'MATCH,$mainGroup');
   });
 
-  test('default DNS, sniffer, and TUN dns-hijack protect overseas CDNs and Google Translate/Play', () {
+  test('default DNS follows system without hardcoded mainland DoH and protects overseas CDNs', () {
     final dns = defaultDns();
     expect(dns['respect-rules'], isTrue);
-    expect(dns['direct-nameserver'], isNotEmpty);
+    expect(dns['default-nameserver'], ['system']);
+    expect(dns['proxy-server-nameserver'], ['system']);
+    expect(dns['direct-nameserver'], ['system']);
+    expect(dns['nameserver'], ['system']);
     expect(dns['fallback'], isNotEmpty);
     final ff = dns['fallback-filter'] as Map;
     expect(ff['ipcidr'], contains('203.208.32.0/19'));
     expect(ff['domain'], containsAll(['+.google.cn', '+.googleapis.cn', '+.xn--ngstr-lra8j.com']));
+    final cn = dnsPresetConfig(DnsPreset.cnDoh);
+    expect(cn['proxy-server-nameserver'], ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query']);
+    final overseas = dnsPresetConfig(DnsPreset.overseasDoh);
+    expect(overseas['proxy-server-nameserver'], ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']);
     final sniffer = defaultSniffer();
     expect(sniffer['override-destination'], isTrue);
     expect(((sniffer['sniff'] as Map)['TLS'] as Map)['override-destination'], isTrue);
@@ -230,6 +237,24 @@ void main() {
       final r = generateConfig(GenInput(nodes: nodes, groups: t.groups, rules: t.rules, ruleProviders: t.ruleProviders));
       expect(r.ok, isTrue, reason: '${r.errors}');
       await expectValid(r.yaml!);
+    });
+
+    test('every DNS preset validates in real mihomo', () async {
+      final nodes = [node(1, 'US')];
+      final t = buildTemplate(RuleTemplate.bypassCn, nodes);
+      for (final preset in DnsPreset.values) {
+        final r = generateConfig(
+          GenInput(
+            nodes: nodes,
+            groups: t.groups,
+            rules: t.rules,
+            ruleProviders: t.ruleProviders,
+            managed: ManagedSettings(dns: dnsPresetConfig(preset)),
+          ),
+        );
+        expect(r.ok, isTrue, reason: '$preset: ${r.errors}');
+        await expectValid(r.yaml!);
+      }
     });
 
     test('fine-grained DustinWin template validates in real mihomo', () async {

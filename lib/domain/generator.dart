@@ -477,42 +477,98 @@ Map<String, Object?> defaultSniffer() => {
       'skip-domain': ['Mijia Cloud', '+.push.apple.com'],
     };
 
-/// Default DNS (SPEC F-SET-2, P0): fake-ip with mainland DoH for direct/bootstrap
-/// and overseas DoH fallback (routed via proxy through respect-rules) so CN
-/// DNS pollution or Google CN IPs (203.208.32.0/19) never hijack overseas apps.
-Map<String, Object?> defaultDns({bool ipv6 = true}) => {
-      'enable': true,
-      'ipv6': ipv6,
-      'enhanced-mode': 'fake-ip',
-      'fake-ip-range': '198.18.0.1/16',
-      'fake-ip-filter': [
-        '*.lan', '*.local', '*.localdomain', '+.msftconnecttest.com', '+.msftncsi.com',
-        'time.*.com', 'ntp.*.com', '+.pool.ntp.org', '+.stun.*.*', '+.stun.*.*.*', 'localhost.ptlogin2.qq.com',
-      ],
-      'respect-rules': true,
-      'default-nameserver': ['223.5.5.5', '119.29.29.29'],
-      // Include `system` so routers that already provide clean overseas DNS
-      // (or overseas networks) resolve proxy endpoints cleanly instead of
-      // being forced solely through mainland DNS servers.
-      'proxy-server-nameserver': ['system', 'https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
-      'direct-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
-      'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
-      'fallback': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
-      'fallback-filter': {
-        'geoip': true,
-        'geoip-code': 'CN',
-        'ipcidr': ['240.0.0.0/4', '0.0.0.0/32', '203.208.32.0/19'],
-        'domain': [
-          '+.google.com',
-          '+.google.cn',
-          '+.g.cn',
-          '+.googleapis.com',
-          '+.googleapis.cn',
-          '+.xn--ngstr-lra8j.com',
-          '+.gvt1.com',
-        ],
-      },
-    };
+/// Built-in DNS presets offered in the DNS settings page.
+enum DnsPreset {
+  /// Follow OS / router DNS (Windows adapters, Android LinkProperties via
+  /// UpdateSystemDNS) with overseas DoH fallback routed via proxy. Avoids
+  /// hardcoding mainland DoH servers that can poison endpoints behind a
+  /// flipped router or on overseas networks.
+  system,
+
+  /// Mainland China encrypted DoH (AliDNS / DNSPod) for ISPs that hijack
+  /// plaintext UDP/53 DNS, with overseas DoH fallback routed via proxy.
+  cnDoh,
+
+  /// Pure overseas encrypted DoH (Cloudflare / Google) for overseas networks
+  /// or routers where 1.1.1.1 / 8.8.8.8 are directly reachable.
+  overseasDoh,
+}
+
+const _defaultFakeIpFilter = [
+  '*.lan',
+  '*.local',
+  '*.localdomain',
+  '+.msftconnecttest.com',
+  '+.msftncsi.com',
+  'time.*.com',
+  'ntp.*.com',
+  '+.pool.ntp.org',
+  '+.stun.*.*',
+  '+.stun.*.*.*',
+  'localhost.ptlogin2.qq.com',
+];
+
+const _defaultFallbackFilter = {
+  'geoip': true,
+  'geoip-code': 'CN',
+  'ipcidr': ['240.0.0.0/4', '0.0.0.0/32', '203.208.32.0/19'],
+  'domain': [
+    '+.google.com',
+    '+.google.cn',
+    '+.g.cn',
+    '+.googleapis.com',
+    '+.googleapis.cn',
+    '+.xn--ngstr-lra8j.com',
+    '+.gvt1.com',
+  ],
+};
+
+/// Builds a mihomo `dns:` map for [preset].
+Map<String, Object?> dnsPresetConfig(DnsPreset preset, {bool ipv6 = true}) {
+  final base = <String, Object?>{
+    'enable': true,
+    'ipv6': ipv6,
+    'enhanced-mode': 'fake-ip',
+    'fake-ip-range': '198.18.0.1/16',
+    'fake-ip-filter': List<String>.from(_defaultFakeIpFilter),
+    'respect-rules': true,
+  };
+  switch (preset) {
+    case DnsPreset.system:
+      return {
+        ...base,
+        'default-nameserver': ['system'],
+        'proxy-server-nameserver': ['system'],
+        'direct-nameserver': ['system'],
+        'nameserver': ['system'],
+        'fallback': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+        'fallback-filter': _defaultFallbackFilter,
+      };
+    case DnsPreset.cnDoh:
+      return {
+        ...base,
+        'default-nameserver': ['223.5.5.5', '119.29.29.29'],
+        'proxy-server-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+        'direct-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+        'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+        'fallback': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+        'fallback-filter': _defaultFallbackFilter,
+      };
+    case DnsPreset.overseasDoh:
+      return {
+        ...base,
+        'default-nameserver': ['1.1.1.1', '8.8.8.8'],
+        'proxy-server-nameserver': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+        'direct-nameserver': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+        'nameserver': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+      };
+  }
+}
+
+/// Default DNS (SPEC F-SET-2, P0): follows OS / router DNS (`system`) with
+/// overseas DoH fallback routed via proxy through `respect-rules`.
+Map<String, Object?> defaultDns({bool ipv6 = true}) =>
+    dnsPresetConfig(DnsPreset.system, ipv6: ipv6);
 
 bool _isTerminal(String rule) => rule.trim().toUpperCase().startsWith('MATCH,');
 

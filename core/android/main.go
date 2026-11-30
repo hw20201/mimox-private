@@ -112,6 +112,11 @@ func mimoxCloseConnections() {
 	engine.CloseConnections()
 }
 
+//export mimoxUpdateSystemDns
+func mimoxUpdateSystemDns(servers *C.char) {
+	engine.UpdateSystemDNS(C.GoString(servers))
+}
+
 //export mimoxVersion
 func mimoxVersion() *C.char {
 	return C.CString(engine.Version())

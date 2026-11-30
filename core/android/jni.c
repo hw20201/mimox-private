@@ -112,6 +112,12 @@ JNIEXPORT void JNICALL NATIVE(nativeCloseConnections)(JNIEnv *env, jobject thiz)
     mimoxCloseConnections();
 }
 
+JNIEXPORT void JNICALL NATIVE(nativeUpdateSystemDns)(JNIEnv *env, jobject thiz, jstring servers) {
+    char *s = dup_jstring(env, servers);
+    mimoxUpdateSystemDns(s);
+    free(s);
+}
+
 JNIEXPORT jstring JNICALL NATIVE(nativeVersion)(JNIEnv *env, jobject thiz) {
     return take_cstring(env, mimoxVersion());
 }

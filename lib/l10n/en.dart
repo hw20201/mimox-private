@@ -1370,4 +1370,9 @@ const en = <String, String>{
   '请填写本机 IPv4 或 IPv6 地址，例如 10.0.0.2': 'Enter a local IPv4 or IPv6 address, e.g. 10.0.0.2',
   '内置 OpenVPN 暂不支持 {0} 服务端证书校验约束，为避免静默失效已拒绝导入': 'Built-in OpenVPN does not support {0} server certificate constraints; import refused to avoid silent bypass',
   'REALITY 节点必须设置 uTLS 浏览器指纹（如 chrome）': 'REALITY nodes require a uTLS browser fingerprint (e.g. chrome)',
+  // ---- DNS presets
+  '快速预设（点选后点「保存 DNS」生效）': 'Quick presets (tap "Save DNS" to apply)',
+  '跟随系统 / 路由器（默认）': 'Follow system / router (default)',
+  '国内防劫持 DoH': 'China anti-hijack DoH',
+  '海外 DoH': 'Overseas DoH',
 };
