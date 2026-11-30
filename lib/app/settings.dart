@@ -204,7 +204,7 @@ class AppSettings extends ChangeNotifier {
   }
 
   // ---- sniffer / TUN (F-SET-3)
-  bool get sniffer => _get('net.sniffer', false);
+  bool get sniffer => _get('net.sniffer', true);
   set sniffer(bool v) => _set('net.sniffer', v);
   String get tunStack => _get('tun.stack', 'gvisor');
   set tunStack(String v) => _set('tun.stack', v);

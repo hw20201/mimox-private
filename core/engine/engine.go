@@ -291,7 +291,7 @@ func applyManaged(cfg *config.Config, opts Options) {
 		// Routing ::/0 into the TUN too, so IPv6 cannot leak around the VPN.
 		tun.Inet6Address = []netip.Prefix{androidTun6Prefix}
 		if len(tun.DNSHijack) == 0 {
-			tun.DNSHijack = []string{"any:53"}
+			tun.DNSHijack = []string{"any:53", "tcp://any:53"}
 		}
 		// Android VpnService fd always uses gVisor stack (SPEC #38): system and
 		// mixed stacks require a routable OS interface mihomo owns.

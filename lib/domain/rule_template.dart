@@ -60,6 +60,19 @@ TemplateOutput buildTemplate(RuleTemplate t, List<GenNode> nodes, {String testUr
         groups,
         const [
           'RULE-SET,private,DIRECT',
+          // Google & Play Store APK download CDNs: geosite:cn includes
+          // xn--ngstr-lra8j.com / googleapis.cn, which otherwise sends Play
+          // Store updates DIRECT to slow/broken mainland endpoints.
+          'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,$mainGroup',
+          'DOMAIN-SUFFIX,googleapis.cn,$mainGroup',
+          'DOMAIN-SUFFIX,googleapis.com,$mainGroup',
+          'DOMAIN-SUFFIX,gvt1.com,$mainGroup',
+          'DOMAIN-SUFFIX,gvt2.com,$mainGroup',
+          'DOMAIN-SUFFIX,gvt3.com,$mainGroup',
+          'DOMAIN-SUFFIX,ggpht.com,$mainGroup',
+          'DOMAIN-SUFFIX,googleusercontent.com,$mainGroup',
+          'DOMAIN-SUFFIX,google.com,$mainGroup',
+          'DOMAIN-SUFFIX,gstatic.com,$mainGroup',
           'RULE-SET,geolocation-!cn,$mainGroup',
           'RULE-SET,cn_domain,DIRECT',
           'RULE-SET,private_ip,DIRECT,no-resolve',

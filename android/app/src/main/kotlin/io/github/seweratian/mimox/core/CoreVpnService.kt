@@ -687,8 +687,9 @@ class CoreVpnService : VpnService() {
             .setContentIntent(openApp())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setWhen(System.currentTimeMillis())
             .setShowWhen(false)
-            .setCategory(Notification.CATEGORY_SERVICE)
+            .setSortKey("0000_mimox")
             .setVisibility(Notification.VISIBILITY_PUBLIC)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)

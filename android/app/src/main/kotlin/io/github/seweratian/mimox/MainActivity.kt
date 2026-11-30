@@ -451,29 +451,39 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Opens the system settings page directly for MimoX's control-card
-     * notification channel so users on HyperOS / ColorOS / OriginOS / HarmonyOS
-     * can disable unimportant-notification folding in one tap.
+     * Opens the system notification settings for MimoX so users on
+     * HyperOS / ColorOS / OriginOS / HarmonyOS can disable unimportant
+     * notification folding. On HyperOS / MIUI, the "通知过滤 / 重要通知"
+     * controls live on the app-level notification page rather than inside
+     * the sub-channel page.
      */
     private fun openNotificationSettings(): Boolean {
         runCatching { CoreVpnService.ensureNotificationChannels(this) }
-        val channelOk = runCatching {
-            startActivity(
-                Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
-                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CoreProtocol.CHANNEL_CARD)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.isSuccess
-        if (channelOk) return true
-        val appNotifyOk = runCatching {
-            startActivity(
-                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        }.isSuccess
-        if (appNotifyOk) return true
+        val openChannel = {
+            runCatching {
+                startActivity(
+                    Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                        .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CoreProtocol.CHANNEL_CARD)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.isSuccess
+        }
+        val openAppNotify = {
+            runCatching {
+                startActivity(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }.isSuccess
+        }
+        val primaryOk = if (vendor() == "xiaomi") {
+            openAppNotify() || openChannel()
+        } else {
+            openChannel() || openAppNotify()
+        }
+        if (primaryOk) return true
         return runCatching {
             startActivity(
                 Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)

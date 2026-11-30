@@ -124,8 +124,8 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
       if ((_cardMode ?? 'native') == 'native')
         ListTile(
           leading: icon(Icons.tune_rounded, Mimo.cyan),
-          title: Text(tr('防折叠 / 通知通道设置')),
-          subtitle: Text(tr('若被系统归入「不重要通知」或折叠，点此打开通知通道并关闭过滤 / 允许常驻')),
+          title: Text(tr('防折叠 / 通知设置')),
+          subtitle: Text(tr('若在澎湃 OS 等系统上跨夜被归入「更多通知」，长按卡片点「设为重要 / 移出更多通知」，或点此进通知设置关闭过滤即可永久置顶')),
           trailing: const Icon(Icons.open_in_new_rounded, size: 18),
           onTap: () => _core?.openNotificationSettings(),
         ),

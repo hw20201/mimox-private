@@ -79,7 +79,7 @@ void main() {
       expect(y.containsKey(k), isFalse, reason: k);
     }
     // TUN is app-owned (F-SET-3): parameters from settings, switch from the platform.
-    expect(y['tun'], {'enable': false, 'stack': 'gvisor', 'mtu': 9000});
+    expect(y['tun'], {'enable': false, 'stack': 'gvisor', 'mtu': 9000, 'dns-hijack': ['any:53', 'tcp://any:53']});
     expect(y['mixed-port'], 7891);
     expect(y['allow-lan'], false);
     expect(y['dns'], {'enable': true}, reason: 'non-managed extras are kept');
@@ -171,6 +171,24 @@ void main() {
     expect(main.members, contains(const NodeRef(2)));
     expect(auto.members, [const NodeRef(1)]);
     expect(t.rules.last, 'MATCH,$mainGroup');
+    // Google Play download CDN domains must precede cn_domain / cn_ip so Play Store updates never stall on CN CDN.
+    final cnDomainIdx = t.rules.indexOf('RULE-SET,cn_domain,DIRECT');
+    expect(t.rules.indexOf('DOMAIN-SUFFIX,xn--ngstr-lra8j.com,$mainGroup'), lessThan(cnDomainIdx));
+    expect(t.rules.indexOf('DOMAIN-SUFFIX,googleapis.cn,$mainGroup'), lessThan(cnDomainIdx));
+    expect(t.rules.indexOf('DOMAIN-SUFFIX,gvt1.com,$mainGroup'), lessThan(cnDomainIdx));
+  });
+
+  test('default DNS, sniffer, and TUN dns-hijack protect overseas CDNs and Play Store', () {
+    final dns = defaultDns();
+    expect(dns['respect-rules'], isTrue);
+    expect(dns['direct-nameserver'], isNotEmpty);
+    expect(dns['fallback'], isNotEmpty);
+    expect((dns['fallback-filter'] as Map)['ipcidr'], contains('203.208.32.0/19'));
+    final sniffer = defaultSniffer();
+    expect(sniffer['override-destination'], isTrue);
+    expect(((sniffer['sniff'] as Map)['TLS'] as Map)['override-destination'], isTrue);
+    expect(((sniffer['sniff'] as Map)['QUIC'] as Map)['override-destination'], isTrue);
+    expect(const ManagedSettings().sniffer, isTrue);
   });
 
   // Strongest check: the real mihomo accepts what we generate (SPEC §9).

@@ -51,7 +51,7 @@ class ManagedSettings {
     this.tunMtu = 9000,
     this.dns,
     this.dnsForce = false,
-    this.sniffer = false,
+    this.sniffer = true,
     this.advanced = const {},
   });
 
@@ -357,6 +357,7 @@ Map<String, Object?> managedLayer(Map<String, Object?> config, ManagedSettings m
       'enable': false,
       'stack': tun['stack'] ?? m.tunStack,
       'mtu': tun['mtu'] ?? m.tunMtu,
+      'dns-hijack': tun['dns-hijack'] ?? const ['any:53', 'tcp://any:53'],
     },
     for (final e in config.entries)
       if (!managedKeys.contains(e.key.toLowerCase())) e.key: e.value,
@@ -427,20 +428,23 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
   r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin));
 }
 
-/// F-SET-3 default sniffer.
+/// F-SET-3 default sniffer: restores hostnames from HTTP/TLS/QUIC and
+/// overrides stale/polluted destination IPs (matches v2rayNG sniffing).
 Map<String, Object?> defaultSniffer() => {
       'enable': true,
       'parse-pure-ip': true,
+      'override-destination': true,
       'sniff': {
         'HTTP': {'ports': [80, '8080-8880'], 'override-destination': true},
-        'TLS': {'ports': [443, 8443]},
-        'QUIC': {'ports': [443, 8443]},
+        'TLS': {'ports': [443, 8443], 'override-destination': true},
+        'QUIC': {'ports': [443, 8443], 'override-destination': true},
       },
       'skip-domain': ['Mijia Cloud', '+.push.apple.com'],
     };
 
-/// Default DNS (SPEC F-SET-2, P0): fake-ip with mainland DoH resolvers,
-/// which are reachable without a proxy. Editable in M3.
+/// Default DNS (SPEC F-SET-2, P0): fake-ip with mainland DoH for direct/bootstrap
+/// and overseas DoH fallback (routed via proxy through respect-rules) so CN
+/// DNS pollution or Google CN IPs (203.208.32.0/19) never hijack overseas apps.
 Map<String, Object?> defaultDns({bool ipv6 = true}) => {
       'enable': true,
       'ipv6': ipv6,
@@ -450,9 +454,17 @@ Map<String, Object?> defaultDns({bool ipv6 = true}) => {
         '*.lan', '*.local', '*.localdomain', '+.msftconnecttest.com', '+.msftncsi.com',
         'time.*.com', 'ntp.*.com', '+.pool.ntp.org', '+.stun.*.*', '+.stun.*.*.*', 'localhost.ptlogin2.qq.com',
       ],
+      'respect-rules': true,
       'default-nameserver': ['223.5.5.5', '119.29.29.29'],
-      'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
       'proxy-server-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+      'direct-nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+      'nameserver': ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+      'fallback': ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
+      'fallback-filter': {
+        'geoip': true,
+        'geoip-code': 'CN',
+        'ipcidr': ['240.0.0.0/4', '0.0.0.0/32', '203.208.32.0/19'],
+      },
     };
 
 bool _isTerminal(String rule) => rule.trim().toUpperCase().startsWith('MATCH,');
