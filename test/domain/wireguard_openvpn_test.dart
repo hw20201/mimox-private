@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/diagnostics.dart';
@@ -7,11 +7,31 @@ import 'package:mimox/domain/import_analyzer.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/openvpn.dart';
 import 'package:mimox/domain/wireguard_conf.dart';
-import 'package:mimox/domain/xray.dart';
+
+import '../data/m3_test.dart' show TestCore, hasCore;
+
+const _testCaPem = '-----BEGIN CERTIFICATE-----\nAQIDBA==\n-----END CERTIFICATE-----';
+const _testCertPem = '-----BEGIN CERTIFICATE-----\nBQYHCA==\n-----END CERTIFICATE-----';
+const _testKeyPem = '-----BEGIN PRIVATE KEY-----\nCQoLDA==\n-----END PRIVATE KEY-----';
+
+String get _testStaticKey =>
+    '-----BEGIN OpenVPN Static key V1-----\n'
+    '${List.filled(16, '0123456789abcdef0123456789abcdef').join('\n')}\n'
+    '-----END OpenVPN Static key V1-----';
+
+String get _testCryptV2Key =>
+    '-----BEGIN OpenVPN tls-crypt-v2 client key-----\n'
+    '${base64.encode(List.filled(300, 9))}\n'
+    '-----END OpenVPN tls-crypt-v2 client key-----';
+
+Future<void> _validateWithRealCore(String yaml) async {
+  if (!hasCore) return;
+  expect(await TestCore().validate(yaml), isNull);
+}
 
 void main() {
   group('WireGuard & AmneziaWG .conf import', () {
-    test('parses standard INI .conf with IPv4/IPv6, reserved, DNS, and AmneziaWG options', () {
+    test('parses standard INI .conf with IPv4/IPv6, reserved, DNS, and AmneziaWG options', () async {
       const conf = '''
 # Cloudflare WARP / AmneziaWG sample
 [Interface]
@@ -64,6 +84,18 @@ PersistentKeepalive = 25
         'h3': 1003,
         'h4': 1004,
       });
+
+      final gen = generateConfig(
+        GenInput(
+          nodes: [GenNode(id: 1, spec: n, displayName: 'AWG')],
+          groups: const [
+            GenGroup(name: 'Proxy', spec: {'type': 'select'}, members: [NodeRef(1)]),
+          ],
+          rules: const ['MATCH,Proxy'],
+        ),
+      );
+      expect(gen.ok, isTrue, reason: '${gen.errors}');
+      await _validateWithRealCore(gen.yaml!);
     });
 
     test('supports IPv6 bracketed Endpoint and base64 Reserved', () {
@@ -85,29 +117,33 @@ Reserved = AQID
     });
   });
 
-  group('OpenVPN .ovpn import, lowering, and redaction', () {
-    const validOvpn = '''
+  group('Native mihomo OpenVPN .ovpn import, validation, and redaction', () {
+    test('parses .ovpn with CHACHA20-POLY1305, comp-lzo, tls-auth + key-direction and passes real mihomo validate', () async {
+      final ovpn = '''
 client
 dev tun
 proto tcp-client
 remote vpn.example.com 443
 data-ciphers CHACHA20-POLY1305:AES-256-GCM:AES-128-GCM
-auth SHA256
-compress stub
+data-ciphers-fallback AES-256-CBC
+auth SHA384
+comp-lzo adaptive
+key-direction 1
+tun-mtu 1420
 <ca>
------BEGIN CERTIFICATE-----
-MIIBFAKECA
------END CERTIFICATE-----
+$_testCaPem
 </ca>
+<tls-auth>
+$_testStaticKey
+</tls-auth>
 <auth-user-pass>
 alice
 s3cr3t-ovpn
 </auth-user-pass>
 ''';
 
-    test('parses valid .ovpn via analyzeImport and lowers to socks5 + x-mimox-openvpn', () async {
-      expect(looksLikeOvpn(validOvpn), isTrue);
-      final items = analyzeImport(validOvpn);
+      expect(looksLikeOvpn(ovpn), isTrue);
+      final items = analyzeImport(ovpn);
       expect(items.length, 1);
       expect(items.first.kind, ImportKind.node);
       final node = items.first.node!;
@@ -115,14 +151,19 @@ s3cr3t-ovpn
       expect(node['server'], 'vpn.example.com');
       expect(node['port'], 443);
       expect(node['proto'], 'tcp');
-      expect(node['cipher'], 'AES-256-GCM');
-      expect(node['auth'], 'SHA256');
-      expect(node['compress'], 'stub');
+      expect(node['cipher'], 'CHACHA20-POLY1305');
+      expect(node['data-ciphers'], ['CHACHA20-POLY1305', 'AES-256-GCM', 'AES-128-GCM']);
+      expect(node['data-ciphers-fallback'], 'AES-256-CBC');
+      expect(node['auth'], 'SHA384');
+      expect(node['comp-lzo'], 'adaptive');
+      expect(node['key-direction'], '1');
+      expect(node['mtu'], 1420);
       expect(node['username'], 'alice');
       expect(node['password'], 's3cr3t-ovpn');
-      expect(node['ca'], contains('MIIBFAKECA'));
+      expect(node['ca'], contains('AQIDBA=='));
+      expect(node['tls-auth'], contains('0123456789abcdef'));
 
-      // Chainable with dialer-proxy just like any other node.
+      // Chainable with dialer-proxy just like any native mihomo proxy.
       node['dialer-proxy'] = 'DIRECT';
 
       final gen = generateConfig(
@@ -133,69 +174,160 @@ s3cr3t-ovpn
           ],
           rules: const ['MATCH,Proxy'],
         ),
-        openVpnEndpoints: const {7: XrayEndpoint(23456, 'u-ovpn', 'p-ovpn')},
       );
 
       expect(gen.ok, isTrue, reason: '${gen.errors}');
-      expect(gen.openVpnNodeIds, {7});
-      expect(gen.openVpnPlugin, isNotNull);
-      expect(gen.yaml, contains('x-mimox-openvpn:'));
-      expect(gen.yaml, contains('type: socks5'));
-      expect(gen.yaml, contains('port: 23456'));
+      expect(gen.yaml, contains('type: openvpn'));
+      expect(gen.yaml, isNot(contains('x-mimox-openvpn')));
       expect(gen.yaml, contains('dialer-proxy: DIRECT'));
 
-      // Diagnostics redaction MUST mask PEM blocks, password, and socksPass.
+      // Diagnostics redaction MUST mask PEM blocks, tls-auth static key, and password.
       final redacted = redactYamlSecrets(gen.yaml!);
-      expect(redacted, isNot(contains('MIIBFAKECA')));
+      expect(redacted, isNot(contains('AQIDBA==')));
+      expect(redacted, isNot(contains('0123456789abcdef')));
       expect(redacted, isNot(contains('s3cr3t-ovpn')));
-      expect(redacted, isNot(contains('p-ovpn')));
 
-      // Real compiled mimox-core.exe validates the generated config including x-mimox-openvpn!
-      final coreBin = File('build/core/mimox-core.exe');
-      if (coreBin.existsSync()) {
-        final dir = await Directory.systemTemp.createTemp('mimox-ovpn-core-');
-        addTearDown(() => dir.delete(recursive: true));
-        final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(gen.yaml!);
-        final r = await Process.run(coreBin.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
-        expect('${r.stdout}'.trim(), 'OK', reason: '${r.stdout}${r.stderr}');
-      }
+      // Real compiled mihomo v1.19.34 validates native OpenVPN outbound!
+      await _validateWithRealCore(gen.yaml!);
     });
 
-    test('gives clear preflight errors for unsupported .ovpn directives (tls-auth, dev tap, comp-lzo)', () {
-      const tlsAuthOvpn = '''
+    test('parses cert/key + tls-crypt and tls-crypt-v2 profiles and passes real mihomo validate', () async {
+      final cryptOvpn = '''
 client
 dev tun
-remote vpn.example.com 1194
-<tls-auth>
------BEGIN OpenVPN Static key V1-----
-deadbeef
------END OpenVPN Static key V1-----
-</tls-auth>
+proto udp
+remote vpn-crypt.example.com 1194
+cipher AES-128-CBC
+auth MD5
+<ca>
+$_testCaPem
+</ca>
+<cert>
+$_testCertPem
+</cert>
+<key>
+$_testKeyPem
+</key>
+<tls-crypt>
+$_testStaticKey
+</tls-crypt>
 ''';
-      final r1 = analyzeImport(tlsAuthOvpn);
-      expect(r1.single.kind, ImportKind.invalid);
-      expect(r1.single.error, contains('tls-auth'));
+      final cryptV2Ovpn = '''
+client
+dev tun
+proto udp
+remote vpn-v2.example.com 1194
+cipher AES-256-GCM
+auth SHA512
+<ca>
+$_testCaPem
+</ca>
+<cert>
+$_testCertPem
+</cert>
+<key>
+$_testKeyPem
+</key>
+<tls-crypt-v2>
+$_testCryptV2Key
+</tls-crypt-v2>
+''';
 
+      final n1 = parseOvpn(cryptOvpn, fallbackName: 'OVPN-Crypt');
+      final n2 = parseOvpn(cryptV2Ovpn, fallbackName: 'OVPN-CryptV2');
+      final gen = generateConfig(
+        GenInput(
+          nodes: [
+            GenNode(id: 1, spec: n1, displayName: 'OVPN-Crypt'),
+            GenNode(id: 2, spec: n2, displayName: 'OVPN-CryptV2'),
+          ],
+          groups: const [
+            GenGroup(name: 'Proxy', spec: {'type': 'select'}, members: [NodeRef(1), NodeRef(2)]),
+          ],
+          rules: const ['MATCH,Proxy'],
+        ),
+      );
+      expect(gen.ok, isTrue, reason: '${gen.errors}');
+      final redacted = redactYamlSecrets(gen.yaml!);
+      expect(redacted, isNot(contains('BQYHCA==')));
+      expect(redacted, isNot(contains('CQoLDA==')));
+      expect(redacted, isNot(contains(base64.encode(List.filled(300, 9)))));
+      await _validateWithRealCore(gen.yaml!);
+    });
+
+    test('gives clear preflight errors for invalid or mutually exclusive .ovpn directives', () {
+      // TAP mode not supported.
       const tapOvpn = '''
 client
 dev tap
 remote vpn.example.com 1194
+<ca>
+$_testCaPem
+</ca>
 auth-user-pass
 ''';
-      final r2 = analyzeImport(tapOvpn);
-      expect(r2.single.kind, ImportKind.invalid);
-      expect(r2.single.error, contains('TAP'));
+      final rTap = analyzeImport(tapOvpn);
+      expect(rTap.single.kind, ImportKind.invalid);
+      expect(rTap.single.error, contains('TAP'));
 
-      const lzoOvpn = '''
+      // Missing <ca>.
+      const noCaOvpn = '''
 client
 dev tun
 remote vpn.example.com 1194
-comp-lzo yes
 auth-user-pass
 ''';
-      final r3 = analyzeImport(lzoOvpn);
-      expect(r3.single.kind, ImportKind.invalid);
-      expect(r3.single.error, contains('LZO'));
+      final rNoCa = analyzeImport(noCaOvpn);
+      expect(rNoCa.single.kind, ImportKind.invalid);
+      expect(rNoCa.single.error, contains('<ca>'));
+
+      // Mutually exclusive tls-auth + tls-crypt.
+      final conflictOvpn = '''
+client
+dev tun
+remote vpn.example.com 1194
+<ca>
+$_testCaPem
+</ca>
+<tls-auth>
+$_testStaticKey
+</tls-auth>
+<tls-crypt>
+$_testStaticKey
+</tls-crypt>
+auth-user-pass
+''';
+      final rConflict = analyzeImport(conflictOvpn);
+      expect(rConflict.single.kind, ImportKind.invalid);
+      expect(rConflict.single.error, contains('tls-auth'));
+      expect(rConflict.single.error, contains('tls-crypt'));
+
+      // External file path rejected.
+      const extPathOvpn = '''
+client
+dev tun
+remote vpn.example.com 1194
+ca /etc/openvpn/ca.crt
+auth-user-pass
+''';
+      final rExt = analyzeImport(extPathOvpn);
+      expect(rExt.single.kind, ImportKind.invalid);
+      expect(rExt.single.error, contains('内联'));
+
+      // Unsupported cipher rejected.
+      const badCipherOvpn = '''
+client
+dev tun
+remote vpn.example.com 1194
+cipher BF-CBC
+<ca>
+$_testCaPem
+</ca>
+auth-user-pass
+''';
+      final rCipher = analyzeImport(badCipherOvpn);
+      expect(rCipher.single.kind, ImportKind.invalid);
+      expect(rCipher.single.error, contains('BF-CBC'));
     });
   });
 }

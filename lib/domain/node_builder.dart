@@ -17,8 +17,10 @@ import 'xray.dart';
 /// - trojan: network tcp / ws (+ v2ray-http-upgrade) / grpc (no http, no xhttp);
 ///   always TLS; REALITY on tcp and grpc.
 /// - hysteria2 (ports, hop-interval, obfs salamander), tuic, anytls, ss,
-///   wireguard (+ amnezia-wg-option), socks5, http.
-/// - openvpn: in-process pure-Go userspace OpenVPN bridge (`core/ovpnplug`).
+///   wireguard (+ amnezia-wg-option), openvpn (native `adapter/outbound/openvpn.go`:
+///   udp/tcp, 7 ciphers incl. CHACHA20-POLY1305, 5 HMAC auths, comp-lzo,
+///   inline PEM ca/cert/key, tls-auth + key-direction / tls-crypt / tls-crypt-v2,
+///   username/password, mtu), socks5, http.
 ///
 /// Xray v1.260327.0 (infra/conf):
 /// - transports raw / ws / httpupgrade / grpc / http (tcp headerType=http) / xhttp;
@@ -86,7 +88,7 @@ const httpMethods = ['', 'GET', 'POST', 'HEAD', 'PUT'];
 const tuicCongestion = ['bbr', 'cubic', 'new_reno'];
 const tuicUdpModes = ['native', 'quic'];
 const ovpnProtos = ['udp', 'tcp'];
-const ovpnCompresses = ['', 'stub', 'lzo-no'];
+const ovpnControlKeyTypes = ['', 'tls-auth', 'tls-crypt', 'tls-crypt-v2'];
 
 /// Transports a protocol can use (empty: the protocol has its own).
 List<NodeNet> netsOf(NodeProto p) => switch (p) {
@@ -158,12 +160,14 @@ class NodeDraft {
   String wgAwgJc = '', wgAwgJmin = '', wgAwgJmax = '', wgAwgS1 = '', wgAwgS2 = '';
   String wgAwgH1 = '', wgAwgH2 = '', wgAwgH3 = '', wgAwgH4 = '';
 
-  // openvpn (in-process pure-Go userspace bridge)
+  // openvpn (mihomo v1.19.34 native outbound)
   String ovpnProto = 'udp';
   String ovpnCipher = 'AES-256-GCM';
   String ovpnAuth = 'SHA256';
-  String ovpnCompress = '';
+  String ovpnCompLzo = '';
   String ovpnCa = '', ovpnCert = '', ovpnKey = '';
+  String ovpnControlKeyType = '', ovpnKeyDirection = '', ovpnControlKey = '';
+  String ovpnMtu = '';
 
   bool udp = true;
 
@@ -177,6 +181,7 @@ class NodeDraft {
     }
     if (!visionAllowed) vision = false;
     if (!usesTls) echEnable = false;
+    if (!insecureAllowed) insecure = false;
     if (proto == NodeProto.vmess && !vmessCiphers.contains(vmessCipher)) {
       vmessCipher = 'auto';
     }
@@ -184,13 +189,39 @@ class NodeDraft {
       if (!ovpnProtos.contains(ovpnProto)) ovpnProto = 'udp';
       if (!openVpnSupportedCiphers.contains(ovpnCipher)) ovpnCipher = 'AES-256-GCM';
       if (!openVpnSupportedAuths.contains(ovpnAuth)) ovpnAuth = 'SHA256';
-      if (!ovpnCompresses.contains(ovpnCompress)) ovpnCompress = '';
+      if (!openVpnCompLzoChoices.contains(ovpnCompLzo)) ovpnCompLzo = '';
+      if (!ovpnControlKeyTypes.contains(ovpnControlKeyType)) {
+        ovpnControlKeyType = '';
+      }
+      if (!openVpnKeyDirections.contains(ovpnKeyDirection)) {
+        ovpnKeyDirection = '';
+      }
+      if (ovpnControlKeyType != 'tls-auth') ovpnKeyDirection = '';
+      if (ovpnControlKeyType.isEmpty) ovpnControlKey = '';
     }
   }
 
   bool get usesTls =>
       hasBuiltinTls(proto) || (netsOf(proto).isNotEmpty && sec == NodeSec.tls);
   bool get usesReality => netsOf(proto).isNotEmpty && sec == NodeSec.reality;
+
+  /// Skipping TLS certificate verification is only supported by mihomo (Xray
+  /// removed allowInsecure and requires pinned SHA-256 instead). Hiding /
+  /// clearing it whenever mihomo cannot run the node prevents zero-core dead ends.
+  bool get insecureAllowed => usesTls && mihomoOk && pinSha256.trim().isEmpty;
+
+  /// Hostname available for ECH DNS query when explicit ECH fields are blank.
+  String get _echFallbackHost {
+    if (sni.trim().isNotEmpty) return sni.trim();
+    final s = server.trim();
+    if (s.isNotEmpty && InternetAddressLike.parse(s) == null) return s;
+    return '';
+  }
+
+  bool get _hasXrayEchSource =>
+      echConfig.trim().isNotEmpty ||
+      echQueryServerName.trim().isNotEmpty ||
+      _echFallbackHost.isNotEmpty;
 
   /// xtls-rprx-vision: VLESS over raw TCP with TLS or REALITY (both cores).
   bool get visionAllowed =>
@@ -228,7 +259,7 @@ class NodeDraft {
       case NodeProto.anytls:
         return tr('Xray 没有 {0} 出站', [proto.label]);
       case NodeProto.openvpn:
-        return tr('MimoX 只用内置 OpenVPN 桥接运行 OpenVPN 节点');
+        return tr('Xray 没有 {0} 出站', [proto.label]);
       case NodeProto.socks5:
       case NodeProto.http:
         return tr('MimoX 只用 mihomo 运行 {0} 节点', [proto.label]);
@@ -240,11 +271,7 @@ class NodeDraft {
     if (insecure && pinSha256.trim().isEmpty && usesTls) {
       return tr('Xray 已不支持跳过证书验证，可以改填证书指纹');
     }
-    if (usesTls &&
-        echEnable &&
-        echConfig.trim().isEmpty &&
-        echQueryServerName.trim().isEmpty &&
-        sni.trim().isEmpty) {
+    if (usesTls && echEnable && !_hasXrayEchSource && mihomoOk) {
       return tr('Xray 启用 ECH 时需要填写 SNI、ECH 查询域名或静态配置');
     }
     return null;
@@ -307,16 +334,33 @@ class NodeDraft {
           }
         }
       case NodeProto.openvpn:
-        final hasCertAuth = ovpnCa.trim().isNotEmpty &&
-            ovpnCert.trim().isNotEmpty &&
-            ovpnKey.trim().isNotEmpty;
-        final hasUserPass = username.trim().isNotEmpty && password.isNotEmpty;
-        if (!hasCertAuth && !hasUserPass) {
-          return tr('OpenVPN 需要填写「用户名 + 密码」或完整的「CA + 客户端证书 + 私钥」');
+        if (ovpnCa.trim().isEmpty || !looksLikePem(ovpnCa)) {
+          return tr('OpenVPN 需要填写有效的 CA 证书（PEM 格式）');
+        }
+        final hasCert = ovpnCert.trim().isNotEmpty;
+        final hasKey = ovpnKey.trim().isNotEmpty;
+        if (hasCert != hasKey) {
+          return tr('客户端证书（cert）和私钥（key）必须同时提供');
+        }
+        if (hasCert && (!looksLikePem(ovpnCert) || !looksLikePem(ovpnKey))) {
+          return tr('客户端证书或私钥不是有效的 PEM 格式');
+        }
+        if (!hasCert && username.trim().isEmpty) {
+          return tr('OpenVPN 需要填写「用户名」或「客户端证书 + 私钥」');
+        }
+        if (ovpnControlKeyType.isNotEmpty && ovpnControlKey.trim().isEmpty) {
+          return tr('请填写 {0} 密钥内容', [ovpnControlKeyType]);
+        }
+        final mtu = int.tryParse(ovpnMtu.trim());
+        if (ovpnMtu.trim().isNotEmpty && (mtu == null || mtu < 576 || mtu > 9000)) {
+          return tr('MTU 要在 576–9000 之间');
         }
       case NodeProto.socks5:
       case NodeProto.http:
         break;
+    }
+    if (usesTls && echEnable && !mihomoOk && !_hasXrayEchSource) {
+      return tr('Xray 启用 ECH 时需要填写 SNI、ECH 查询域名或静态配置');
     }
     if (proto == NodeProto.shadowsocks && ssCipher.startsWith('2022-')) {
       final keyLen = ssCipher.contains('128') ? 16 : 32;
@@ -419,6 +463,8 @@ class NodeDraft {
     if (cfg.isNotEmpty) return cfg.contains('-----BEGIN') ? stripEchPem(cfg) : cfg;
     final qsn = echQueryServerName.trim();
     if (qsn.isNotEmpty) return qsn;
+    if (sni.trim().isNotEmpty) return '1';
+    if (_echFallbackHost.isNotEmpty) return _echFallbackHost;
     return '1';
   }
 
@@ -578,12 +624,24 @@ class NodeDraft {
           'proto': ovpnProto,
           'cipher': ovpnCipher,
           'auth': ovpnAuth,
-          if (ovpnCompress.isNotEmpty) 'compress': ovpnCompress,
-          if (username.trim().isNotEmpty) 'username': username.trim(),
-          if (password.isNotEmpty) 'password': password,
-          if (ovpnCa.trim().isNotEmpty) 'ca': ovpnCa.trim(),
+          if (ovpnCompLzo.isNotEmpty) 'comp-lzo': ovpnCompLzo,
+          'ca': ovpnCa.trim(),
           if (ovpnCert.trim().isNotEmpty) 'cert': ovpnCert.trim(),
           if (ovpnKey.trim().isNotEmpty) 'key': ovpnKey.trim(),
+          if (ovpnControlKeyType == 'tls-auth' && ovpnControlKey.trim().isNotEmpty)
+            'tls-auth': ovpnControlKey.trim(),
+          if (ovpnControlKeyType == 'tls-auth' &&
+              ovpnControlKey.trim().isNotEmpty &&
+              ovpnKeyDirection.isNotEmpty)
+            'key-direction': ovpnKeyDirection,
+          if (ovpnControlKeyType == 'tls-crypt' && ovpnControlKey.trim().isNotEmpty)
+            'tls-crypt': ovpnControlKey.trim(),
+          if (ovpnControlKeyType == 'tls-crypt-v2' && ovpnControlKey.trim().isNotEmpty)
+            'tls-crypt-v2': ovpnControlKey.trim(),
+          if (username.trim().isNotEmpty) 'username': username.trim(),
+          if (password.isNotEmpty) 'password': password,
+          if (ovpnMtu.trim().isNotEmpty) 'mtu': int.parse(ovpnMtu.trim()),
+          'udp': udp,
         },
       NodeProto.socks5 => {
           ...base,

@@ -47,7 +47,7 @@ const _transportKeys = [
   'tls', 'servername', 'sni', 'alpn', 'flow', 'encryption', 'reality-opts',
   'cipher', 'plugin', 'plugin-opts', 'obfs', 'obfs-password', 'ports',
   'ip', 'ipv6', 'peers', 'reserved', 'dialer-proxy',
-  'proto', 'auth', 'compress', 'amnezia-wg-option',
+  'proto', 'auth', 'comp-lzo', 'key-direction', 'amnezia-wg-option',
 ];
 
 String _hash(Map<String, Object?> m) => sha256.convert(utf8.encode(canonicalJson(m))).toString();

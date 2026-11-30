@@ -6,6 +6,7 @@ import '../app/providers.dart';
 import '../domain/clash_profile.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
+import '../domain/openvpn.dart';
 import '../domain/share_link.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
@@ -55,9 +56,11 @@ const _tlsToggleTypes = {'vless', 'vmess', 'socks5', 'http'};
 const _alwaysTlsTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
 const _tlsAnyTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http'};
 const _echTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls'};
-const _udpTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'socks5'};
-const _tfoTypes = {'vless', 'vmess', 'trojan', 'ss', 'anytls', 'socks5', 'http'};
-const _ipVerTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'socks5', 'http'};
+const _udpTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'openvpn', 'socks5'};
+const _tfoTypes = {'vless', 'vmess', 'trojan', 'ss', 'anytls', 'openvpn', 'socks5', 'http'};
+const _ipVerTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'openvpn', 'socks5', 'http'};
+
+bool _empty(Object? v) => v == null || v.toString().trim().isEmpty;
 
 bool _net(ProxyMap m, String n) => (m['network'] ?? 'tcp') == n;
 
@@ -116,6 +119,17 @@ void pruneInconsistentNodeFields(ProxyMap m) {
     if (net != 'h2') m.remove('h2-opts');
     if (net != 'http') m.remove('http-opts');
     if (net != 'xhttp') m.remove('xhttp-opts');
+  }
+  if (t == 'openvpn') {
+    if (_empty(m['tls-auth'])) {
+      m.remove('key-direction');
+    } else {
+      m.remove('tls-crypt');
+      m.remove('tls-crypt-v2');
+    }
+    if (!_empty(m['tls-crypt'])) {
+      m.remove('tls-crypt-v2');
+    }
   }
 }
 
@@ -244,14 +258,7 @@ List<_F> get _schema => <_F>[
     _K.choice,
     'OpenVPN',
     types: {'openvpn'},
-    choices: [
-      'AES-256-GCM',
-      'AES-128-GCM',
-      'AES-192-GCM',
-      'AES-256-CBC',
-      'AES-128-CBC',
-      'AES-192-CBC',
-    ],
+    choices: openVpnSupportedCiphers,
   ),
   _F(
     'auth',
@@ -259,19 +266,54 @@ List<_F> get _schema => <_F>[
     _K.choice,
     'OpenVPN',
     types: {'openvpn'},
-    choices: ['SHA256', 'SHA512', 'SHA1'],
+    choices: openVpnSupportedAuths,
   ),
   _F(
-    'compress',
-    tr('压缩兼容'),
+    'comp-lzo',
+    'comp-lzo',
     _K.choice,
     'OpenVPN',
     types: {'openvpn'},
-    choices: ['', 'stub', 'lzo-no'],
+    choices: openVpnCompLzoChoices,
   ),
-  _F('ca', tr('CA 证书（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}),
+  _F('ca', tr('CA 证书（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}, required: true),
   _F('cert', tr('客户端证书（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}),
   _F('key', tr('客户端私钥（PEM）'), _K.multiline, 'OpenVPN', types: {'openvpn'}),
+  _F(
+    'tls-auth',
+    'tls-auth',
+    _K.multiline,
+    'OpenVPN',
+    types: {'openvpn'},
+    when: (m) => _empty(m['tls-crypt']) && _empty(m['tls-crypt-v2']),
+  ),
+  _F(
+    'key-direction',
+    'key-direction',
+    _K.choice,
+    'OpenVPN',
+    types: {'openvpn'},
+    choices: openVpnKeyDirections,
+    when: (m) => !_empty(m['tls-auth']),
+  ),
+  _F(
+    'tls-crypt',
+    'tls-crypt',
+    _K.multiline,
+    'OpenVPN',
+    types: {'openvpn'},
+    when: (m) => _empty(m['tls-auth']) && _empty(m['tls-crypt-v2']),
+  ),
+  _F(
+    'tls-crypt-v2',
+    'tls-crypt-v2',
+    _K.multiline,
+    'OpenVPN',
+    types: {'openvpn'},
+    when: (m) => _empty(m['tls-auth']) && _empty(m['tls-crypt']),
+  ),
+  _F('mtu', 'MTU', _K.int, 'OpenVPN', types: {'openvpn'}),
+  _F('remote-dns-resolve', tr('远端 DNS 解析'), _K.bool, 'OpenVPN', types: {'openvpn'}),
   _F(
     'obfs',
     tr('混淆'),
@@ -740,7 +782,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                 ],
                 _ => x.trim(),
               };
-              if (f.path == 'reality-opts.public-key') {
+              if (f.path == 'reality-opts.public-key' ||
+                  f.path == 'tls-auth' ||
+                  f.path == 'tls-crypt' ||
+                  f.path == 'tls-crypt-v2') {
                 set(next);
               } else {
                 _set(_m, f.path, next);

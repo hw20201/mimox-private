@@ -2,21 +2,29 @@ import 'dart:convert';
 
 import '../l10n/l10n.dart';
 import 'share_link.dart';
-import 'xray.dart' show XrayEndpoint;
 
+/// Supported ciphers in mihomo v1.19.34 native `adapter/outbound/openvpn.go`.
 const openVpnSupportedCiphers = [
   'AES-256-GCM',
   'AES-128-GCM',
   'AES-192-GCM',
+  'CHACHA20-POLY1305',
   'AES-256-CBC',
   'AES-128-CBC',
   'AES-192-CBC',
 ];
 
-const openVpnSupportedAuths = ['SHA256', 'SHA512', 'SHA1'];
+/// Supported HMAC digests in mihomo v1.19.34 native OpenVPN.
+const openVpnSupportedAuths = ['SHA256', 'SHA512', 'SHA384', 'SHA1', 'MD5'];
+
+const openVpnCompLzoChoices = ['', 'yes', 'no', 'adaptive'];
+const openVpnKeyDirections = ['', '0', '1'];
 
 bool isOpenVpnNode(ProxyMap spec) =>
     '${spec['type'] ?? ''}'.toLowerCase() == 'openvpn';
+
+bool looksLikePem(String s) =>
+    s.contains('-----BEGIN ') && s.contains('-----END ');
 
 /// True when [text] looks like an OpenVPN `.ovpn` client profile.
 bool looksLikeOvpn(String text) {
@@ -31,20 +39,27 @@ bool looksLikeOvpn(String text) {
   ).hasMatch(text);
 }
 
-/// Parses a standard `.ovpn` profile into a MimoX `type: openvpn` proxy map
-/// backed by the in-process Go userspace OpenVPN bridge (`core/ovpnplug`).
+/// Parses a standard `.ovpn` profile into a native mihomo `type: openvpn`
+/// proxy map (`mihomo v1.19.34` `adapter/outbound/openvpn.go`).
 ProxyMap parseOvpn(String text, {String? fallbackName}) {
   String remote = '';
   int? port;
   String proto = 'udp';
   String cipher = '';
+  List<String> dataCiphers = const [];
+  String fallbackCipher = '';
   String auth = '';
-  String compress = '';
+  String compLzo = '';
+  String keyDirection = '';
   String username = '';
   String password = '';
   String ca = '';
   String cert = '';
   String key = '';
+  String tlsAuth = '';
+  String tlsCrypt = '';
+  String tlsCryptV2 = '';
+  int? mtu;
   bool needsUserPass = false;
 
   String? activeTag;
@@ -62,6 +77,12 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
             cert = content;
           case 'key':
             key = content;
+          case 'tls-auth':
+            tlsAuth = content;
+          case 'tls-crypt':
+            tlsCrypt = content;
+          case 'tls-crypt-v2':
+            tlsCryptV2 = content;
           case 'auth-user-pass':
             final creds = const LineSplitter()
                 .convert(content)
@@ -70,10 +91,6 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
                 .toList();
             if (creds.isNotEmpty) username = creds[0];
             if (creds.length >= 2) password = creds[1];
-          case 'tls-auth' || 'tls-crypt' || 'tls-crypt-v2':
-            throw FormatException(
-              tr('内置用户态 OpenVPN 引擎暂不支持 {0} 预共享控制密钥', [activeTag]),
-            );
         }
         activeTag = null;
         tagBuf.clear();
@@ -122,52 +139,58 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
           if (p != null && p > 0 && p <= 65535) port = p;
         }
       case 'proto':
-        if (args.isNotEmpty) {
-          proto = _normalizeProto(args[0]);
-        }
+        if (args.isNotEmpty) proto = _normalizeProto(args[0]);
       case 'cipher':
         if (cipher.isEmpty && args.isNotEmpty) {
-          cipher = args[0].toUpperCase();
+          cipher = _normalizeCipher(args[0]);
         }
       case 'data-ciphers':
-        if (cipher.isEmpty && args.isNotEmpty) {
-          for (final cand in args[0].split(':')) {
-            final up = cand.trim().toUpperCase();
-            if (openVpnSupportedCiphers.contains(up)) {
-              cipher = up;
-              break;
-            }
+        if (args.isNotEmpty) {
+          final list = [
+            for (final c in args[0].split(':'))
+              if (openVpnSupportedCiphers.contains(_normalizeCipher(c)))
+                _normalizeCipher(c),
+          ];
+          if (list.isNotEmpty) {
+            dataCiphers = list;
+            if (cipher.isEmpty) cipher = list.first;
           }
         }
-      case 'auth':
+      case 'data-ciphers-fallback':
         if (args.isNotEmpty) {
-          auth = args[0].toUpperCase();
+          final norm = _normalizeCipher(args[0]);
+          if (openVpnSupportedCiphers.contains(norm)) fallbackCipher = norm;
+        }
+      case 'auth':
+        if (args.isNotEmpty) auth = args[0].toUpperCase();
+      case 'key-direction':
+        if (args.isNotEmpty && (args[0] == '0' || args[0] == '1')) {
+          keyDirection = args[0];
         }
       case 'auth-user-pass':
         needsUserPass = true;
-      case 'compress':
-        final v = args.isEmpty ? '' : args[0].toLowerCase();
-        if (v.isEmpty || v == 'stub' || v == 'stub-v2') {
-          compress = 'stub';
-        } else {
-          throw FormatException(tr('内置 OpenVPN 暂不支持压缩算法：{0}', [args[0]]));
-        }
       case 'comp-lzo':
-        final v = args.isEmpty ? 'yes' : args[0].toLowerCase();
-        if (v == 'no') {
-          compress = 'lzo-no';
-        } else {
-          throw FormatException(tr('内置 OpenVPN 暂不支持 LZO 压缩（comp-lzo）'));
+        compLzo = args.isEmpty ? 'adaptive' : args[0].toLowerCase();
+      case 'compress':
+        if (args.isNotEmpty && args[0].toLowerCase().contains('lzo')) {
+          compLzo = 'yes';
         }
-      case 'tls-auth' || 'tls-crypt' || 'tls-crypt-v2':
-        throw FormatException(
-          tr('内置用户态 OpenVPN 引擎暂不支持 {0} 预共享控制密钥', [dir]),
-        );
-      case 'ca' || 'cert' || 'key':
+      case 'tun-mtu' || 'mtu':
+        if (args.isNotEmpty) {
+          final v = int.tryParse(args[0]);
+          if (v != null && v >= 576 && v <= 9000) mtu = v;
+        }
+      case 'ca' || 'cert' || 'key' || 'tls-auth' || 'tls-crypt' || 'tls-crypt-v2':
         if (args.isNotEmpty && args[0] != '[inline]') {
+          if (dir == 'tls-auth' && args.length >= 2 && (args[1] == '0' || args[1] == '1')) {
+            keyDirection = args[1];
+          }
           throw FormatException(
             tr('请将 {0} 证书内容内联写入 .ovpn（<{0}>...</{0}>），不支持引用外部文件路径', [dir]),
           );
+        }
+        if (dir == 'tls-auth' && args.length >= 2 && (args[1] == '0' || args[1] == '1')) {
+          keyDirection = args[1];
         }
     }
   }
@@ -187,11 +210,30 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
   if (!openVpnSupportedAuths.contains(auth)) {
     throw FormatException(tr('内置 OpenVPN 不支持摘要算法：{0}', [auth]));
   }
-
-  final hasCertAuth = ca.isNotEmpty && cert.isNotEmpty && key.isNotEmpty;
-  final hasUserPass = username.isNotEmpty && password.isNotEmpty;
+  if (ca.isEmpty || !looksLikePem(ca)) {
+    throw FormatException(tr('.ovpn 缺少有效的内联 <ca> PEM 证书'));
+  }
+  final controlKeys = [
+    if (tlsAuth.isNotEmpty) 'tls-auth',
+    if (tlsCrypt.isNotEmpty) 'tls-crypt',
+    if (tlsCryptV2.isNotEmpty) 'tls-crypt-v2',
+  ];
+  if (controlKeys.length > 1) {
+    throw FormatException(
+      tr('tls-auth、tls-crypt 和 tls-crypt-v2 不能同时设置（当前包含：{0}）', [controlKeys.join(' / ')]),
+    );
+  }
+  final hasPartialCert = cert.isNotEmpty != key.isNotEmpty;
+  if (hasPartialCert) {
+    throw FormatException(tr('客户端证书（cert）和私钥（key）必须同时提供'));
+  }
+  if (cert.isNotEmpty && (!looksLikePem(cert) || !looksLikePem(key))) {
+    throw FormatException(tr('内联 <cert> 或 <key> 不是有效的 PEM 格式'));
+  }
+  final hasCertAuth = cert.isNotEmpty && key.isNotEmpty;
+  final hasUserPass = username.isNotEmpty;
   if (!hasCertAuth && !hasUserPass && !needsUserPass) {
-    throw FormatException(tr('.ovpn 缺少认证信息（需要内联 ca/cert/key 或 auth-user-pass）'));
+    throw FormatException(tr('.ovpn 缺少认证信息（需要内联 cert/key 或 auth-user-pass）'));
   }
 
   final name = (fallbackName != null && fallbackName.trim().isNotEmpty)
@@ -205,13 +247,21 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
     'port': port,
     'proto': proto,
     'cipher': cipher,
+    if (dataCiphers.isNotEmpty) 'data-ciphers': dataCiphers,
+    if (fallbackCipher.isNotEmpty) 'data-ciphers-fallback': fallbackCipher,
     'auth': auth,
-    if (compress.isNotEmpty) 'compress': compress,
-    if (username.isNotEmpty) 'username': username,
-    if (password.isNotEmpty) 'password': password,
-    if (ca.isNotEmpty) 'ca': ca,
+    if (compLzo.isNotEmpty) 'comp-lzo': compLzo,
+    'ca': ca,
     if (cert.isNotEmpty) 'cert': cert,
     if (key.isNotEmpty) 'key': key,
+    if (tlsAuth.isNotEmpty) 'tls-auth': tlsAuth,
+    if (tlsAuth.isNotEmpty && keyDirection.isNotEmpty) 'key-direction': keyDirection,
+    if (tlsCrypt.isNotEmpty) 'tls-crypt': tlsCrypt,
+    if (tlsCryptV2.isNotEmpty) 'tls-crypt-v2': tlsCryptV2,
+    if (username.isNotEmpty) 'username': username,
+    if (password.isNotEmpty) 'password': password,
+    'mtu': ?mtu,
+    'udp': true,
   };
 }
 
@@ -219,6 +269,12 @@ String _normalizeProto(String raw) {
   final s = raw.trim().toLowerCase();
   if (s.startsWith('tcp')) return 'tcp';
   return 'udp';
+}
+
+String _normalizeCipher(String raw) {
+  final up = raw.trim().toUpperCase();
+  if (up == 'AES-CBC') return 'AES-128-CBC';
+  return up;
 }
 
 List<String> _tokenizeOvpnLine(String line) {
@@ -244,52 +300,3 @@ List<String> _tokenizeOvpnLine(String line) {
   if (buf.isNotEmpty) out.add(buf.toString());
   return out;
 }
-
-/// The mihomo `socks5` proxy entry pointing at the in-process OpenVPN bridge.
-ProxyMap openVpnSocksProxy(
-  String name,
-  XrayEndpoint ep, {
-  Object? dialerProxy,
-}) =>
-    {
-      'name': name,
-      'type': 'socks5',
-      'server': '127.0.0.1',
-      'port': ep.port,
-      'username': ep.user,
-      'password': ep.pass,
-      'udp': false,
-      'dialer-proxy': ?dialerProxy,
-    };
-
-/// Builds the JSON payload placed under `x-mimox-openvpn` for `core/ovpnplug`.
-Map<String, Object?> openVpnPluginConfig(
-  List<(String name, ProxyMap spec, XrayEndpoint ep)> nodes,
-) =>
-    {
-      'nodes': [
-        for (final (name, spec, ep) in nodes)
-          {
-            'name': name,
-            'listen': '127.0.0.1',
-            'port': ep.port,
-            'socksUser': ep.user,
-            'socksPass': ep.pass,
-            'remote': '${spec['server'] ?? ''}',
-            'remotePort': (spec['port'] as num?)?.toInt() ?? 1194,
-            'proto': '${spec['proto'] ?? 'udp'}',
-            if ('${spec['username'] ?? ''}'.isNotEmpty)
-              'username': '${spec['username']}',
-            if ('${spec['password'] ?? ''}'.isNotEmpty)
-              'password': '${spec['password']}',
-            if ('${spec['ca'] ?? ''}'.isNotEmpty) 'ca': '${spec['ca']}',
-            if ('${spec['cert'] ?? ''}'.isNotEmpty) 'cert': '${spec['cert']}',
-            if ('${spec['key'] ?? ''}'.isNotEmpty) 'key': '${spec['key']}',
-            if ('${spec['cipher'] ?? ''}'.isNotEmpty)
-              'cipher': '${spec['cipher']}',
-            if ('${spec['auth'] ?? ''}'.isNotEmpty) 'auth': '${spec['auth']}',
-            if ('${spec['compress'] ?? ''}'.isNotEmpty)
-              'compress': '${spec['compress']}',
-          },
-      ],
-    };

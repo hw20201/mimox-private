@@ -342,7 +342,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           (v) => d.pinSha256 = v,
           hint: tr('可不填'),
         ),
-        if (d.pinSha256.trim().isEmpty)
+        if (d.insecureAllowed)
           _switch(
             tr('跳过证书验证'),
             d.insecure,
@@ -484,11 +484,11 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     _drop(tr('摘要算法'), d.ovpnAuth, [
       for (final a in openVpnSupportedAuths) (a, a),
     ], (v) => d.ovpnAuth = v),
-    _drop(tr('压缩兼容'), d.ovpnCompress, [
-      for (final c in ovpnCompresses) (c, c.isEmpty ? tr('（不设置）') : c),
-    ], (v) => d.ovpnCompress = v),
+    _drop('comp-lzo', d.ovpnCompLzo, [
+      for (final c in openVpnCompLzoChoices) (c, c.isEmpty ? tr('（不设置）') : c),
+    ], (v) => d.ovpnCompLzo = v),
     _text(
-      tr('CA 证书（PEM）'),
+      tr('CA 证书（PEM，必填）'),
       d.ovpnCa,
       (v) => d.ovpnCa = v,
       multiline: true,
@@ -507,6 +507,32 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       (v) => d.ovpnKey = v,
       multiline: true,
       hint: tr('仅证书认证需要；账号密码认证可留空'),
+    ),
+    _drop(tr('控制通道预共享密钥'), d.ovpnControlKeyType, [
+      for (final k in ovpnControlKeyTypes) (k, k.isEmpty ? tr('（不使用）') : k),
+    ], (v) => d.ovpnControlKeyType = v),
+    if (d.ovpnControlKeyType == 'tls-auth')
+      _drop('key-direction', d.ovpnKeyDirection, [
+        for (final dir in openVpnKeyDirections)
+          (dir, dir.isEmpty ? tr('（不设置）') : dir),
+      ], (v) => d.ovpnKeyDirection = v),
+    if (d.ovpnControlKeyType.isNotEmpty)
+      _text(
+        tr('{0} 密钥内容', [d.ovpnControlKeyType]),
+        d.ovpnControlKey,
+        (v) => d.ovpnControlKey = v,
+        multiline: true,
+        hint: d.ovpnControlKeyType == 'tls-crypt-v2'
+            ? '-----BEGIN OpenVPN tls-crypt-v2 client key-----'
+            : '-----BEGIN OpenVPN Static key V1-----',
+        key: 'ovpn-ctrl-${d.ovpnControlKeyType}',
+      ),
+    _text(
+      tr('MTU（可不填）'),
+      d.ovpnMtu,
+      (v) => d.ovpnMtu = v,
+      number: true,
+      hint: '1500',
     ),
   ];
 
@@ -548,13 +574,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         title: tr('运行内核'),
         children: [
           if (d.mihomoOk)
-            d.proto == NodeProto.openvpn
-                ? tile(
-                    'mihomo',
-                    tr('内置 OpenVPN 桥接'),
-                    tr('由内置用户态 OpenVPN 引擎运行，可参与分流规则与链式代理'),
-                  )
-                : tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
+            tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
           if (d.xrayOk) tile('xray', 'Xray', tr('由 Xray 插件运行，Xray 的新特性最全')),
           if (why != null || !d.mihomoOk || !d.xrayOk)
             Container(
@@ -623,7 +643,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
           if (d.proto == NodeProto.wireguard) _group('WireGuard', _wireguard()),
           if (d.proto == NodeProto.openvpn) _group('OpenVPN', _openvpn()),
-          if (d.proto != NodeProto.http && d.proto != NodeProto.openvpn)
+          if (d.proto != NodeProto.http)
             SettingsGroup(
               children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
             ),
