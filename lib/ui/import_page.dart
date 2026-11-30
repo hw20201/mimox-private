@@ -232,7 +232,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       focusedBorder: InputBorder.none,
       filled: false,
       contentPadding: const EdgeInsets.all(16),
-      hintText: tr('分享链接（可多行）、订阅地址，整篇 Clash YAML 或 Xray JSON'),
+      hintText: tr('分享链接（可多行）、订阅地址，Clash YAML、Xray/sing-box JSON，或 WireGuard .conf / OpenVPN .ovpn'),
     ),
     onChanged: (_) => _analyze(),
   );

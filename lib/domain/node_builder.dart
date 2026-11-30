@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io' show InternetAddress, InternetAddressType;
 
 import '../l10n/l10n.dart';
+import 'openvpn.dart';
 import 'share_link.dart';
 import 'xray.dart';
 
@@ -9,19 +10,22 @@ import 'xray.dart';
 /// each core can run. Checked against the pinned sources (docs/M4.md):
 ///
 /// mihomo v1.19.34 (adapter/outbound):
-/// - vless: network tcp / ws (+ v2ray-http-upgrade) / grpc / xhttp; REALITY
-///   on tcp, grpc and xhttp only (ws ignores reality-opts); flow only on tcp.
-/// - vmess: network tcp / ws / grpc (no xhttp option).
-/// - trojan: network tcp / ws / grpc (no xhttp); always TLS; REALITY on tcp
-///   and grpc.
+/// - vless: network tcp / ws (+ v2ray-http-upgrade) / grpc / http / xhttp;
+///   REALITY on tcp, grpc and xhttp only (ws/http ignore reality-opts);
+///   flow only on tcp with TLS/REALITY.
+/// - vmess: network tcp / ws (+ v2ray-http-upgrade) / grpc / http (no xhttp).
+/// - trojan: network tcp / ws (+ v2ray-http-upgrade) / grpc (no http, no xhttp);
+///   always TLS; REALITY on tcp and grpc.
 /// - hysteria2 (ports, hop-interval, obfs salamander), tuic, anytls, ss,
-///   socks5, http.
+///   wireguard (+ amnezia-wg-option), socks5, http.
+/// - openvpn: in-process pure-Go userspace OpenVPN bridge (`core/ovpnplug`).
 ///
 /// Xray v1.260327.0 (infra/conf):
-/// - transports raw / ws / httpupgrade / grpc / xhttp (h2, quic removed);
+/// - transports raw / ws / httpupgrade / grpc / http (tcp headerType=http) / xhttp;
 ///   REALITY on raw, xhttp and grpc only; allowInsecure removed (only a
 ///   pinned certificate); outbounds vless / vmess / trojan / shadowsocks /
-///   hysteria (v2) / socks / http / wireguard; no tuic, no anytls.
+///   hysteria (v2) / socks / http / wireguard (no amnezia-wg-option);
+///   no tuic, no anytls, no openvpn.
 /// - wireguard (both): mihomo private-key / ip / ipv6 / public-key /
 ///   pre-shared-key / reserved / mtu / allowed-ips / persistent-keepalive;
 ///   Xray secretKey / address (CIDR) / peers[endpoint, publicKey,
@@ -37,6 +41,7 @@ enum NodeProto {
   tuic('TUIC v5'),
   anytls('AnyTLS'),
   wireguard('WireGuard'),
+  openvpn('OpenVPN'),
   socks5('SOCKS5'),
   http('HTTP');
 
@@ -49,6 +54,7 @@ enum NodeNet {
   ws('WebSocket'),
   httpupgrade('HTTPUpgrade'),
   grpc('gRPC'),
+  http('HTTP 伪装'),
   xhttp('XHTTP');
 
   const NodeNet(this.label);
@@ -76,12 +82,29 @@ const ssCiphers = [
 const vmessCiphers = ['auto', 'aes-128-gcm', 'chacha20-poly1305', 'none', 'zero'];
 const fingerprints = ['chrome', 'firefox', 'safari', 'ios', 'edge', 'random'];
 const xhttpModes = ['auto', 'packet-up', 'stream-up', 'stream-one'];
+const httpMethods = ['', 'GET', 'POST', 'HEAD', 'PUT'];
 const tuicCongestion = ['bbr', 'cubic', 'new_reno'];
 const tuicUdpModes = ['native', 'quic'];
+const ovpnProtos = ['udp', 'tcp'];
+const ovpnCompresses = ['', 'stub', 'lzo-no'];
 
 /// Transports a protocol can use (empty: the protocol has its own).
 List<NodeNet> netsOf(NodeProto p) => switch (p) {
-      NodeProto.vless || NodeProto.vmess || NodeProto.trojan => NodeNet.values,
+      NodeProto.vless || NodeProto.vmess => const [
+        NodeNet.tcp,
+        NodeNet.ws,
+        NodeNet.httpupgrade,
+        NodeNet.grpc,
+        NodeNet.http,
+        NodeNet.xhttp,
+      ],
+      NodeProto.trojan => const [
+        NodeNet.tcp,
+        NodeNet.ws,
+        NodeNet.httpupgrade,
+        NodeNet.grpc,
+        NodeNet.xhttp,
+      ],
       _ => const [],
     };
 
@@ -97,7 +120,8 @@ List<NodeSec> secsOf(NodeProto p, NodeNet n) {
 }
 
 /// Protocols whose TLS is built in (SNI / certificate fields, no choice).
-bool hasBuiltinTls(NodeProto p) => p == NodeProto.hysteria2 || p == NodeProto.tuic || p == NodeProto.anytls;
+bool hasBuiltinTls(NodeProto p) =>
+    p == NodeProto.hysteria2 || p == NodeProto.tuic || p == NodeProto.anytls;
 
 class NodeDraft {
   NodeProto proto = NodeProto.vless;
@@ -111,7 +135,7 @@ class NodeDraft {
 
   // transport
   NodeNet net = NodeNet.tcp;
-  String path = '', host = '', serviceName = '', xhttpMode = 'auto';
+  String path = '', host = '', serviceName = '', xhttpMode = 'auto', httpMethod = '';
 
   // security
   NodeSec sec = NodeSec.reality;
@@ -127,10 +151,19 @@ class NodeDraft {
   // tuic
   String congestion = 'bbr', udpRelayMode = 'native';
 
-  // wireguard
+  // wireguard (+ optional AmneziaWG obfuscation)
   String wgPrivateKey = '', wgPeerPublicKey = '', wgPreSharedKey = '';
   String wgAddress4 = '', wgAddress6 = '', wgReserved = '', wgMtu = '', wgKeepalive = '';
   String wgAllowedIps = '0.0.0.0/0, ::/0';
+  String wgAwgJc = '', wgAwgJmin = '', wgAwgJmax = '', wgAwgS1 = '', wgAwgS2 = '';
+  String wgAwgH1 = '', wgAwgH2 = '', wgAwgH3 = '', wgAwgH4 = '';
+
+  // openvpn (in-process pure-Go userspace bridge)
+  String ovpnProto = 'udp';
+  String ovpnCipher = 'AES-256-GCM';
+  String ovpnAuth = 'SHA256';
+  String ovpnCompress = '';
+  String ovpnCa = '', ovpnCert = '', ovpnKey = '';
 
   bool udp = true;
 
@@ -139,23 +172,50 @@ class NodeDraft {
     final nets = netsOf(proto);
     if (nets.isNotEmpty && !nets.contains(net)) net = NodeNet.tcp;
     final secs = secsOf(proto, net);
-    if (secs.isNotEmpty && !secs.contains(sec)) sec = secs.contains(NodeSec.tls) ? NodeSec.tls : secs.first;
+    if (secs.isNotEmpty && !secs.contains(sec)) {
+      sec = secs.contains(NodeSec.tls) ? NodeSec.tls : secs.first;
+    }
     if (!visionAllowed) vision = false;
     if (!usesTls) echEnable = false;
-    if (proto == NodeProto.vmess && !vmessCiphers.contains(vmessCipher)) vmessCipher = 'auto';
+    if (proto == NodeProto.vmess && !vmessCiphers.contains(vmessCipher)) {
+      vmessCipher = 'auto';
+    }
+    if (proto == NodeProto.openvpn) {
+      if (!ovpnProtos.contains(ovpnProto)) ovpnProto = 'udp';
+      if (!openVpnSupportedCiphers.contains(ovpnCipher)) ovpnCipher = 'AES-256-GCM';
+      if (!openVpnSupportedAuths.contains(ovpnAuth)) ovpnAuth = 'SHA256';
+      if (!ovpnCompresses.contains(ovpnCompress)) ovpnCompress = '';
+    }
   }
 
-  bool get usesTls => hasBuiltinTls(proto) || (netsOf(proto).isNotEmpty && sec == NodeSec.tls);
+  bool get usesTls =>
+      hasBuiltinTls(proto) || (netsOf(proto).isNotEmpty && sec == NodeSec.tls);
   bool get usesReality => netsOf(proto).isNotEmpty && sec == NodeSec.reality;
 
   /// xtls-rprx-vision: VLESS over raw TCP with TLS or REALITY (both cores).
-  bool get visionAllowed => proto == NodeProto.vless && net == NodeNet.tcp && sec != NodeSec.none;
+  bool get visionAllowed =>
+      proto == NodeProto.vless && net == NodeNet.tcp && sec != NodeSec.none;
+
+  bool get hasAmneziaWg =>
+      proto == NodeProto.wireguard &&
+      [
+        wgAwgJc,
+        wgAwgJmin,
+        wgAwgJmax,
+        wgAwgS1,
+        wgAwgS2,
+        wgAwgH1,
+        wgAwgH2,
+        wgAwgH3,
+        wgAwgH4,
+      ].any((v) => v.trim().isNotEmpty);
 
   // ---------------------------------------------------------------- engines
 
   /// Why mihomo cannot run this draft, or null.
   String? get mihomoBlocker {
-    if ((proto == NodeProto.vmess || proto == NodeProto.trojan) && net == NodeNet.xhttp) {
+    if ((proto == NodeProto.vmess || proto == NodeProto.trojan) &&
+        net == NodeNet.xhttp) {
       return tr('mihomo 的 {0} 不支持 XHTTP', [proto.label]);
     }
     return null;
@@ -167,13 +227,25 @@ class NodeDraft {
       case NodeProto.tuic:
       case NodeProto.anytls:
         return tr('Xray 没有 {0} 出站', [proto.label]);
+      case NodeProto.openvpn:
+        return tr('MimoX 只用内置 OpenVPN 桥接运行 OpenVPN 节点');
       case NodeProto.socks5:
       case NodeProto.http:
         return tr('MimoX 只用 mihomo 运行 {0} 节点', [proto.label]);
       default:
     }
-    if (insecure && pinSha256.trim().isEmpty && (usesTls)) {
+    if (hasAmneziaWg) {
+      return tr('Xray 不支持 AmneziaWG 混淆参数，只能用 mihomo 运行');
+    }
+    if (insecure && pinSha256.trim().isEmpty && usesTls) {
       return tr('Xray 已不支持跳过证书验证，可以改填证书指纹');
+    }
+    if (usesTls &&
+        echEnable &&
+        echConfig.trim().isEmpty &&
+        echQueryServerName.trim().isEmpty &&
+        sni.trim().isEmpty) {
+      return tr('Xray 启用 ECH 时需要填写 SNI、ECH 查询域名或静态配置');
     }
     return null;
   }
@@ -211,14 +283,37 @@ class NodeDraft {
       case NodeProto.wireguard:
         if (!_wgKey(wgPrivateKey)) return tr('私钥应是 WireGuard 密钥（44 位 Base64）');
         if (!_wgKey(wgPeerPublicKey)) return tr('对端公钥应是 WireGuard 密钥（44 位 Base64）');
-        if (wgPreSharedKey.trim().isNotEmpty && !_wgKey(wgPreSharedKey)) return tr('预共享密钥应是 WireGuard 密钥（44 位 Base64）');
+        if (wgPreSharedKey.trim().isNotEmpty && !_wgKey(wgPreSharedKey)) {
+          return tr('预共享密钥应是 WireGuard 密钥（44 位 Base64）');
+        }
         if (!_ip(wgAddress4, v6: false)) return tr('本机 IPv4 地址不对，例如 10.0.0.2');
-        if (wgAddress6.trim().isNotEmpty && !_ip(wgAddress6, v6: true)) return tr('本机 IPv6 地址不对');
-        if (wgReserved.trim().isNotEmpty && _reserved == null) return tr('Reserved 写成三个 0–255 的数，例如 1,2,3');
+        if (wgAddress6.trim().isNotEmpty && !_ip(wgAddress6, v6: true)) {
+          return tr('本机 IPv6 地址不对');
+        }
+        if (wgReserved.trim().isNotEmpty && _reserved == null) {
+          return tr('Reserved 写成三个 0–255 的数，例如 1,2,3');
+        }
         final mtu = int.tryParse(wgMtu.trim());
-        if (wgMtu.trim().isNotEmpty && (mtu == null || mtu < 576 || mtu > 9000)) return tr('MTU 要在 576–9000 之间');
-        if (wgKeepalive.trim().isNotEmpty && int.tryParse(wgKeepalive.trim()) == null) return tr('保活间隔填秒数');
+        if (wgMtu.trim().isNotEmpty && (mtu == null || mtu < 576 || mtu > 9000)) {
+          return tr('MTU 要在 576–9000 之间');
+        }
+        if (wgKeepalive.trim().isNotEmpty && int.tryParse(wgKeepalive.trim()) == null) {
+          return tr('保活间隔填秒数');
+        }
         if (_allowed.isEmpty) return tr('请填写允许的 IP');
+        for (final entry in _awgEntries) {
+          if (entry.$2.trim().isNotEmpty && int.tryParse(entry.$2.trim()) == null) {
+            return tr('AmneziaWG {0} 必须填写整数', [entry.$1.toUpperCase()]);
+          }
+        }
+      case NodeProto.openvpn:
+        final hasCertAuth = ovpnCa.trim().isNotEmpty &&
+            ovpnCert.trim().isNotEmpty &&
+            ovpnKey.trim().isNotEmpty;
+        final hasUserPass = username.trim().isNotEmpty && password.isNotEmpty;
+        if (!hasCertAuth && !hasUserPass) {
+          return tr('OpenVPN 需要填写「用户名 + 密码」或完整的「CA + 客户端证书 + 私钥」');
+        }
       case NodeProto.socks5:
       case NodeProto.http:
         break;
@@ -226,11 +321,14 @@ class NodeDraft {
     if (proto == NodeProto.shadowsocks && ssCipher.startsWith('2022-')) {
       final keyLen = ssCipher.contains('128') ? 16 : 32;
       final key = _tryBase64(password.split(':').last);
-      if (key == null || key.length != keyLen) return tr('{0} 的密码要是 {1} 字节密钥的 Base64', [ssCipher, keyLen]);
+      if (key == null || key.length != keyLen) {
+        return tr('{0} 的密码要是 {1} 字节密钥的 Base64', [ssCipher, keyLen]);
+      }
     }
     if (usesReality) {
       if (realityPublicKey.trim().length != 43) return tr('REALITY 公钥应是 43 个字符');
-      if (!RegExp(r'^[0-9a-fA-F]{0,16}$').hasMatch(realityShortId.trim()) || realityShortId.trim().length.isOdd) {
+      if (!RegExp(r'^[0-9a-fA-F]{0,16}$').hasMatch(realityShortId.trim()) ||
+          realityShortId.trim().length.isOdd) {
         return tr('Short ID 是 0–16 位偶数长度的十六进制');
       }
       if (sni.trim().isEmpty) return tr('REALITY 需要填写 SNI（伪装的网站域名）');
@@ -242,21 +340,44 @@ class NodeDraft {
       }
     }
     if (proto == NodeProto.hysteria2) {
-      if (hopPorts.trim().isNotEmpty && !RegExp(r'^\d+(-\d+)?(,\d+(-\d+)?)*$').hasMatch(hopPorts.replaceAll(' ', ''))) {
+      if (hopPorts.trim().isNotEmpty &&
+          !RegExp(r'^\d+(-\d+)?(,\d+(-\d+)?)*$').hasMatch(hopPorts.replaceAll(' ', ''))) {
         return tr('跳跃端口写成 20000-30000 或 443,8443');
       }
       // Salamander's PSK is at least 4 bytes (Xray finalmask/salamander).
-      if (obfsPassword.isNotEmpty && utf8.encode(obfsPassword).length < 4) return tr('混淆密码至少 4 个字节');
+      if (obfsPassword.isNotEmpty && utf8.encode(obfsPassword).length < 4) {
+        return tr('混淆密码至少 4 个字节');
+      }
       final iv = int.tryParse(hopInterval.trim());
-      if (hopInterval.trim().isNotEmpty && (iv == null || iv < 5)) return tr('跳跃间隔至少 5 秒');
+      if (hopInterval.trim().isNotEmpty && (iv == null || iv < 5)) {
+        return tr('跳跃间隔至少 5 秒');
+      }
       for (final b in [up, down]) {
-        if (b.trim().isNotEmpty && !RegExp(r'^\d+(\.\d+)?\s*([kmgtKMGT]?(bps|b)?)?$', caseSensitive: false).hasMatch(b.trim())) {
+        if (b.trim().isNotEmpty &&
+            !RegExp(r'^\d+(\.\d+)?\s*([kmgtKMGT]?(bps|b)?)?$', caseSensitive: false)
+                .hasMatch(b.trim())) {
           return tr('带宽写成 100 或 100 Mbps');
         }
       }
     }
     return null;
   }
+
+  List<(String, String)> get _awgEntries => [
+        ('jc', wgAwgJc),
+        ('jmin', wgAwgJmin),
+        ('jmax', wgAwgJmax),
+        ('s1', wgAwgS1),
+        ('s2', wgAwgS2),
+        ('h1', wgAwgH1),
+        ('h2', wgAwgH2),
+        ('h3', wgAwgH3),
+        ('h4', wgAwgH4),
+      ];
+
+  Map<String, Object?> get _awgMap => {
+        for (final (k, raw) in _awgEntries) k: ?int.tryParse(raw.trim()),
+      };
 
   static bool _wgKey(String k) {
     final t = k.trim();
@@ -279,7 +400,10 @@ class NodeDraft {
     return n.cast<int>();
   }
 
-  List<String> get _allowed => [for (final e in wgAllowedIps.split(',')) if (e.trim().isNotEmpty) e.trim()];
+  List<String> get _allowed => [
+        for (final e in wgAllowedIps.split(','))
+          if (e.trim().isNotEmpty) e.trim(),
+      ];
 
   static String _cidr(String v, int bits) => v.trim().contains('/') ? v.trim() : '${v.trim()}/$bits';
 
@@ -303,12 +427,25 @@ class NodeDraft {
     final s = server.trim();
     final h = s.contains(':') && !s.startsWith('[') ? '[$s]' : s;
     final frag = Uri.encodeComponent(_name);
-    String q(Map<String, String> m) =>
-        m.entries.where((e) => e.value.isNotEmpty).map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&');
+    String q(Map<String, String> m) => m.entries
+        .where((e) => e.value.isNotEmpty)
+        .map((e) => '${e.key}=${Uri.encodeComponent(e.value)}')
+        .join('&');
+    final isHttpObfs = net == NodeNet.http;
     final stream = <String, String>{
-      'type': net.name,
-      if (net == NodeNet.ws || net == NodeNet.httpupgrade || net == NodeNet.xhttp) 'path': path.trim().isEmpty ? '/' : path.trim(),
-      if (net == NodeNet.ws || net == NodeNet.httpupgrade || net == NodeNet.xhttp) 'host': host.trim(),
+      'type': isHttpObfs ? 'tcp' : net.name,
+      if (isHttpObfs) 'headerType': 'http',
+      if (isHttpObfs && httpMethod.isNotEmpty) 'method': httpMethod,
+      if (net == NodeNet.ws ||
+          net == NodeNet.httpupgrade ||
+          net == NodeNet.xhttp ||
+          isHttpObfs)
+        'path': path.trim().isEmpty ? '/' : path.trim(),
+      if (net == NodeNet.ws ||
+          net == NodeNet.httpupgrade ||
+          net == NodeNet.xhttp ||
+          isHttpObfs)
+        'host': host.trim(),
       if (net == NodeNet.grpc) 'serviceName': serviceName.trim(),
       if (net == NodeNet.xhttp) 'mode': xhttpMode,
     };
@@ -338,8 +475,8 @@ class NodeDraft {
           'id': uuid.trim(),
           'aid': '0',
           'scy': vmessCipher,
-          'net': net.name,
-          'type': net == NodeNet.xhttp ? xhttpMode : 'none',
+          'net': isHttpObfs ? 'tcp' : net.name,
+          'type': isHttpObfs ? 'http' : (net == NodeNet.xhttp ? xhttpMode : 'none'),
           'host': host.trim(),
           'path': net == NodeNet.grpc ? serviceName.trim() : (path.trim().isEmpty ? '/' : path.trim()),
           'tls': sec == NodeSec.tls ? 'tls' : '',
@@ -371,13 +508,18 @@ class NodeDraft {
     }
   }
 
-  /// The node as a mihomo map (null when mihomo cannot run it).
+  /// The node as a mihomo / built-in core map (null when mihomo cannot run it).
   Map<String, Object?>? toMihomo() {
     if (!mihomoOk) return null;
     final link = shareLink;
     if (link != null) {
       final p = parseShareLink(link);
       p['udp'] = udp;
+      if (proto == NodeProto.vmess && net == NodeNet.http && httpMethod.isNotEmpty) {
+        final ho = Map<String, Object?>.from((p['http-opts'] as Map?) ?? const {});
+        ho['method'] = httpMethod;
+        p['http-opts'] = ho;
+      }
       if (proto == NodeProto.vmess && sec == NodeSec.tls && pinSha256.trim().isNotEmpty) {
         p['fingerprint'] = pinSha256.trim().replaceAll(':', '').toLowerCase();
       }
@@ -427,7 +569,21 @@ class NodeDraft {
           if (_reserved != null) 'reserved': _reserved,
           if (wgMtu.trim().isNotEmpty) 'mtu': int.parse(wgMtu.trim()),
           if (wgKeepalive.trim().isNotEmpty) 'persistent-keepalive': int.parse(wgKeepalive.trim()),
+          if (_awgMap.isNotEmpty) 'amnezia-wg-option': _awgMap,
           'udp': udp,
+        },
+      NodeProto.openvpn => {
+          ...base,
+          'type': 'openvpn',
+          'proto': ovpnProto,
+          'cipher': ovpnCipher,
+          'auth': ovpnAuth,
+          if (ovpnCompress.isNotEmpty) 'compress': ovpnCompress,
+          if (username.trim().isNotEmpty) 'username': username.trim(),
+          if (password.isNotEmpty) 'password': password,
+          if (ovpnCa.trim().isNotEmpty) 'ca': ovpnCa.trim(),
+          if (ovpnCert.trim().isNotEmpty) 'cert': ovpnCert.trim(),
+          if (ovpnKey.trim().isNotEmpty) 'key': ovpnKey.trim(),
         },
       NodeProto.socks5 => {
           ...base,
@@ -475,9 +631,19 @@ class NodeDraft {
     final link = shareLink;
     if (link == null) return null;
     if (proto == NodeProto.hysteria2) {
-      return xrayHysteria2FromMihomo(parseShareLink(link), hopInterval: hopInterval.trim().isEmpty ? null : hopInterval.trim());
+      return xrayHysteria2FromMihomo(
+        parseShareLink(link),
+        hopInterval: hopInterval.trim().isEmpty ? null : hopInterval.trim(),
+      );
     }
     final o = xrayOutboundFromLink(link);
+    if (proto == NodeProto.vmess && net == NodeNet.http && httpMethod.isNotEmpty) {
+      final ss = o['streamSettings'] as Map?;
+      final ts = ss?['tcpSettings'] as Map?;
+      final hdr = ts?['header'] as Map?;
+      final req = hdr?['request'] as Map?;
+      if (req != null) req['method'] = httpMethod;
+    }
     if (proto == NodeProto.vmess && sec == NodeSec.tls && pinSha256.trim().isNotEmpty) {
       final tls = ((o['streamSettings'] as Map)['tlsSettings'] as Map);
       tls['pinnedPeerCertSha256'] = pinSha256.trim().replaceAll(':', '').toLowerCase();

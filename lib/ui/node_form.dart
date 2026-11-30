@@ -51,9 +51,97 @@ const nodeTypes = [
 ];
 const _streamTypes = {'vless', 'vmess', 'trojan'};
 const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
+const _tlsToggleTypes = {'vless', 'vmess', 'socks5', 'http'};
+const _alwaysTlsTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
+const _tlsAnyTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http'};
 const _echTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls'};
+const _udpTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'socks5'};
+const _tfoTypes = {'vless', 'vmess', 'trojan', 'ss', 'anytls', 'socks5', 'http'};
+const _ipVerTypes = {'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'wireguard', 'socks5', 'http'};
 
 bool _net(ProxyMap m, String n) => (m['network'] ?? 'tcp') == n;
+
+bool _hasTls(ProxyMap m) {
+  final t = m['type']?.toString();
+  return _alwaysTlsTypes.contains(t) || (_tlsToggleTypes.contains(t) && m['tls'] == true);
+}
+
+bool _hasReality(ProxyMap m) =>
+    (_get(m, 'reality-opts.public-key')?.toString().trim().isNotEmpty ?? false);
+
+bool _realityAllowed(ProxyMap m) {
+  final t = m['type']?.toString();
+  final net = (m['network'] ?? 'tcp').toString();
+  if (t == 'vless') {
+    return m['tls'] == true && (net == 'tcp' || net == 'grpc' || net == 'xhttp');
+  }
+  if (t == 'trojan') {
+    return net == 'tcp' || net == 'grpc';
+  }
+  return false;
+}
+
+bool _echAllowed(ProxyMap m) =>
+    _echTypes.contains(m['type']?.toString()) && _hasTls(m) && !_hasReality(m);
+
+/// Removes fields that become invalid after changing `network`, `tls`, `obfs`,
+/// or `reality-opts` so `core.validate` never fails on hidden leftover keys.
+void pruneInconsistentNodeFields(ProxyMap m) {
+  final t = m['type']?.toString();
+  final net = (m['network'] ?? 'tcp').toString();
+  if (t == 'vless' && (net != 'tcp' || m['tls'] != true)) {
+    m.remove('flow');
+  }
+  if (!_realityAllowed(m)) {
+    m.remove('reality-opts');
+  }
+  if (!_echAllowed(m)) {
+    m.remove('ech-opts');
+  }
+  if (!_hasTls(m)) {
+    m.remove('servername');
+    m.remove('skip-cert-verify');
+    m.remove('client-fingerprint');
+    m.remove('alpn');
+    m.remove('fingerprint');
+  } else if (_hasReality(m)) {
+    m.remove('alpn');
+  }
+  if (t == 'hysteria2' && (m['obfs']?.toString().isEmpty ?? true)) {
+    m.remove('obfs-password');
+  }
+  if (_streamTypes.contains(t)) {
+    if (net != 'ws') m.remove('ws-opts');
+    if (net != 'grpc') m.remove('grpc-opts');
+    if (net != 'h2') m.remove('h2-opts');
+    if (net != 'http') m.remove('http-opts');
+    if (net != 'xhttp') m.remove('xhttp-opts');
+  }
+}
+
+/// Exposes the active form field paths for [m] (used by combination audit tests).
+List<String> visibleNodeFormPaths(ProxyMap m) {
+  final type = m['type']?.toString() ?? '';
+  return [
+    for (final f in _schema)
+      if ((f.types == null || f.types!.contains(type)) &&
+          (f.when?.call(m) ?? true))
+        f.path,
+  ];
+}
+
+/// Exposes the offered choices for a choice field on [m] (used by audit tests).
+List<String> nodeFormChoices(ProxyMap m, String path) {
+  final type = m['type']?.toString() ?? '';
+  for (final f in _schema) {
+    if (f.path == path &&
+        (f.types == null || f.types!.contains(type)) &&
+        (f.when?.call(m) ?? true)) {
+      return f.choices;
+    }
+  }
+  return const [];
+}
 
 List<_F> get _schema => <_F>[
   _F('name', tr('名称'), _K.text, tr('基础'), required: true),
@@ -85,6 +173,7 @@ List<_F> get _schema => <_F>[
       'aes-128-gcm',
       'aes-256-gcm',
       'chacha20-ietf-poly1305',
+      'xchacha20-ietf-poly1305',
       '2022-blake3-aes-128-gcm',
       '2022-blake3-aes-256-gcm',
       '2022-blake3-chacha20-poly1305',
@@ -96,7 +185,7 @@ List<_F> get _schema => <_F>[
     _K.choice,
     tr('基础'),
     types: {'vmess'},
-    choices: ['auto', 'aes-128-gcm', 'chacha20-poly1305', 'none'],
+    choices: ['auto', 'aes-128-gcm', 'chacha20-poly1305', 'none', 'zero'],
   ),
   _F('alterId', 'alterId', _K.int, tr('基础'), types: {'vmess'}),
   _F(
@@ -106,6 +195,7 @@ List<_F> get _schema => <_F>[
     tr('基础'),
     types: {'vless'},
     choices: ['', 'xtls-rprx-vision'],
+    when: (m) => _net(m, 'tcp') && m['tls'] == true,
   ),
   _F(
     'private-key',
@@ -190,7 +280,14 @@ List<_F> get _schema => <_F>[
     types: {'hysteria2'},
     choices: ['', 'salamander'],
   ),
-  _F('obfs-password', tr('混淆密码'), _K.secret, tr('基础'), types: {'hysteria2'}),
+  _F(
+    'obfs-password',
+    tr('混淆密码'),
+    _K.secret,
+    tr('基础'),
+    types: {'hysteria2'},
+    when: (m) => m['obfs'] == 'salamander',
+  ),
   _F('up', tr('上行带宽（如 50 Mbps）'), _K.text, tr('基础'), types: {'hysteria2'}),
   _F('down', tr('下行带宽'), _K.text, tr('基础'), types: {'hysteria2'}),
   _F(
@@ -201,15 +298,31 @@ List<_F> get _schema => <_F>[
     types: {'tuic'},
     choices: ['bbr', 'cubic', 'new_reno'],
   ),
-  _F('udp', tr('允许 UDP'), _K.bool, tr('基础')),
-  // transport
+  _F('udp', tr('允许 UDP'), _K.bool, tr('基础'), types: _udpTypes),
+  // transport (strictly per-protocol choices accepted by mihomo)
   _F(
     'network',
     tr('传输协议'),
     _K.choice,
     tr('传输'),
-    types: _streamTypes,
+    types: {'vless'},
     choices: ['tcp', 'ws', 'grpc', 'h2', 'http', 'xhttp'],
+  ),
+  _F(
+    'network',
+    tr('传输协议'),
+    _K.choice,
+    tr('传输'),
+    types: {'vmess'},
+    choices: ['tcp', 'ws', 'grpc', 'h2', 'http'],
+  ),
+  _F(
+    'network',
+    tr('传输协议'),
+    _K.choice,
+    tr('传输'),
+    types: {'trojan'},
+    choices: ['tcp', 'ws', 'grpc'],
   ),
   _F(
     'ws-opts.path',
@@ -228,6 +341,14 @@ List<_F> get _schema => <_F>[
     when: (m) => _net(m, 'ws'),
   ),
   _F(
+    'ws-opts.v2ray-http-upgrade',
+    'HTTPUpgrade',
+    _K.bool,
+    tr('传输'),
+    types: _streamTypes,
+    when: (m) => _net(m, 'ws'),
+  ),
+  _F(
     'grpc-opts.grpc-service-name',
     tr('gRPC 服务名'),
     _K.text,
@@ -240,7 +361,7 @@ List<_F> get _schema => <_F>[
     tr('XHTTP 路径'),
     _K.text,
     tr('传输'),
-    types: _streamTypes,
+    types: {'vless'},
     when: (m) => _net(m, 'xhttp'),
   ),
   _F(
@@ -248,7 +369,7 @@ List<_F> get _schema => <_F>[
     'XHTTP Host',
     _K.text,
     tr('传输'),
-    types: _streamTypes,
+    types: {'vless'},
     when: (m) => _net(m, 'xhttp'),
   ),
   _F(
@@ -256,7 +377,7 @@ List<_F> get _schema => <_F>[
     tr('HTTP/2 路径'),
     _K.text,
     tr('传输'),
-    types: _streamTypes,
+    types: {'vless', 'vmess'},
     when: (m) => _net(m, 'h2'),
   ),
   _F(
@@ -264,7 +385,7 @@ List<_F> get _schema => <_F>[
     tr('HTTP/2 Host（逗号分隔）'),
     _K.list,
     tr('传输'),
-    types: _streamTypes,
+    types: {'vless', 'vmess'},
     when: (m) => _net(m, 'h2'),
   ),
   _F(
@@ -292,23 +413,31 @@ List<_F> get _schema => <_F>[
     choices: ['', 'GET', 'POST', 'HEAD', 'PUT'],
     when: (m) => _net(m, 'http'),
   ),
-  // TLS
+  // TLS / Reality
   _F(
     'tls',
     tr('启用 TLS'),
     _K.bool,
     'TLS / Reality',
-    types: {'vless', 'vmess', 'socks5', 'http'},
+    types: _tlsToggleTypes,
   ),
-  const _F(
+  _F(
     'servername',
     'SNI',
     _K.text,
     'TLS / Reality',
     types: {'vless', 'vmess'},
+    when: _hasTls,
   ),
   const _F('sni', 'SNI', _K.text, 'TLS / Reality', types: _sniTypes),
-  _F('skip-cert-verify', tr('跳过证书验证（不安全）'), _K.bool, 'TLS / Reality'),
+  _F(
+    'skip-cert-verify',
+    tr('跳过证书验证（不安全）'),
+    _K.bool,
+    'TLS / Reality',
+    types: _tlsAnyTypes,
+    when: _hasTls,
+  ),
   _F(
     'client-fingerprint',
     tr('uTLS 指纹'),
@@ -316,21 +445,31 @@ List<_F> get _schema => <_F>[
     'TLS / Reality',
     types: {'vless', 'vmess', 'trojan', 'anytls'},
     choices: ['', 'chrome', 'firefox', 'safari', 'ios', 'edge', 'random'],
+    when: _hasTls,
   ),
-  _F('alpn', tr('ALPN（逗号分隔）'), _K.list, 'TLS / Reality'),
+  _F(
+    'alpn',
+    tr('ALPN（逗号分隔）'),
+    _K.list,
+    'TLS / Reality',
+    types: _echTypes,
+    when: (m) => _hasTls(m) && !_hasReality(m),
+  ),
   _F(
     'reality-opts.public-key',
     tr('Reality 公钥'),
     _K.text,
     'TLS / Reality',
-    types: {'vless'},
+    types: {'vless', 'trojan'},
+    when: _realityAllowed,
   ),
-  const _F(
+  _F(
     'reality-opts.short-id',
     'Reality Short ID',
     _K.text,
     'TLS / Reality',
-    types: {'vless'},
+    types: {'vless', 'trojan'},
+    when: _realityAllowed,
   ),
   _F(
     'ech-opts.enable',
@@ -338,6 +477,7 @@ List<_F> get _schema => <_F>[
     _K.bool,
     'TLS / Reality',
     types: _echTypes,
+    when: _echAllowed,
   ),
   _F(
     'ech-opts.query-server-name',
@@ -345,7 +485,7 @@ List<_F> get _schema => <_F>[
     _K.text,
     'TLS / Reality',
     types: _echTypes,
-    when: (m) => _get(m, 'ech-opts.enable') == true,
+    when: (m) => _echAllowed(m) && _get(m, 'ech-opts.enable') == true,
   ),
   _F(
     'ech-opts.config',
@@ -353,7 +493,7 @@ List<_F> get _schema => <_F>[
     _K.text,
     'TLS / Reality',
     types: _echTypes,
-    when: (m) => _get(m, 'ech-opts.enable') == true,
+    when: (m) => _echAllowed(m) && _get(m, 'ech-opts.enable') == true,
   ),
   // advanced
   _F('dialer-proxy', tr('前置代理（链式，填节点或组名）'), _K.text, tr('高级')),
@@ -362,9 +502,10 @@ List<_F> get _schema => <_F>[
     tr('IP 版本'),
     _K.choice,
     tr('高级'),
+    types: _ipVerTypes,
     choices: ['', 'dual', 'ipv4', 'ipv6', 'ipv4-prefer', 'ipv6-prefer'],
   ),
-  _F('tfo', 'TCP Fast Open', _K.bool, tr('高级')),
+  _F('tfo', 'TCP Fast Open', _K.bool, tr('高级'), types: _tfoTypes),
 ];
 
 Object? _get(ProxyMap m, String path) {
@@ -534,7 +675,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
 
   Widget _field(_F f) {
     final v = _get(_m, f.path);
-    void set(Object? x) => setState(() => _set(_m, f.path, x));
+    void set(Object? x) => setState(() {
+          _set(_m, f.path, x);
+          pruneInconsistentNodeFields(_m);
+        });
     switch (f.kind) {
       case _K.bool:
         return SwitchListTile(
@@ -583,18 +727,25 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
             decoration: InputDecoration(
               labelText: f.label + (f.required ? ' *' : ''),
             ),
-            onChanged: (x) => _set(_m, f.path, switch (f.kind) {
-              _K.int => int.tryParse(x.trim()),
-              _K.list => [
-                for (final p in x.split(','))
-                  if (p.trim().isNotEmpty) p.trim(),
-              ],
-              _K.intList => [
-                for (final p in x.split(','))
-                  if (int.tryParse(p.trim()) != null) int.parse(p.trim()),
-              ],
-              _ => x.trim(),
-            }),
+            onChanged: (x) {
+              final next = switch (f.kind) {
+                _K.int => int.tryParse(x.trim()),
+                _K.list => [
+                  for (final p in x.split(','))
+                    if (p.trim().isNotEmpty) p.trim(),
+                ],
+                _K.intList => [
+                  for (final p in x.split(','))
+                    if (int.tryParse(p.trim()) != null) int.parse(p.trim()),
+                ],
+                _ => x.trim(),
+              };
+              if (f.path == 'reality-opts.public-key') {
+                set(next);
+              } else {
+                _set(_m, f.path, next);
+              }
+            },
           ),
         );
     }

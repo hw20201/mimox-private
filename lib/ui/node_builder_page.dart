@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/providers.dart';
 import '../domain/node_builder.dart';
+import '../domain/openvpn.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'mimo_dropdown.dart';
@@ -93,6 +94,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     String? hint,
     bool secret = false,
     bool number = false,
+    bool multiline = false,
     Widget? suffix,
     String? key,
   }) {
@@ -102,7 +104,14 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         key: ValueKey('${key ?? label}-${d.proto.name}-$_gen'),
         initialValue: value,
         obscureText: secret,
-        keyboardType: number ? TextInputType.number : null,
+        keyboardType: number
+            ? TextInputType.number
+            : (multiline ? TextInputType.multiline : null),
+        minLines: multiline ? 3 : 1,
+        maxLines: multiline ? 6 : 1,
+        style: multiline
+            ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
+            : null,
         autocorrect: false,
         decoration: InputDecoration(
           labelText: label,
@@ -201,13 +210,17 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         _drop(tr('加密方式'), d.vmessCipher, [
           for (final c in vmessCiphers) (c, c),
         ], (v) => d.vmessCipher = v),
-      if (p == NodeProto.socks5 || p == NodeProto.http)
+      if (p == NodeProto.socks5 ||
+          p == NodeProto.http ||
+          p == NodeProto.openvpn)
         _text(tr('用户名（可不填）'), d.username, (v) => d.username = v),
       if (p != NodeProto.vless &&
           p != NodeProto.vmess &&
           p != NodeProto.wireguard)
         _text(
-          p == NodeProto.socks5 || p == NodeProto.http
+          p == NodeProto.socks5 ||
+                  p == NodeProto.http ||
+                  p == NodeProto.openvpn
               ? tr('密码（可不填）')
               : tr('密码'),
           d.password,
@@ -234,13 +247,26 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
 
   List<Widget> _transport() => [
     _drop(tr('传输方式'), d.net, [
-      for (final n in netsOf(d.proto)) (n, n.label),
+      for (final n in netsOf(d.proto))
+        (n, n == NodeNet.http ? tr('HTTP 伪装') : n.label),
     ], (v) => d.net = v),
     if (d.net == NodeNet.ws ||
         d.net == NodeNet.httpupgrade ||
         d.net == NodeNet.xhttp) ...[
       _text(tr('路径'), d.path, (v) => d.path = v, hint: '/'),
       _text('Host', d.host, (v) => d.host = v, hint: tr('可不填')),
+    ],
+    if (d.net == NodeNet.http) ...[
+      _text(
+        tr('HTTP 伪装 Host（如 apple.com）'),
+        d.host,
+        (v) => d.host = v,
+        hint: 'apple.com',
+      ),
+      _text(tr('HTTP 伪装路径（默认 /）'), d.path, (v) => d.path = v, hint: '/'),
+      _drop(tr('HTTP 请求方法'), d.httpMethod, [
+        for (final m in httpMethods) (m, m.isEmpty ? tr('（不设置）') : m),
+      ], (v) => d.httpMethod = v),
     ],
     if (d.net == NodeNet.grpc)
       _text(tr('gRPC 服务名'), d.serviceName, (v) => d.serviceName = v),
@@ -432,6 +458,56 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       number: true,
       hint: '25',
     ),
+    ExpansionTile(
+      title: Text(tr('AmneziaWG 混淆参数（可选，仅 mihomo）')),
+      children: [
+        _text('Jc', d.wgAwgJc, (v) => d.wgAwgJc = v, number: true),
+        _text('Jmin', d.wgAwgJmin, (v) => d.wgAwgJmin = v, number: true),
+        _text('Jmax', d.wgAwgJmax, (v) => d.wgAwgJmax = v, number: true),
+        _text('S1', d.wgAwgS1, (v) => d.wgAwgS1 = v, number: true),
+        _text('S2', d.wgAwgS2, (v) => d.wgAwgS2 = v, number: true),
+        _text('H1', d.wgAwgH1, (v) => d.wgAwgH1 = v, number: true),
+        _text('H2', d.wgAwgH2, (v) => d.wgAwgH2 = v, number: true),
+        _text('H3', d.wgAwgH3, (v) => d.wgAwgH3 = v, number: true),
+        _text('H4', d.wgAwgH4, (v) => d.wgAwgH4 = v, number: true),
+      ],
+    ),
+  ];
+
+  List<Widget> _openvpn() => [
+    _drop(tr('传输协议'), d.ovpnProto, [
+      for (final p in ovpnProtos) (p, p.toUpperCase()),
+    ], (v) => d.ovpnProto = v),
+    _drop(tr('加密方式'), d.ovpnCipher, [
+      for (final c in openVpnSupportedCiphers) (c, c),
+    ], (v) => d.ovpnCipher = v),
+    _drop(tr('摘要算法'), d.ovpnAuth, [
+      for (final a in openVpnSupportedAuths) (a, a),
+    ], (v) => d.ovpnAuth = v),
+    _drop(tr('压缩兼容'), d.ovpnCompress, [
+      for (final c in ovpnCompresses) (c, c.isEmpty ? tr('（不设置）') : c),
+    ], (v) => d.ovpnCompress = v),
+    _text(
+      tr('CA 证书（PEM）'),
+      d.ovpnCa,
+      (v) => d.ovpnCa = v,
+      multiline: true,
+      hint: '-----BEGIN CERTIFICATE-----',
+    ),
+    _text(
+      tr('客户端证书（PEM）'),
+      d.ovpnCert,
+      (v) => d.ovpnCert = v,
+      multiline: true,
+      hint: tr('仅证书认证需要；账号密码认证可留空'),
+    ),
+    _text(
+      tr('客户端私钥（PEM）'),
+      d.ovpnKey,
+      (v) => d.ovpnKey = v,
+      multiline: true,
+      hint: tr('仅证书认证需要；账号密码认证可留空'),
+    ),
   ];
 
   List<Widget> _tuic() => [
@@ -471,7 +547,14 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       child: SettingsGroup(
         title: tr('运行内核'),
         children: [
-          if (d.mihomoOk) tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
+          if (d.mihomoOk)
+            d.proto == NodeProto.openvpn
+                ? tile(
+                    'mihomo',
+                    tr('内置 OpenVPN 桥接'),
+                    tr('由内置用户态 OpenVPN 引擎运行，可参与分流规则与链式代理'),
+                  )
+                : tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
           if (d.xrayOk) tile('xray', 'Xray', tr('由 Xray 插件运行，Xray 的新特性最全')),
           if (why != null || !d.mihomoOk || !d.xrayOk)
             Container(
@@ -504,7 +587,18 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           _group(tr('协议'), [
             _drop(tr('节点类型'), d.proto, [
               for (final p in NodeProto.values) (p, p.label),
-            ], (v) => d.proto = v),
+            ], (v) {
+              const defaults = {443, 1194, 51820};
+              if (d.port == null || defaults.contains(d.port)) {
+                d.port = switch (v) {
+                  NodeProto.openvpn => 1194,
+                  NodeProto.wireguard => 51820,
+                  _ => 443,
+                };
+                _gen++;
+              }
+              d.proto = v;
+            }),
           ]),
           _group(tr('服务器'), [
             _text(tr('名称（可不填）'), d.name, (v) => d.name = v),
@@ -528,7 +622,8 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           if (d.proto == NodeProto.hysteria2) _group('Hysteria2', _hysteria()),
           if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
           if (d.proto == NodeProto.wireguard) _group('WireGuard', _wireguard()),
-          if (d.proto != NodeProto.http)
+          if (d.proto == NodeProto.openvpn) _group('OpenVPN', _openvpn()),
+          if (d.proto != NodeProto.http && d.proto != NodeProto.openvpn)
             SettingsGroup(
               children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
             ),
