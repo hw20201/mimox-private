@@ -1224,4 +1224,12 @@ const en = <String, String>{
   '15 秒': '15 s',
   '30 秒': '30 s',
   '60 秒': '60 s',
+  // ---- 1.0.6: full ECH support (links, sing-box, mihomo & Xray forms)
+  '启用 ECH（加密 SNI）': 'Enable ECH (Encrypted SNI)',
+  '隐藏握手时的真实 SNI；支持动态 DNS 查询（如 Cloudflare ECH）或静态 Base64 配置': 'Hides the real SNI during TLS handshake via dynamic DNS lookup (e.g. Cloudflare ECH) or static Base64 config',
+  'ECH 查询域名（可不填）': 'ECH query domain (optional)',
+  'ECH 静态配置 Base64（可不填）': 'Static ECH config Base64 (optional)',
+  '留空则通过 DNS 动态获取 ECH 配置': 'Leave blank to fetch ECH config dynamically over DNS',
+  'ECH 查询域名（如 cloudflare-ech.com）': 'ECH query domain (e.g. cloudflare-ech.com)',
+  'ECH 静态配置（Base64）': 'Static ECH config (Base64)',
 };

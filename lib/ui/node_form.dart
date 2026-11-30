@@ -50,6 +50,7 @@ const nodeTypes = [
 ];
 const _streamTypes = {'vless', 'vmess', 'trojan'};
 const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
+const _echTypes = {'vless', 'vmess', 'trojan', 'hysteria2', 'tuic', 'anytls'};
 
 bool _net(ProxyMap m, String n) => (m['network'] ?? 'tcp') == n;
 
@@ -240,6 +241,29 @@ List<_F> get _schema => <_F>[
     _K.text,
     'TLS / Reality',
     types: {'vless'},
+  ),
+  _F(
+    'ech-opts.enable',
+    tr('启用 ECH（加密 SNI）'),
+    _K.bool,
+    'TLS / Reality',
+    types: _echTypes,
+  ),
+  _F(
+    'ech-opts.query-server-name',
+    tr('ECH 查询域名（如 cloudflare-ech.com）'),
+    _K.text,
+    'TLS / Reality',
+    types: _echTypes,
+    when: (m) => _get(m, 'ech-opts.enable') == true,
+  ),
+  _F(
+    'ech-opts.config',
+    tr('ECH 静态配置（Base64）'),
+    _K.text,
+    'TLS / Reality',
+    types: _echTypes,
+    when: (m) => _get(m, 'ech-opts.enable') == true,
   ),
   // advanced
   _F('dialer-proxy', tr('前置代理（链式，填节点或组名）'), _K.text, tr('高级')),

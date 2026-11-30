@@ -79,6 +79,8 @@ XrayOutbound xrayHysteria2FromMihomo(ProxyMap p, {String? hopInterval}) {
         'serverName': (p['sni']?.toString().isNotEmpty ?? false) ? p['sni'] : p['server'],
         'alpn': alpn is List && alpn.isNotEmpty ? [for (final a in alpn) '$a'] : ['h3'],
         if (pin != null && pin.isNotEmpty) 'pinnedPeerCertSha256': pin.replaceAll(':', '').toLowerCase(),
+        if (xrayEchConfigListFromParam(echParamFromOpts(p['ech-opts']), fallbackSni: (p['sni'] ?? p['server'])?.toString()) != null)
+          'echConfigList': xrayEchConfigListFromParam(echParamFromOpts(p['ech-opts']), fallbackSni: (p['sni'] ?? p['server'])?.toString()),
       },
       'hysteriaSettings': {'version': 2, 'auth': p['password'] ?? ''},
       if ((obfs?.isNotEmpty ?? false) || quic.isNotEmpty)
@@ -190,6 +192,7 @@ XrayOutbound _vmess(String body) {
     if (str('sni').isNotEmpty) 'sni': str('sni'),
     if (str('alpn').isNotEmpty) 'alpn': str('alpn'),
     if (str('fp').isNotEmpty) 'fp': str('fp'),
+    if (str('ech').isNotEmpty) 'ech': str('ech'),
     if (str('host').isNotEmpty) 'host': str('host'),
     if (str('path').isNotEmpty) 'path': str('path'),
     if (str('allowInsecure').isNotEmpty) 'allowInsecure': str('allowInsecure'),
@@ -304,12 +307,14 @@ Map<String, Object?> _stream(Map<String, String> q, {required String defaultSecu
           throw FormatException(tr('Xray 已不支持跳过证书验证（allowInsecure）'));
         }
       }
+      final echConfigList = xrayEchConfigListFromParam(v('ech'), fallbackSni: v('sni') ?? defaultSni);
       out['tlsSettings'] = {
         if ((v('sni') ?? defaultSni) != null) 'serverName': v('sni') ?? defaultSni,
         if (v('fp') != null) 'fingerprint': v('fp'),
         'alpn': ?alpn,
         if (v('pcs') != null) 'pinnedPeerCertSha256': v('pcs')!.replaceAll(':', '').toLowerCase(),
-        if (v('ech') != null) 'echConfigList': v('ech'),
+        'echConfigList': ?echConfigList,
+        if (v('echForceQuery') != null) 'echForceQuery': v('echForceQuery'),
       };
     case 'reality':
       if (v('pbk') == null) throw const FormatException('reality link has no pbk');
@@ -458,6 +463,7 @@ String? _toLink(XrayOutbound o, String name) {
       if (t['alpn'] is List) q['alpn'] = (t['alpn'] as List).join(',');
       if (t['pinnedPeerCertSha256'] != null) q['pcs'] = '${t['pinnedPeerCertSha256']}';
       if (t['echConfigList'] != null) q['ech'] = '${t['echConfigList']}';
+      if (t['echForceQuery'] != null) q['echForceQuery'] = '${t['echForceQuery']}';
     } else if (sec == 'reality') {
       final r = m('realitySettings');
       if (r['serverName'] != null) q['sni'] = '${r['serverName']}';

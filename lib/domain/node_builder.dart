@@ -117,6 +117,8 @@ class NodeDraft {
   NodeSec sec = NodeSec.reality;
   String sni = '', fingerprint = 'chrome', alpn = '', pinSha256 = '';
   bool insecure = false;
+  bool echEnable = false;
+  String echQueryServerName = '', echConfig = '';
   String realityPublicKey = '', realityShortId = '', spiderX = '';
 
   // hysteria2
@@ -139,6 +141,7 @@ class NodeDraft {
     final secs = secsOf(proto, net);
     if (secs.isNotEmpty && !secs.contains(sec)) sec = secs.contains(NodeSec.tls) ? NodeSec.tls : secs.first;
     if (!visionAllowed) vision = false;
+    if (!usesTls) echEnable = false;
     if (proto == NodeProto.vmess && !vmessCiphers.contains(vmessCipher)) vmessCipher = 'auto';
   }
 
@@ -286,6 +289,15 @@ class NodeDraft {
 
   String get _name => name.trim().isNotEmpty ? name.trim() : '${server.trim()}:$port';
 
+  String get _echParam {
+    if (!usesTls || !echEnable) return '';
+    final cfg = echConfig.trim();
+    if (cfg.isNotEmpty) return cfg.contains('-----BEGIN') ? stripEchPem(cfg) : cfg;
+    final qsn = echQueryServerName.trim();
+    if (qsn.isNotEmpty) return qsn;
+    return '1';
+  }
+
   /// A share link for the protocols that have one both cores read.
   String? get shareLink {
     final s = server.trim();
@@ -306,6 +318,7 @@ class NodeDraft {
       if (sec != NodeSec.none) 'fp': fingerprint,
       if (sec == NodeSec.tls) 'alpn': alpn.replaceAll(' ', ''),
       if (sec == NodeSec.tls) 'pcs': pinSha256.trim().replaceAll(':', '').toLowerCase(),
+      if (sec == NodeSec.tls && _echParam.isNotEmpty) 'ech': _echParam,
       if (sec == NodeSec.tls && insecure && pinSha256.trim().isEmpty) 'allowInsecure': '1',
       if (sec == NodeSec.reality) 'pbk': realityPublicKey.trim(),
       if (sec == NodeSec.reality) 'sid': realityShortId.trim(),
@@ -333,6 +346,7 @@ class NodeDraft {
           'sni': sec == NodeSec.tls ? sni.trim() : '',
           'alpn': sec == NodeSec.tls ? alpn.replaceAll(' ', '') : '',
           'fp': sec == NodeSec.tls ? fingerprint : '',
+          if (sec == NodeSec.tls && _echParam.isNotEmpty) 'ech': _echParam,
           if (sec == NodeSec.tls && insecure && pinSha256.trim().isEmpty) 'allowInsecure': '1',
         };
         return 'vmess://${base64.encode(utf8.encode(jsonEncode(j)))}';
@@ -347,6 +361,7 @@ class NodeDraft {
           'mport': hopPorts.replaceAll(' ', ''),
           'alpn': alpn.replaceAll(' ', ''),
           'pinSHA256': pinSha256.trim().replaceAll(':', '').toLowerCase(),
+          if (_echParam.isNotEmpty) 'ech': _echParam,
           if (insecure && pinSha256.trim().isEmpty) 'insecure': '1',
           'up': up.trim(),
           'down': down.trim(),
@@ -371,11 +386,13 @@ class NodeDraft {
       }
       return p;
     }
+    final echOpts = echOptsFromParam(_echParam);
     final tlsCommon = <String, Object?>{
       if (sni.trim().isNotEmpty) 'sni': sni.trim(),
       if (alpn.trim().isNotEmpty) 'alpn': [for (final a in alpn.split(',')) if (a.trim().isNotEmpty) a.trim()],
       if (insecure && pinSha256.trim().isEmpty) 'skip-cert-verify': true,
       if (pinSha256.trim().isNotEmpty) 'fingerprint': pinSha256.trim().replaceAll(':', '').toLowerCase(),
+      'ech-opts': ?echOpts,
     };
     final base = <String, Object?>{'name': _name, 'server': server.trim(), 'port': port};
     return switch (proto) {

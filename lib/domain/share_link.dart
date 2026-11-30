@@ -185,6 +185,77 @@ ProxyMap _vless(LinkUrl u) {
   return p;
 }
 
+/// Parses a share-link `ech` parameter into mihomo's `ech-opts` map.
+/// Supports:
+/// - boolean (`1` / `true`) -> `{enable: true}`
+/// - Xray dynamic `domain+https://doh...` -> `{enable: true, query-server-name: domain}`
+/// - dynamic domain (`cloudflare-ech.com`) -> `{enable: true, query-server-name: domain}`
+/// - PEM or Base64 static ECHConfigList -> `{enable: true, config: base64}`
+Map<String, Object?>? echOptsFromParam(String? raw) {
+  final s = raw?.trim() ?? '';
+  if (s.isEmpty || s == '0' || s.toLowerCase() == 'false') return null;
+  if (s == '1' || s.toLowerCase() == 'true') return {'enable': true};
+  if (s.contains('-----BEGIN')) {
+    final b64 = stripEchPem(s);
+    return b64.isEmpty ? {'enable': true} : {'enable': true, 'config': b64};
+  }
+  final plus = _dynamicEchSplitIndex(s);
+  if (plus >= 0) {
+    final domain = s.substring(0, plus).trim();
+    return domain.isNotEmpty ? {'enable': true, 'query-server-name': domain} : {'enable': true};
+  }
+  if (_looksLikeHostname(s)) {
+    return {'enable': true, 'query-server-name': s};
+  }
+  return {'enable': true, 'config': s};
+}
+
+/// Serializes mihomo's `ech-opts` map back to a share-link `ech` value.
+String? echParamFromOpts(Object? raw) {
+  if (raw is! Map || raw['enable'] != true) return null;
+  final cfg = raw['config']?.toString().trim();
+  if (cfg != null && cfg.isNotEmpty) return cfg;
+  final qsn = raw['query-server-name']?.toString().trim();
+  if (qsn != null && qsn.isNotEmpty) return qsn;
+  return '1';
+}
+
+/// Converts a share-link `ech` parameter into Xray's `tlsSettings.echConfigList`.
+/// Xray dynamic ECH requires `domain+https://doh`, while static configs are Base64.
+String? xrayEchConfigListFromParam(String? raw, {String? fallbackSni}) {
+  final s = raw?.trim() ?? '';
+  if (s.isEmpty || s == '0' || s.toLowerCase() == 'false') return null;
+  if (s == '1' || s.toLowerCase() == 'true') {
+    final sni = fallbackSni?.trim() ?? '';
+    return sni.isNotEmpty ? '$sni+https://223.5.5.5/dns-query' : null;
+  }
+  if (_dynamicEchSplitIndex(s) >= 0) return s;
+  if (s.contains('-----BEGIN')) {
+    final b64 = stripEchPem(s);
+    return b64.isEmpty ? null : b64;
+  }
+  if (_looksLikeHostname(s)) return '$s+https://223.5.5.5/dns-query';
+  return s;
+}
+
+String stripEchPem(String pem) => pem
+    .split(RegExp(r'[\r\n]+'))
+    .map((l) => l.trim())
+    .where((l) => l.isNotEmpty && !l.startsWith('-----'))
+    .join();
+
+int _dynamicEchSplitIndex(String s) {
+  final lower = s.toLowerCase();
+  for (final marker in const ['+https://', '+http://', '+tcp://', '+udp://']) {
+    final i = lower.indexOf(marker);
+    if (i >= 0) return i;
+  }
+  return -1;
+}
+
+bool _looksLikeHostname(String s) =>
+    s.contains('.') && !s.contains('=') && !s.contains('/') && RegExp(r'^[a-zA-Z0-9.-]+$').hasMatch(s);
+
 void _applyTlsAndReality(ProxyMap p, Map<String, String> q, {required String sniKey}) {
   final security = (q['security'] ?? '').toLowerCase();
   final tls = security.endsWith('tls') || security == 'reality';
@@ -195,6 +266,8 @@ void _applyTlsAndReality(ProxyMap p, Map<String, String> q, {required String sni
     final alpn = _csv(q['alpn']);
     if (alpn != null) p['alpn'] = alpn;
     if (q['pcs']?.isNotEmpty ?? false) p['fingerprint'] = _sha256Pin(q['pcs']!);
+    final ech = echOptsFromParam(q['ech']);
+    if (ech != null && security != 'reality') p['ech-opts'] = ech;
   }
   if (q['sni']?.isNotEmpty ?? false) p[sniKey] = q['sni'];
   if (_truthy(q['allowInsecure']) || _truthy(q['insecure'])) p['skip-cert-verify'] = true;
@@ -241,6 +314,8 @@ ProxyMap _vmess(String body) {
     p['client-fingerprint'] = str('fp').isNotEmpty ? str('fp') : 'chrome';
     final alpn = _csv(str('alpn'));
     if (alpn != null) p['alpn'] = alpn;
+    final ech = echOptsFromParam(str('ech'));
+    if (ech != null && tls != 'reality') p['ech-opts'] = ech;
   }
   final sni = str('sni');
   if (sni.isNotEmpty) p['servername'] = sni;
@@ -404,6 +479,8 @@ ProxyMap _hysteria2(String link) {
   if (q['pinSHA256']?.isNotEmpty ?? false) p['fingerprint'] = _sha256Pin(q['pinSHA256']!);
   if (q['up']?.isNotEmpty ?? false) p['up'] = q['up'];
   if (q['down']?.isNotEmpty ?? false) p['down'] = q['down'];
+  final ech = echOptsFromParam(q['ech']);
+  if (ech != null) p['ech-opts'] = ech;
   return p;
 }
 
@@ -427,6 +504,8 @@ ProxyMap _tuic(LinkUrl u) {
   if (q['disable_sni'] == '1') p['disable-sni'] = true;
   if (q['udp_relay_mode']?.isNotEmpty ?? false) p['udp-relay-mode'] = q['udp_relay_mode'];
   if (_truthy(q['allow_insecure']) || _truthy(q['insecure'])) p['skip-cert-verify'] = true;
+  final ech = echOptsFromParam(q['ech']);
+  if (ech != null) p['ech-opts'] = ech;
   return p;
 }
 
@@ -568,7 +647,7 @@ String _hp(ProxyMap p) => '${hostForUrl(_s(p['server']))}:${p['port']}';
 String _ui(String v) => Uri.encodeComponent(v);
 
 Map<String, String?> _exportTls(ProxyMap p, Set<String> used, {required String sniKey, bool includeReality = true}) {
-  used.addAll(['tls', 'client-fingerprint', 'alpn', sniKey, 'skip-cert-verify', if (includeReality) ...['reality-opts', 'fingerprint']]);
+  used.addAll(['tls', 'client-fingerprint', 'alpn', sniKey, 'skip-cert-verify', 'ech-opts', if (includeReality) ...['reality-opts', 'fingerprint']]);
   final reality = includeReality ? p['reality-opts'] as Map? : null;
   return {
     'security': reality != null ? 'reality' : (p['tls'] == true ? 'tls' : null),
@@ -576,6 +655,7 @@ Map<String, String?> _exportTls(ProxyMap p, Set<String> used, {required String s
     'fp': _opt(p['client-fingerprint']),
     'alpn': (p['alpn'] as List?)?.join(','),
     if (includeReality) 'pcs': _opt(p['fingerprint']),
+    if (reality == null) 'ech': echParamFromOpts(p['ech-opts']),
     if (includeReality) 'pbk': _opt(reality?['public-key']),
     if (includeReality) 'sid': _opt(reality?['short-id']),
     'allowInsecure': p['skip-cert-verify'] == true ? '1' : null,
@@ -663,6 +743,7 @@ String _exportVmess(ProxyMap p, Set<String> used) {
     'sni': tls['sni'] ?? '',
     'alpn': tls['alpn'] ?? '',
     'fp': tls['fp'] ?? '',
+    if (tls['ech'] != null) 'ech': tls['ech'],
     if (p['skip-cert-verify'] == true) 'allowInsecure': '1',
   };
   return 'vmess://${base64.encode(utf8.encode(jsonEncode(j)))}';
@@ -720,7 +801,7 @@ String _exportSs(ProxyMap p, Set<String> used) {
 }
 
 String _exportHy2(ProxyMap p, Set<String> used) {
-  used.addAll(['password', 'ports', 'obfs', 'obfs-password', 'sni', 'skip-cert-verify', 'alpn', 'fingerprint', 'up', 'down']);
+  used.addAll(['password', 'ports', 'obfs', 'obfs-password', 'sni', 'skip-cert-verify', 'alpn', 'fingerprint', 'ech-opts', 'up', 'down']);
   final q = buildQuery({
     'obfs': _opt(p['obfs']),
     'obfs-password': _opt(p['obfs-password']),
@@ -728,6 +809,7 @@ String _exportHy2(ProxyMap p, Set<String> used) {
     'insecure': p['skip-cert-verify'] == true ? '1' : null,
     'alpn': (p['alpn'] as List?)?.join(','),
     'pinSHA256': _opt(p['fingerprint']),
+    'ech': echParamFromOpts(p['ech-opts']),
     'mport': _opt(p['ports']),
     'up': _opt(p['up']),
     'down': _opt(p['down']),
@@ -737,7 +819,7 @@ String _exportHy2(ProxyMap p, Set<String> used) {
 }
 
 String _exportTuic(ProxyMap p, Set<String> used) {
-  used.addAll(['uuid', 'password', 'token', 'congestion-controller', 'alpn', 'sni', 'disable-sni', 'udp-relay-mode', 'skip-cert-verify']);
+  used.addAll(['uuid', 'password', 'token', 'congestion-controller', 'alpn', 'sni', 'disable-sni', 'udp-relay-mode', 'skip-cert-verify', 'ech-opts']);
   final ui = p['token'] != null ? _ui(_s(p['token'])) : '${_ui(_s(p['uuid']))}:${_ui(_s(p['password']))}';
   final q = buildQuery({
     'congestion_control': _opt(p['congestion-controller']),
@@ -746,6 +828,7 @@ String _exportTuic(ProxyMap p, Set<String> used) {
     'sni': _opt(p['sni']),
     'disable_sni': p['disable-sni'] == true ? '1' : null,
     'allow_insecure': p['skip-cert-verify'] == true ? '1' : null,
+    'ech': echParamFromOpts(p['ech-opts']),
   });
   return 'tuic://$ui@${_hp(p)}${q.isEmpty ? '' : '?$q'}${_frag(p)}';
 }

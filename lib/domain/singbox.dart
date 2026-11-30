@@ -404,6 +404,22 @@ void _applyTls(Map<String, Object?> o, ProxyMap m, {required String sniKey, bool
         'short-id': ?sid,
       };
     }
+  } else {
+    final ech = tls['ech'];
+    if (ech is Map && ech['enabled'] == true) {
+      final opts = <String, Object?>{'enable': true};
+      final rawCfg = ech['config'];
+      String? cfgText;
+      if (rawCfg is List) {
+        cfgText = stripEchPem([for (final line in rawCfg) '$line'].join('\n'));
+      } else if (rawCfg is String && rawCfg.trim().isNotEmpty) {
+        cfgText = rawCfg.contains('-----BEGIN') ? stripEchPem(rawCfg) : rawCfg.trim();
+      }
+      if (cfgText != null && cfgText.isNotEmpty) opts['config'] = cfgText;
+      final qsn = _str(ech['query_server_name']);
+      if (qsn != null) opts['query-server-name'] = qsn;
+      m['ech-opts'] = opts;
+    }
   }
 }
 

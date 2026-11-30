@@ -325,6 +325,26 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
                 ? tr('不安全；Xray 已不支持，只能用 mihomo 运行。自签证书请改填证书指纹')
                 : tr('不安全，只在自签证书又不知道指纹时用'),
           ),
+        _switch(
+          tr('启用 ECH（加密 SNI）'),
+          d.echEnable,
+          (v) => d.echEnable = v,
+          subtitle: tr('隐藏握手时的真实 SNI；支持动态 DNS 查询（如 Cloudflare ECH）或静态 Base64 配置'),
+        ),
+        if (d.echEnable) ...[
+          _text(
+            tr('ECH 查询域名（可不填）'),
+            d.echQueryServerName,
+            (v) => d.echQueryServerName = v,
+            hint: 'cloudflare-ech.com',
+          ),
+          _text(
+            tr('ECH 静态配置 Base64（可不填）'),
+            d.echConfig,
+            (v) => d.echConfig = v,
+            hint: tr('留空则通过 DNS 动态获取 ECH 配置'),
+          ),
+        ],
       ],
     ];
   }
