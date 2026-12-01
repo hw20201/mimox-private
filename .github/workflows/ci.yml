@@ -67,6 +67,10 @@ jobs:
         with:
           gradle-version: '9.5.0'
       - run: flutter pub get
-      - name: Compile Android Kotlin, Unit Tests & Debug APK
+      - name: Compile Android Kotlin & Run Unit Tests
         working-directory: android
-        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug --no-daemon
+        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+      - name: Assemble Android Debug APK
+        working-directory: android
+        run: |
+          gradle :app:assembleDebug --no-daemon || (sleep 5 && gradle :app:assembleDebug --no-daemon)
