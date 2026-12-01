@@ -481,6 +481,15 @@ class SessionCoordinator {
   String? _journalCorruptionReason;
   bool _leaseLost = false;
   Timer? _heartbeatTimer;
+  Future<void>? _heartbeatInFlight;
+  bool _closing = false;
+  bool _closed = false;
+  Future<void>? _shutdownFuture;
+  final Set<Future<void>> _inFlightLockOps = <Future<void>>{};
+
+  /// Optional test hook invoked immediately before persisting the journal
+  /// temporary file to disk (F4-11-A). Does not alter production execution order.
+  Future<void> Function()? onBeforePersistJournal;
 
   final _receipts = <String, CommandReceipt>{};
   final _receiptOrder = <String>[];
@@ -498,6 +507,8 @@ class SessionCoordinator {
   bool get journalCorrupt => _journalCorrupt;
   String? get journalCorruptionReason => _journalCorruptionReason;
   bool get leaseLost => _leaseLost;
+  bool get isShuttingDown => _closing;
+  bool get isClosed => _closed;
   String get journalFilePath => _journalFile.path;
   RuntimeFactsSnapshot get snapshot => _snapshot;
   PendingJournalEntry? get pendingRecovery => _pendingRecovery;
@@ -510,27 +521,39 @@ class SessionCoordinator {
     int? expectedGeneration,
     void Function(String reason)? onLeaseLost,
   }) {
+    if (_closing) return;
     stopLeaseHeartbeat();
     final period = interval ??
         Duration(milliseconds: (leaseDuration.inMilliseconds ~/ 3).clamp(50, 20000));
     _leaseLost = false;
-    _heartbeatTimer = Timer.periodic(period, (_) async {
-      try {
-        final ok = await renewLease(expectedGeneration: expectedGeneration);
-        if (!ok) {
+    _heartbeatTimer = Timer.periodic(period, (_) {
+      if (_closing || _heartbeatInFlight != null) return;
+      final tick = () async {
+        try {
+          final ok = await renewLease(expectedGeneration: expectedGeneration);
+          if (_closing) return;
+          if (!ok) {
+            _leaseLost = true;
+            stopLeaseHeartbeat();
+            onLeaseLost?.call(
+              _journalCorrupt
+                  ? (_journalCorruptionReason ?? 'session journal corrupt')
+                  : 'session ownership lease lost or expired',
+            );
+          }
+        } catch (e) {
+          if (_closing) return;
           _leaseLost = true;
           stopLeaseHeartbeat();
-          onLeaseLost?.call(
-            _journalCorrupt
-                ? (_journalCorruptionReason ?? 'session journal corrupt')
-                : 'session ownership lease lost or expired',
-          );
+          onLeaseLost?.call('session lease heartbeat error: $e');
         }
-      } catch (e) {
-        _leaseLost = true;
-        stopLeaseHeartbeat();
-        onLeaseLost?.call('session lease heartbeat error: $e');
-      }
+      }();
+      _heartbeatInFlight = tick;
+      unawaited(tick.whenComplete(() {
+        if (identical(_heartbeatInFlight, tick)) {
+          _heartbeatInFlight = null;
+        }
+      }));
     });
   }
 
@@ -539,7 +562,35 @@ class SessionCoordinator {
     _heartbeatTimer = null;
   }
 
+  /// Idempotent asynchronous shutdown barrier (F4-11):
+  /// 1. Stops accepting new commands and stops the lease heartbeat timer.
+  /// 2. Awaits any in-flight heartbeat tick, queued/running session commands,
+  ///    revoke cleanup, and cross-process lock/journal writes.
+  /// 3. Guarantees zero background writes touch the data directory once resolved.
+  Future<void> shutdown() => _shutdownFuture ??= _performShutdown();
+
+  Future<void> _performShutdown() async {
+    _closing = true;
+    stopLeaseHeartbeat();
+    while (true) {
+      await _serialTail.catchError((_) {});
+      final hb = _heartbeatInFlight;
+      if (hb != null) {
+        await hb.catchError((_) {});
+      }
+      final locks = _inFlightLockOps.toList();
+      if (locks.isNotEmpty) {
+        await Future.wait(locks.map((f) => f.catchError((_) {})));
+      }
+      if (_heartbeatInFlight == null && _inFlightLockOps.isEmpty) {
+        break;
+      }
+    }
+    _closed = true;
+  }
+
   void dispose() {
+    _closing = true;
     stopLeaseHeartbeat();
   }
 
@@ -579,7 +630,10 @@ class SessionCoordinator {
         }
       }
     });
-    _processQueues[key] = next.then<void>((_) {}, onError: (_) {});
+    final tracked = next.then<void>((_) {}, onError: (_) {});
+    _inFlightLockOps.add(tracked);
+    unawaited(tracked.whenComplete(() => _inFlightLockOps.remove(tracked)));
+    _processQueues[key] = tracked;
     return next;
   }
 
@@ -751,8 +805,11 @@ class SessionCoordinator {
   /// Renews this instance's active ownership lease ONLY if it still owns the
   /// session on disk, matches [expectedGeneration], and has not already expired (P2-03 / AUD-04).
   Future<bool> renewLease({int? expectedGeneration}) async {
+    if (_closing) return false;
     await open();
+    if (_closing) return false;
     return _withCrossInstanceLock(() async {
+      if (_closing) return false;
       await _reloadFromDiskLocked();
       if (_journalCorrupt) return false;
       final nowMs = _now().millisecondsSinceEpoch;
@@ -883,9 +940,26 @@ class SessionCoordinator {
     CommandEnvelope envelope,
     Future<SessionExecResult> Function(SessionExecContext ctx) execute,
   ) {
+    if (_closing) {
+      return Future.value(SubmitReply(
+        status: SubmitStatus.rejected,
+        currentGeneration: _generation,
+        currentEpoch: _catalogEpoch,
+        error: 'session coordinator is shutting down',
+      ));
+    }
     final completer = Completer<SubmitReply>();
     final run = _serialTail.then((_) async {
       try {
+        if (_closing) {
+          completer.complete(SubmitReply(
+            status: SubmitStatus.rejected,
+            currentGeneration: _generation,
+            currentEpoch: _catalogEpoch,
+            error: 'session coordinator is shutting down',
+          ));
+          return;
+        }
         final reply = await _handleSubmit(envelope, execute);
         completer.complete(reply);
       } catch (e, st) {
@@ -904,6 +978,14 @@ class SessionCoordinator {
     required String requestId,
     required Future<SessionExecResult> Function(SessionExecContext ctx) cleanup,
   }) {
+    if (_closing) {
+      return Future.value(SubmitReply(
+        status: SubmitStatus.rejected,
+        currentGeneration: _generation,
+        currentEpoch: _catalogEpoch,
+        error: 'session coordinator is shutting down',
+      ));
+    }
     // Fence immediately in shared process tracker so any in-flight op sees isFenced() == true.
     _generation++;
     final prevShared = _liveGenerations[_lockKey] ?? 0;
@@ -1294,6 +1376,9 @@ class SessionCoordinator {
       ],
     };
     payload['checksum'] = _computeJournalChecksum(payload);
+    if (onBeforePersistJournal != null) {
+      await onBeforePersistJournal!();
+    }
     final tmp = File('${_journalFile.path}.tmp.$instanceId.${DateTime.now().microsecondsSinceEpoch}');
     await tmp.writeAsString(jsonEncode(payload), flush: true);
     await tmp.rename(_journalFile.path);

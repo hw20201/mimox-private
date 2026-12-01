@@ -281,6 +281,19 @@ class AppState extends ChangeNotifier {
   NetStats stats = NetStats.zero;
   StreamSubscription<CoreStatus>? _statusSub;
   Timer? _autoUpdate;
+  bool _shuttingDown = false;
+  bool _disposed = false;
+  bool _dbClosed = false;
+  Future<void>? _shutdownFuture;
+  final Set<Future<void>> _pendingLifecycleTasks = <Future<void>>{};
+
+  void _trackLifecycleTask(Future<void> task) {
+    final tracked = task.catchError((_) {});
+    _pendingLifecycleTasks.add(tracked);
+    unawaited(tracked.whenComplete(() => _pendingLifecycleTasks.remove(tracked)));
+  }
+
+  bool get isShuttingDown => _shuttingDown;
 
   bool busy = false;
 
@@ -1194,6 +1207,7 @@ class AppState extends ChangeNotifier {
   int _lastHostGeneration = 0;
 
   void _onStatus(CoreStatus s) {
+    if (_shuttingDown || _disposed) return;
     // Drop out-of-order status events from an older generation of the same host instance (P1-03).
     if (s.instanceId != null && s.generation != null) {
       if (_lastHostInstanceId == s.instanceId && s.generation! < _lastHostGeneration) {
@@ -1275,7 +1289,7 @@ class AppState extends ChangeNotifier {
               clearConfirmed: true,
               clearOperation: true,
             );
-            notifyListeners();
+            if (!_disposed) notifyListeners();
           }
           return SessionExecResult(
             state: ReceiptState.succeeded,
@@ -1285,8 +1299,8 @@ class AppState extends ChangeNotifier {
         },
       );
       deploymentStateMachine.advanceGeneration(session.generation, source: 'platform_revoke');
-      unawaited(revokeFuture);
-      notifyListeners();
+      _trackLifecycleTask(revokeFuture.then<void>((_) {}));
+      if (!_disposed) notifyListeners();
       return;
     }
 
@@ -1310,7 +1324,7 @@ class AppState extends ChangeNotifier {
           source: 'core_status_attached',
         ),
       );
-      unawaited(_attachRunning());
+      _trackLifecycleTask(_attachRunning());
     }
     if (s.state != CoreState.running) {
       _detach();
@@ -1343,11 +1357,11 @@ class AppState extends ChangeNotifier {
           ),
           clearConfirmed: true,
         );
-        if (_sysProxyPort != null) unawaited(_syncSystemProxy());
-        if (tunStatus.running || tunStatus.proxify) unawaited(_stopTun());
+        if (_sysProxyPort != null) _trackLifecycleTask(_syncSystemProxy());
+        if (tunStatus.running || tunStatus.proxify) _trackLifecycleTask(_stopTun());
       }
     }
-    notifyListeners();
+    if (!_disposed) notifyListeners();
   }
 
   /// Called by [AppLifecycleListener] when the app enters/leaves background.
@@ -1553,7 +1567,8 @@ class AppState extends ChangeNotifier {
     await _syncSystemProxy();
   }
 
-  /// App exit: restore the system proxy first, then stop the core.
+  /// App exit: restore the system proxy first, then stop the core, and drain
+  /// all in-flight session & lifecycle tasks (F4-11).
   Future<void> shutdown() async {
     await _stopTun();
     var sysClean = true;
@@ -1573,6 +1588,7 @@ class AppState extends ChangeNotifier {
       persistedDeployment = null;
       await deploymentStore.clear();
     }
+    await close(closeDb: false);
   }
 
   // ---------------------------------------------------------------- run
@@ -4192,19 +4208,57 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  /// Ordered asynchronous lifecycle close barrier (F4-11). Idempotent.
+  /// Stops timers/subscriptions, waits for in-flight revoke cleanup and
+  /// [SessionCoordinator.shutdown] (including journal persistence), and
+  /// optionally closes the database so callers/tests can safely dispose and
+  /// remove dataDir without racing background writes.
+  Future<void> close({bool closeDb = true}) {
+    final base = _shutdownFuture ??= _performClose();
+    if (!closeDb) return base;
+    return base.then((_) async {
+      if (!_dbClosed) {
+        _dbClosed = true;
+        await db.close();
+      }
+    });
+  }
+
+  Future<void> _performClose() async {
+    _shuttingDown = true;
+    _stopTunLeaseRenew();
+    _cancelLightweightExit();
+    _autoUpdate?.cancel();
+    _autoUpdate = null;
+    await _statusSub?.cancel();
+    _statusSub = null;
+    _detach();
+    while (_pendingLifecycleTasks.isNotEmpty) {
+      final snapshot = _pendingLifecycleTasks.toList();
+      await Future.wait(snapshot);
+    }
+    await session.shutdown();
+  }
+
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _shuttingDown = true;
     _stopTunLeaseRenew();
     session.dispose();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
     _detach();
-    _dnsAdvisories.close();
-    _notices.close();
-    _takeoverNeeds.close();
+    if (!_dnsAdvisories.isClosed) _dnsAdvisories.close();
+    if (!_notices.isClosed) _notices.close();
+    if (!_takeoverNeeds.isClosed) _takeoverNeeds.close();
     core.dispose();
-    db.close();
+    if (!_dbClosed) {
+      _dbClosed = true;
+      unawaited(db.close());
+    }
     super.dispose();
   }
 }

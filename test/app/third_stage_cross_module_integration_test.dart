@@ -197,15 +197,7 @@ void main() {
       });
       final dir = await Directory.systemTemp.createTemp('mimox-scen-c-');
       addTearDown(() async {
-        for (var i = 0; i < 10; i++) {
-          if (!await dir.exists()) return;
-          try {
-            await dir.delete(recursive: true);
-            return;
-          } on FileSystemException {
-            await Future<void>.delayed(const Duration(milliseconds: 50));
-          }
-        }
+        if (await dir.exists()) await dir.delete(recursive: true);
       });
       SharedPreferences.setMockInitialValues({'net.mixedPort': srv.mixed.port});
       final prefs = await SharedPreferences.getInstance();
@@ -220,7 +212,7 @@ void main() {
         tunSupportedOverride: false,
       );
       addTearDown(() async {
-        await state.db.close();
+        await state.close();
         state.dispose();
       });
       final pid = (await state.createLocalProfile('AndroidP', _yamlAlpha))!;
@@ -334,7 +326,7 @@ void main() {
         tunSupportedOverride: false,
       );
       addTearDown(() async {
-        await restarted.db.close();
+        await restarted.close();
         restarted.dispose();
       });
 
@@ -382,7 +374,7 @@ void main() {
         tunSupportedOverride: false,
       );
       addTearDown(() async {
-        await s2.db.close();
+        await s2.close();
         s2.dispose();
       });
 
@@ -435,7 +427,7 @@ void main() {
         tunSupportedOverride: false,
       );
       addTearDown(() async {
-        await s2.db.close();
+        await s2.close();
         s2.dispose();
       });
 
