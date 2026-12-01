@@ -340,7 +340,7 @@ class AppState extends ChangeNotifier {
   /// when [start] is set, otherwise hot-reloads it if it is running.
   /// Generates and runs the active profile. False when the core refused
   /// it (the previous config keeps running; [lastError] says why).
-  Future<bool> _apply({bool start = false}) async {
+  Future<bool> _apply({bool start = false, int? previousProfileId}) async {
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
@@ -369,11 +369,15 @@ class AppState extends ChangeNotifier {
               )
           : null,
       extraListeners: plan?.listeners ?? const [],
+      previousProfileId: previousProfileId,
     );
     lastWarnings = out.warnings;
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
       lastError = tr('{0}：{1}', [out.layer, out.error]);
+      if (out.rollbackError != null) {
+        lastError = tr('{0}；恢复切换前配置也失败：{1}', [lastError!, out.rollbackError!]);
+      }
       return false;
     }
     gen = out.gen;
@@ -1310,7 +1314,7 @@ class AppState extends ChangeNotifier {
               switching = false;
             }
           }
-          ok = await _apply();
+          ok = await _apply(previousProfileId: prevId);
         } catch (_) {
           if (wasRunning) {
             // If _apply already switched the core (gen changed), reload the

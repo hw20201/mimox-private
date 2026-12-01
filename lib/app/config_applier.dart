@@ -23,7 +23,7 @@ class ApplyOutcome {
       : ok = true,
         layer = null,
         error = null;
-  ApplyOutcome.fail(this.layer, this.error, {this.gen, this.warnings = const [], this.scriptLogs = const {}})
+  ApplyOutcome.fail(this.layer, this.error, {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.rollbackError})
       : ok = false;
 
   /// console.log output of script overrides, by override id.
@@ -34,6 +34,9 @@ class ApplyOutcome {
   /// Which step failed, for the UI (SPEC §3.9 ⑪: show the layer and the item).
   final String? layer;
   final String? error;
+
+  /// Failure while restoring the deployment that was active before this attempt.
+  final String? rollbackError;
   final GenResult? gen;
   final List<String> warnings;
 }
@@ -60,6 +63,7 @@ class ConfigApplier {
     ManagedSettings managed = const ManagedSettings(),
     StartRequest Function(String yaml)? startRequest,
     List<Map<String, Object?>> extraListeners = const [],
+    int? previousProfileId,
   }) async {
     // ①–⑦ candidate + overrides + static checks
     final built = await build(profileId, managed: managed, persistOrphans: true);
@@ -76,6 +80,19 @@ class ConfigApplier {
     final invalid = await core.validate(yaml);
     if (invalid != null) return ApplyOutcome.fail(tr('内核检查'), invalid, gen: gen, warnings: warnings, scriptLogs: logs);
 
+    // Capture the exact previous profile's confirmed deployment before any
+    // candidate state is written. A newer last_good belonging to another
+    // profile is not evidence of what the running core currently uses.
+    final wasRunning = core.isRunning;
+    final rollbackProfileId = previousProfileId ?? profileId;
+    final previousDeployment = wasRunning
+        ? await (db.select(db.appliedConfigs)
+              ..where((c) => c.profileId.equals(rollbackProfileId) & c.status.equals('last_good'))
+              ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
+              ..limit(1))
+            .getSingleOrNull()
+        : null;
+
     // record the candidate
     final rel = 'applied/${DateTime.now().millisecondsSinceEpoch}.yaml';
     final file = File('${dataDir.path}/$rel');
@@ -90,7 +107,6 @@ class ConfigApplier {
         ));
 
     // ⑨ apply
-    final wasRunning = core.isRunning;
     String? err;
     if (wasRunning) {
       err = await core.reload(yaml);
@@ -121,14 +137,15 @@ class ConfigApplier {
       api?.close();
       if (gen.xrayPlugin != null) xrayPorts.reset();
       await _setStatus(rowId, 'failed', error: err);
+      String? rollbackError;
       if (wasRunning) {
-        await _rollback(profileId);
+        rollbackError = await _rollback(previousDeployment);
       } else if (core.isRunning) {
         // Cold start failed health check: never leave an unhealthy core running
         // or silently load an unrelated profile's last_good (SPEC §3.9 ⑪).
         await core.stop();
       }
-      return ApplyOutcome.fail(tr('应用'), err, gen: gen, warnings: warnings, scriptLogs: logs);
+      return ApplyOutcome.fail(tr('应用'), err, gen: gen, warnings: warnings, scriptLogs: logs, rollbackError: rollbackError);
     }
     await db.transaction(() async {
       await (db.update(db.appliedConfigs)
@@ -213,17 +230,32 @@ class ConfigApplier {
       (db.update(db.appliedConfigs)..where((c) => c.id.equals(id)))
           .write(AppliedConfigsCompanion(status: Value(status), error: Value(error)));
 
-  /// Re-applies the last config that ran successfully (if the core is still up).
-  Future<void> _rollback(int profileId) async {
-    if (!core.isRunning) return;
-    final last = await (db.select(db.appliedConfigs)
-          ..where((c) => c.status.equals('last_good'))
-          ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
-          ..limit(1))
-        .getSingleOrNull();
-    if (last == null) return;
-    final f = File('${dataDir.path}/${last.relPath}');
-    if (await f.exists()) await core.reload(await f.readAsString());
+  /// Restores only the deployment captured as active before this attempt.
+  /// Missing or unverifiable evidence is an error, never a reason to guess.
+  Future<String?> _rollback(AppliedConfig? previous) async {
+    if (!core.isRunning) return '前态核心已停止，无法执行热回滚';
+    if (previous == null) return '没有找到切换前配置的已确认部署记录';
+
+    final file = File('${dataDir.path}/${previous.relPath}');
+    if (!await file.exists()) return '切换前部署文件不存在：${previous.relPath}';
+
+    final bytes = await file.readAsBytes();
+    final actualHash = sha256.convert(bytes).toString();
+    if (actualHash != previous.contentHash) return '切换前部署文件摘要不匹配';
+    final yaml = utf8.decode(bytes, allowMalformed: false);
+
+    final reloadError = await core.reload(yaml);
+    if (reloadError != null) return '恢复切换前部署失败：$reloadError';
+
+    final endpoint = await core.endpoint();
+    if (endpoint == null) return '已提交恢复请求，但无法取得核心控制端点';
+    final api = MihomoApi(endpoint);
+    try {
+      if (!await _healthy(api)) return '已提交恢复请求，但核心健康检查未通过';
+    } finally {
+      api.close();
+    }
+    return null;
   }
 
   Future<String?> _startAndWait(StartRequest req) async {
