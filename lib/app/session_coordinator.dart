@@ -462,6 +462,7 @@ class SessionCoordinator {
   static final _processQueues = <String, Future<void>>{};
   static final _liveGenerations = <String, int>{};
   static final _liveOwners = <String, String?>{};
+  static final _liveActiveInstances = <String, Set<String>>{};
 
   String get _lockKey => _journalFile.absolute.path.toLowerCase();
 
@@ -475,6 +476,8 @@ class SessionCoordinator {
   String? _confirmedDeploymentId;
   String? _activeOwnerInstanceId;
   int _activeOwnerLeaseExpiresAtMs = 0;
+  int? _activeOwnerPid;
+  bool _leaseExpiryInvalid = false;
   PendingJournalEntry? _pendingRecovery;
   RuntimeFactsSnapshot _snapshot = RuntimeFactsSnapshot.initial();
   bool _journalCorrupt = false;
@@ -507,6 +510,8 @@ class SessionCoordinator {
   bool get journalCorrupt => _journalCorrupt;
   String? get journalCorruptionReason => _journalCorruptionReason;
   bool get leaseLost => _leaseLost;
+  bool get leaseExpiryInvalid => _leaseExpiryInvalid;
+  bool get isHeartbeatActive => _heartbeatTimer != null;
   bool get isShuttingDown => _closing;
   bool get isClosed => _closed;
   String get journalFilePath => _journalFile.path;
@@ -572,6 +577,7 @@ class SessionCoordinator {
   Future<void> _performShutdown() async {
     _closing = true;
     stopLeaseHeartbeat();
+    _liveActiveInstances[_lockKey]?.remove(instanceId);
     while (true) {
       await _serialTail.catchError((_) {});
       final hb = _heartbeatInFlight;
@@ -592,6 +598,7 @@ class SessionCoordinator {
   void dispose() {
     _closing = true;
     stopLeaseHeartbeat();
+    _liveActiveInstances[_lockKey]?.remove(instanceId);
   }
 
   /// Executes [fn] under BOTH an in-process per-path mutex AND an OS-level
@@ -730,7 +737,21 @@ class SessionCoordinator {
       _catalogEpoch = epoch;
       _confirmedDeploymentId = m['confirmedDeploymentId'] as String?;
       _activeOwnerInstanceId = ownerVal as String?;
-      _activeOwnerLeaseExpiresAtMs = (leaseExp as int?) ?? 0;
+      final parsedExpiry = (leaseExp as int?) ?? 0;
+      final parsedPid = m['activeOwnerPid'];
+      _activeOwnerPid = parsedPid is int ? parsedPid : null;
+      // F4-04-C: Owner non-null MUST carry a valid positive expiry; Owner null MUST have expiry=0.
+      if (_activeOwnerInstanceId == null) {
+        _activeOwnerLeaseExpiresAtMs = 0;
+        _activeOwnerPid = null;
+        _leaseExpiryInvalid = false;
+      } else if (parsedExpiry <= 0) {
+        _activeOwnerLeaseExpiresAtMs = 0;
+        _leaseExpiryInvalid = true;
+      } else {
+        _activeOwnerLeaseExpiresAtMs = parsedExpiry;
+        _leaseExpiryInvalid = false;
+      }
       _liveGenerations[_lockKey] = _generation;
       _liveOwners[_lockKey] = _activeOwnerInstanceId;
 
@@ -788,7 +809,7 @@ class SessionCoordinator {
   }
 
   /// Verifies against the durable journal whether this coordinator instance
-  /// still owns the active takeover lease (P2-03 / AUD-04).
+  /// still owns the active takeover lease (P2-03 / AUD-04 / F4-04).
   Future<bool> verifyOwnership({int? expectedGeneration}) async {
     await open();
     return _withCrossInstanceLock(() async {
@@ -797,13 +818,14 @@ class SessionCoordinator {
       final nowMs = _now().millisecondsSinceEpoch;
       if (expectedGeneration != null && _generation != expectedGeneration) return false;
       if (_activeOwnerInstanceId != instanceId) return false;
-      if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) return false;
+      // F4-04-C: expiry == 0 is NEVER considered valid!
+      if (_activeOwnerLeaseExpiresAtMs <= 0 || nowMs > _activeOwnerLeaseExpiresAtMs) return false;
       return true;
     });
   }
 
   /// Renews this instance's active ownership lease ONLY if it still owns the
-  /// session on disk, matches [expectedGeneration], and has not already expired (P2-03 / AUD-04).
+  /// session on disk, matches [expectedGeneration], and has a valid unexpired lease (P2-03 / AUD-04 / F4-04).
   Future<bool> renewLease({int? expectedGeneration}) async {
     if (_closing) return false;
     await open();
@@ -815,11 +837,71 @@ class SessionCoordinator {
       final nowMs = _now().millisecondsSinceEpoch;
       if (_activeOwnerInstanceId != instanceId) return false;
       if (expectedGeneration != null && _generation != expectedGeneration) return false;
-      if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) return false;
+      if (_activeOwnerLeaseExpiresAtMs <= 0 || nowMs > _activeOwnerLeaseExpiresAtMs) return false;
       _activeOwnerLeaseExpiresAtMs = nowMs + leaseDuration.inMilliseconds;
+      _activeOwnerPid = pid;
+      _leaseExpiryInvalid = false;
+      (_liveActiveInstances[_lockKey] ??= <String>{}).add(instanceId);
       await _persistJournalLocked(pendingOp: _pendingRecovery);
       return true;
     });
+  }
+
+  /// Reacquires durable Session ownership for a verified ActiveDeployment after
+  /// restart (F4-04). Enforces cross-process lock:
+  /// - Never overwrites an unexpired lease held by another LIVE instance/process
+  ///   unless [force] is true.
+  /// - Safely reclaims after clean exit of prior instance, expired lease, or
+  ///   invalid `expiry == 0` lease, advancing generation and issuing a fresh lease.
+  Future<({bool claimed, int generation, String? error})> reacquireOwnershipForActiveDeployment({
+    required String deploymentId,
+    bool force = false,
+  }) async {
+    if (_closing) {
+      return (claimed: false, generation: _generation, error: 'session coordinator is shutting down');
+    }
+    await open();
+    final res = await _withCrossInstanceLock<({bool claimed, int generation, String? error})>(() async {
+      await _reloadFromDiskLocked();
+      if (_journalCorrupt) {
+        return (
+          claimed: false,
+          generation: _generation,
+          error: _journalCorruptionReason ?? 'session journal corrupt',
+        );
+      }
+      final nowMs = _now().millisecondsSinceEpoch;
+      final otherOwnerLive = _isLiveOtherOwnerLocked(nowMs);
+      if (otherOwnerLive && !force) {
+        return (
+          claimed: false,
+          generation: _generation,
+          error: 'active session lease is still held by live instance $_activeOwnerInstanceId',
+        );
+      }
+      _generation++;
+      final prevShared = _liveGenerations[_lockKey] ?? 0;
+      if (_generation <= prevShared) _generation = prevShared + 1;
+      _activeOwnerInstanceId = instanceId;
+      _activeOwnerLeaseExpiresAtMs = nowMs + leaseDuration.inMilliseconds;
+      _activeOwnerPid = pid;
+      _leaseExpiryInvalid = false;
+      _confirmedDeploymentId = deploymentId;
+      _pendingRecovery = null;
+      (_liveActiveInstances[_lockKey] ??= <String>{}).add(instanceId);
+      _snapshot = _snapshot.copyWith(
+        generation: _generation,
+        catalogEpoch: _catalogEpoch,
+        confirmedDeploymentId: deploymentId,
+        clearOperation: true,
+      );
+      await _persistJournalLocked(pendingOp: null);
+      return (claimed: true, generation: _generation, error: null);
+    });
+    if (res.claimed) {
+      _emitEvent('recovered');
+    }
+    return res;
   }
 
   /// Protocol handshake (runtime-contract §2).
@@ -1005,8 +1087,24 @@ class SessionCoordinator {
 
   bool _isOwnedByOtherLocked(int nowMs) {
     if (_activeOwnerInstanceId == null || _activeOwnerInstanceId == instanceId) return false;
-    if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) return false;
+    // F4-04-C: expiry == 0 is NEVER permanently valid; treat as expired/invalid!
+    if (_activeOwnerLeaseExpiresAtMs <= 0 || nowMs > _activeOwnerLeaseExpiresAtMs) return false;
     return true;
+  }
+
+  /// True when another LIVE instance (either still active in-process or owned by
+  /// another OS PID) holds an unexpired valid lease (F4-04-A / F4-04-B).
+  bool _isLiveOtherOwnerLocked(int nowMs) {
+    if (!_isOwnedByOtherLocked(nowMs)) return false;
+    final owner = _activeOwnerInstanceId!;
+    if (_activeOwnerPid != null && _activeOwnerPid != pid) {
+      return true; // Different OS process with an unexpired lease
+    }
+    final liveInProc = _liveActiveInstances[_lockKey];
+    if (liveInProc != null && liveInProc.contains(owner)) {
+      return true; // Concurrent live instance in the same process
+    }
+    return false;
   }
 
   Future<SubmitReply> _handleSubmit(
@@ -1114,9 +1212,14 @@ class SessionCoordinator {
       if (env.command == 'revoke') {
         _activeOwnerInstanceId = null;
         _activeOwnerLeaseExpiresAtMs = 0;
+        _activeOwnerPid = null;
+        _liveActiveInstances[_lockKey]?.remove(instanceId);
       } else if (env.command == 'connect' || env.command == 'switch' || env.command == 'reload') {
         _activeOwnerInstanceId = instanceId;
         _activeOwnerLeaseExpiresAtMs = nowMs + leaseDuration.inMilliseconds;
+        _activeOwnerPid = pid;
+        _leaseExpiryInvalid = false;
+        (_liveActiveInstances[_lockKey] ??= <String>{}).add(instanceId);
       }
 
       receipt = CommandReceipt(
@@ -1180,8 +1283,12 @@ class SessionCoordinator {
           if (_activeOwnerInstanceId != instanceId) {
             throw SessionFencedException('fenced: ownership held by $_activeOwnerInstanceId');
           }
-          if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) {
-            throw SessionFencedException('fenced: ownership lease expired');
+          if (_activeOwnerLeaseExpiresAtMs <= 0 || nowMs > _activeOwnerLeaseExpiresAtMs) {
+            throw SessionFencedException('fenced: ownership lease expired or invalid');
+          }
+        } else if (env.command == 'disconnect') {
+          if (_activeOwnerInstanceId != null && _activeOwnerInstanceId != instanceId) {
+            throw SessionFencedException('fenced: cannot disconnect session owned by $_activeOwnerInstanceId');
           }
         }
         final token = FencingToken(
@@ -1292,10 +1399,15 @@ class SessionCoordinator {
         if (_activeOwnerInstanceId == instanceId || env.command == 'revoke') {
           _activeOwnerInstanceId = null;
           _activeOwnerLeaseExpiresAtMs = 0;
+          _activeOwnerPid = null;
+          _liveActiveInstances[_lockKey]?.remove(instanceId);
         }
       } else {
         _activeOwnerInstanceId = instanceId;
         _activeOwnerLeaseExpiresAtMs = doneMs + leaseDuration.inMilliseconds;
+        _activeOwnerPid = pid;
+        _leaseExpiryInvalid = false;
+        (_liveActiveInstances[_lockKey] ??= <String>{}).add(instanceId);
       }
       _snapshot = result.snapshot.copyWith(
         generation: _generation,
@@ -1368,7 +1480,9 @@ class SessionCoordinator {
       'generation': _generation,
       if (_confirmedDeploymentId != null) 'confirmedDeploymentId': _confirmedDeploymentId,
       if (_activeOwnerInstanceId != null) 'activeOwnerInstanceId': _activeOwnerInstanceId,
-      if (_activeOwnerLeaseExpiresAtMs > 0) 'activeOwnerLeaseExpiresAtMs': _activeOwnerLeaseExpiresAtMs,
+      if (_activeOwnerInstanceId != null && _activeOwnerLeaseExpiresAtMs > 0)
+        'activeOwnerLeaseExpiresAtMs': _activeOwnerLeaseExpiresAtMs,
+      if (_activeOwnerInstanceId != null && _activeOwnerPid != null) 'activeOwnerPid': _activeOwnerPid,
       if (pendingOp != null) 'pendingOp': pendingOp.toJson(),
       'receipts': [
         for (final key in _receiptOrder)

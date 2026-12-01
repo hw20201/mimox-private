@@ -169,6 +169,38 @@ class _PersistentTunService extends TunService {
   }
 
   @override
+  Future<TunStatus> renew({
+    String? owner,
+    String? leaseId,
+    String? deploymentId,
+    int? generation,
+    String? coreInstanceId,
+    String? configHash,
+    int leaseTtlSec = 60,
+  }) async {
+    current = TunStatus(
+      installed: current.installed,
+      running: current.running,
+      proxify: current.proxify,
+      only: current.only,
+      version: current.version,
+      build: current.build,
+      rules: current.rules,
+      rulesHash: current.rulesHash,
+      stack: current.stack,
+      ipv6: current.ipv6,
+      owner: owner ?? current.owner,
+      leaseId: leaseId ?? current.leaseId,
+      deploymentId: deploymentId ?? current.deploymentId,
+      coreInstanceId: coreInstanceId ?? current.coreInstanceId,
+      configHash: configHash ?? current.configHash,
+      generation: generation ?? current.generation,
+      capabilities: current.capabilities,
+    );
+    return current;
+  }
+
+  @override
   Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async {
     stopCalls++;
     current = const TunStatus(installed: true, running: false, version: 6, build: appVersion, capabilities: ['lease']);
@@ -252,8 +284,9 @@ void main() {
     expect(rec.processFilterRuleCount, 1);
     expect(rec.processFilterHash, isNotNull);
 
-    // Simulate hard process kill (close DB without calling disconnect/shutdown)
-    await state1.db.close();
+    // Simulate hard process kill (close runtime/DB without calling disconnect/shutdown)
+    await state1.close();
+    state1.dispose();
 
     // Restart AppState against same dataDir/DB while core + sysproxy + TUN stayed alive
     final core2 = _PersistentCore(srv.ctl.port, coreInstanceId: 'core-alpha-1', initiallyRunning: true)

@@ -61,7 +61,10 @@ class AppState extends ChangeNotifier {
     TunService? tunService,
     this._ndisInstalledCheck,
     this._tunSupportedOverride,
-  ]) : tunService = tunService ?? const TunService();
+    SessionCoordinator? session,
+    this.tunLeaseRenewIntervalOverride,
+  ])  : tunService = tunService ?? const TunService(),
+        _sessionOverride = session;
 
   static Future<AppState> open() async {
     // --demo (app/demo.dart): a temporary folder and an in-memory database,
@@ -86,6 +89,8 @@ class AppState extends ChangeNotifier {
     TunService? tunService,
     Future<bool> Function()? ndisInstalledCheck,
     bool? tunSupportedOverride,
+    SessionCoordinator? session,
+    Duration? tunLeaseRenewIntervalOverride,
   }) async {
     final repo = ProfileRepo(db, dataDir, validator: core.validate);
     final settings = AppSettings(prefs);
@@ -99,6 +104,8 @@ class AppState extends ChangeNotifier {
       tunService,
       ndisInstalledCheck,
       tunSupportedOverride,
+      session,
+      tunLeaseRenewIntervalOverride,
     );
     await s._init(checkUpdateNotice: false);
     return s;
@@ -130,8 +137,10 @@ class AppState extends ChangeNotifier {
   /// Unified read-only projection of observed runtime facts (runtime-contract §3).
   RuntimeFactsSnapshot runtimeFacts = RuntimeFactsSnapshot.initial();
 
+  final SessionCoordinator? _sessionOverride;
+
   /// Single-writer user-mode session coordinator & durable journal (M3 / R4).
-  late final SessionCoordinator session = SessionCoordinator(dataDir: dataDir);
+  late final SessionCoordinator session = _sessionOverride ?? SessionCoordinator(dataDir: dataDir);
 
   /// Durable fail-closed recovery barrier (P1-04).
   late final RecoveryBarrier recoveryBarrier = RecoveryBarrier(dataDir);
@@ -894,8 +903,146 @@ class AppState extends ChangeNotifier {
       mismatches.add('immutable deployment snapshot metadata mismatch');
     }
 
-    // 7. Decide final startup state: Verified Active ONLY if every check passed!
+    // 7. Decide final startup state: Verified Active ONLY if every check passed
+    // AND this restarted instance proves & reacquires durable Session + TUN ownership (F4-04)!
     if (mismatches.isEmpty && activeRecoveryBarrier == null && snap != null) {
+      final reclaim = await session.reacquireOwnershipForActiveDeployment(
+        deploymentId: rec.deploymentId,
+      );
+      if (!reclaim.claimed) {
+        final reason = reclaim.error ?? 'cannot reacquire session ownership';
+        lastError = tr('无法重新获取会话所有权：{0}', [reason]);
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'SESSION_OWNERSHIP_CONFLICT',
+          message: reason,
+          source: 'startup_recovery',
+          details: {'deploymentId': rec.deploymentId, 'error': reason},
+        );
+        await _activateAndroidRestoreBarrier(recoveryErrors);
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'session',
+          code: 'SESSION_OWNERSHIP_CONFLICT',
+          message: lastError!,
+          userAction: 'verify_recovery',
+        ));
+        persistedDeployment = rec.copyWith(phase: DeploymentPhase.recoveryRequired);
+        await deploymentStore.save(persistedDeployment!);
+        _updateRuntimeFacts(
+          coreFact: ResourceFact(
+            resource: 'core',
+            requested: true,
+            observed: ResourceState.unknown,
+            source: 'startup_ownership_conflict',
+            reason: reason,
+          ),
+          localProxyFact: const ResourceFact(
+            resource: 'localProxy',
+            requested: true,
+            observed: ResourceState.unknown,
+            source: 'startup_ownership_conflict',
+          ),
+          systemProxyFact: sysFact,
+          takeoverFact: takeoverFact,
+          errors: recoveryErrors,
+          recoveryRequired: true,
+          deploymentPhase: DeploymentPhase.recoveryRequired,
+          recoveryStatus: RecoveryVerificationStatus.ownershipUnknown,
+          phaseSource: 'startup_reconcile',
+          phaseReason: 'session_ownership_conflict',
+        );
+        onDeploymentPhase?.call(DeploymentPhase.recoveryRequired);
+        return;
+      }
+
+      // F4-04-B: Rebind/renew active TUN lease immediately on restart before claiming Active!
+      final wantTunOrProxify = _tunSupported && !demoMode && (rec.tunMode == 'tun' || rec.tunMode == 'proxify');
+      if (wantTunOrProxify) {
+        final leaseId = rec.tunLeaseId ?? session.instanceId;
+        _activeTunLeaseId = leaseId;
+        try {
+          final renewed = await tunService.renew(
+            owner: rec.tunOwner ?? session.scope,
+            leaseId: leaseId,
+            deploymentId: rec.deploymentId,
+            generation: reclaim.generation,
+            coreInstanceId: rec.coreInstanceId,
+            configHash: rec.contentHash,
+            leaseTtlSec: 60,
+          );
+          tunStatus = renewed;
+          final stillActive = rec.tunMode == 'tun'
+              ? (renewed.running && !renewed.only)
+              : (renewed.proxify || (renewed.running && renewed.only));
+          if (renewed.error != null || !stillActive) {
+            final errMsg = renewed.error ?? renewed.stopped ?? 'TUN lease renewal did not confirm active capture';
+            lastError = tr('恢复时 TUN 租约续约失败：{0}', [errMsg]);
+            persistedDeployment = rec.copyWith(phase: DeploymentPhase.degraded);
+            await deploymentStore.save(persistedDeployment!);
+            _updateRuntimeFacts(
+              coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_tun_renew_failed'),
+              localProxyFact: const ResourceFact(resource: 'localProxy', requested: true, observed: ResourceState.on, source: 'startup_tun_renew_failed'),
+              systemProxyFact: sysFact,
+              takeoverFact: ResourceFact(
+                resource: 'takeover',
+                requested: true,
+                observed: ResourceState.unknown,
+                source: 'startup_tun_renew_failed',
+                reason: errMsg,
+              ),
+              errors: [
+                StructuredRuntimeError(
+                  stage: 'takeover',
+                  resource: 'takeover',
+                  code: 'TUN_LEASE_RENEW_FAILED',
+                  message: lastError!,
+                  retryable: true,
+                  userAction: 'reconnect',
+                ),
+              ],
+              deploymentPhase: DeploymentPhase.degraded,
+              recoveryStatus: RecoveryVerificationStatus.degraded,
+              phaseSource: 'startup_reconcile',
+              phaseReason: 'tun_lease_renew_failed',
+            );
+            onDeploymentPhase?.call(DeploymentPhase.degraded);
+            return;
+          }
+        } catch (e) {
+          lastError = tr('恢复时 TUN 租约续约失败：{0}', ['$e']);
+          persistedDeployment = rec.copyWith(phase: DeploymentPhase.degraded);
+          await deploymentStore.save(persistedDeployment!);
+          _updateRuntimeFacts(
+            coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_tun_renew_error'),
+            localProxyFact: const ResourceFact(resource: 'localProxy', requested: true, observed: ResourceState.on, source: 'startup_tun_renew_error'),
+            systemProxyFact: sysFact,
+            takeoverFact: ResourceFact(
+              resource: 'takeover',
+              requested: true,
+              observed: ResourceState.unknown,
+              source: 'startup_tun_renew_error',
+              reason: '$e',
+            ),
+            errors: [
+              StructuredRuntimeError(
+                stage: 'takeover',
+                resource: 'takeover',
+                code: 'TUN_LEASE_RENEW_FAILED',
+                message: lastError!,
+                retryable: true,
+                userAction: 'reconnect',
+              ),
+            ],
+            deploymentPhase: DeploymentPhase.degraded,
+            recoveryStatus: RecoveryVerificationStatus.degraded,
+            phaseSource: 'startup_reconcile',
+            phaseReason: 'tun_lease_renew_error',
+          );
+          onDeploymentPhase?.call(DeploymentPhase.degraded);
+          return;
+        }
+      }
+
       // AUD-09: Reconstruct ActiveDeployment & GenResult strictly from the
       // immutable deployed snapshot A — NEVER recompile current DB profile B!
       final restoredGen = snap.toRestoredGenResult(verifiedYaml!);
@@ -921,7 +1068,12 @@ class AppState extends ChangeNotifier {
       persistedDeployment = rec.copyWith(phase: DeploymentPhase.active);
       await deploymentStore.save(persistedDeployment!);
       // Legal FSM path: idle -> recovering -> active on verified startup reconciliation (AUD-10).
-      _setDeploymentPhase(DeploymentPhase.recovering, source: 'startup_reconcile', reason: 'verified_snapshot_restore');
+      _setDeploymentPhase(
+        DeploymentPhase.recovering,
+        source: 'startup_reconcile',
+        reason: 'verified_snapshot_restore',
+        generation: reclaim.generation,
+      );
       _updateRuntimeFacts(
         coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_restored'),
         xrayFact: ResourceFact(
@@ -938,7 +1090,16 @@ class AppState extends ChangeNotifier {
         recoveryStatus: RecoveryVerificationStatus.verifiedActive,
         phaseSource: 'startup_reconcile',
         phaseReason: 'all_evidences_verified',
+        phaseGeneration: reclaim.generation,
       );
+      // F4-04: Restart durable session heartbeat and TUN lease renewal loop after verified recovery!
+      session.startLeaseHeartbeat(
+        expectedGeneration: reclaim.generation,
+        onLeaseLost: _handleSessionLeaseLost,
+      );
+      if (wantTunOrProxify) {
+        _startTunLeaseRenew(expectedGeneration: reclaim.generation);
+      }
       onDeploymentPhase?.call(deploymentStateMachine.phase);
       return;
     }
@@ -2112,24 +2273,7 @@ class AppState extends ChangeNotifier {
     if (finalPhase == DeploymentPhase.active || finalPhase == DeploymentPhase.degraded) {
       session.startLeaseHeartbeat(
         expectedGeneration: ctx?.generation,
-        onLeaseLost: (reason) {
-          lastError = tr('会话租约已失效：{0}', [reason]);
-          _stopTunLeaseRenew();
-          _updateRuntimeFacts(
-            errors: [
-              ...runtimeFacts.errors.where((e) => e.code != 'SESSION_LEASE_LOST'),
-              StructuredRuntimeError(
-                stage: 'session',
-                resource: 'session',
-                code: 'SESSION_LEASE_LOST',
-                message: reason,
-                userAction: 'reconnect',
-              ),
-            ],
-            deploymentPhase: DeploymentPhase.degraded,
-          );
-          notifyListeners();
-        },
+        onLeaseLost: _handleSessionLeaseLost,
       );
     }
 
@@ -2218,28 +2362,109 @@ class AppState extends ChangeNotifier {
   /// Preserves partial availability (R2): if core is healthy while driver or
   /// service is missing, local proxy stays `on` and takeover reports `unavailable`.
   Timer? _tunLeaseTimer;
+  bool _tunLeaseRenewInFlight = false;
+  String? _activeTunLeaseId;
 
-  void _startTunLeaseRenew() {
+  @visibleForTesting
+  Duration? tunLeaseRenewIntervalOverride;
+
+  bool get isTunLeaseRenewActive => _tunLeaseTimer != null;
+
+  void _handleSessionLeaseLost(String reason) {
+    if (_disposed || _shuttingDown) return;
+    lastError = tr('会话租约已失效：{0}', [reason]);
+    _stopTunLeaseRenew();
+    _updateRuntimeFacts(
+      errors: [
+        ...runtimeFacts.errors.where((e) => e.code != 'SESSION_LEASE_LOST'),
+        StructuredRuntimeError(
+          stage: 'session',
+          resource: 'session',
+          code: 'SESSION_LEASE_LOST',
+          message: reason,
+          userAction: 'reconnect',
+        ),
+      ],
+      deploymentPhase: DeploymentPhase.degraded,
+      phaseSource: 'session_heartbeat',
+      phaseReason: reason,
+    );
+    notifyListeners();
+  }
+
+  void _handleTunLeaseLost(String reason) {
+    if (_disposed || _shuttingDown) return;
+    _stopTunLeaseRenew();
+    lastError = tr('TUN 租约续约失败：{0}', [reason]);
+    _updateRuntimeFacts(
+      takeoverFact: ResourceFact(
+        resource: 'takeover',
+        requested: _tunWanted,
+        observed: ResourceState.unknown,
+        source: 'tun_lease_renew',
+        reason: reason,
+      ),
+      errors: [
+        ...runtimeFacts.errors.where((e) => e.code != 'TUN_LEASE_RENEW_FAILED'),
+        StructuredRuntimeError(
+          stage: 'takeover',
+          resource: 'takeover',
+          code: 'TUN_LEASE_RENEW_FAILED',
+          message: reason,
+          retryable: true,
+          userAction: 'reconnect',
+        ),
+      ],
+      deploymentPhase: DeploymentPhase.degraded,
+      phaseSource: 'tun_lease_renew',
+      phaseReason: reason,
+    );
+    notifyListeners();
+  }
+
+  void _startTunLeaseRenew({int? expectedGeneration}) {
     _tunLeaseTimer?.cancel();
-    if (!_tunSupported || demoMode) return;
-    _tunLeaseTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
-      final dep = activeDeployment;
-      if (!core.isRunning || dep == null || !(tunStatus.running || tunStatus.proxify)) {
-        _tunLeaseTimer?.cancel();
-        _tunLeaseTimer = null;
-        return;
-      }
-      try {
-        await tunService.renew(
-          owner: session.scope,
-          leaseId: session.instanceId,
-          deploymentId: dep.deploymentId,
-          generation: session.generation,
-          coreInstanceId: core.instanceId,
-          configHash: dep.contentHash,
-          leaseTtlSec: 60,
-        );
-      } catch (_) {}
+    _tunLeaseTimer = null;
+    if (!_tunSupported || demoMode || _disposed || _shuttingDown) return;
+    final interval = tunLeaseRenewIntervalOverride ?? const Duration(seconds: 20);
+    _tunLeaseTimer = Timer.periodic(interval, (_) {
+      if (_disposed || _shuttingDown || _tunLeaseRenewInFlight) return;
+      _tunLeaseRenewInFlight = true;
+      _trackLifecycleTask(() async {
+        try {
+          final dep = activeDeployment;
+          if (!core.isRunning || dep == null || !(tunStatus.running || tunStatus.proxify)) {
+            _stopTunLeaseRenew();
+            return;
+          }
+          final owned = await session.verifyOwnership(expectedGeneration: expectedGeneration);
+          if (_disposed || _shuttingDown) return;
+          if (!owned) {
+            _handleSessionLeaseLost('session ownership lost before TUN lease renew');
+            return;
+          }
+          final leaseId = _activeTunLeaseId ?? persistedDeployment?.tunLeaseId ?? session.instanceId;
+          final st = await tunService.renew(
+            owner: session.scope,
+            leaseId: leaseId,
+            deploymentId: dep.deploymentId,
+            generation: expectedGeneration ?? session.generation,
+            coreInstanceId: dep.coreInstanceId ?? core.instanceId,
+            configHash: dep.contentHash,
+            leaseTtlSec: 60,
+          );
+          if (_disposed || _shuttingDown) return;
+          tunStatus = st;
+          if (st.error != null || !(st.running || st.proxify)) {
+            _handleTunLeaseLost(st.error ?? st.stopped ?? 'TUN capture is no longer active');
+          }
+        } catch (e) {
+          if (_disposed || _shuttingDown) return;
+          _handleTunLeaseLost('$e');
+        } finally {
+          _tunLeaseRenewInFlight = false;
+        }
+      }());
     });
   }
 
@@ -2442,7 +2667,8 @@ class AppState extends ChangeNotifier {
           ],
         );
       } else {
-        _startTunLeaseRenew();
+        _activeTunLeaseId = session.instanceId;
+        _startTunLeaseRenew(expectedGeneration: session.generation);
         _updateRuntimeFacts(
           takeoverFact: const ResourceFact(
             resource: 'takeover',
@@ -2484,10 +2710,14 @@ class AppState extends ChangeNotifier {
     if (demoMode) return;
     if (!_tunSupported) return;
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
+    final leaseId = _activeTunLeaseId ?? persistedDeployment?.tunLeaseId ?? session.instanceId;
     try {
       tunStatus = tunStatus.proxify
-          ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId, generation: session.generation)
-          : await tunService.stop(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
+          ? await tunService.stopProxify(owner: session.scope, leaseId: leaseId, generation: session.generation)
+          : await tunService.stop(owner: session.scope, leaseId: leaseId, generation: session.generation);
+      if (!(tunStatus.running || tunStatus.proxify)) {
+        _activeTunLeaseId = null;
+      }
     } catch (_) {}
   }
 
@@ -2723,7 +2953,9 @@ class AppState extends ChangeNotifier {
     traffic = const Traffic(0, 0);
     trafficHistory.clear();
     // Back to the offline view of the nodes.
-    unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
+    if (!_disposed && !_shuttingDown) {
+      unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
+    }
   }
 
   /// A display setting changed (no reload needed): redraw the pages.
