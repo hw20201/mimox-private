@@ -1,9 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
-import 'dart:convert';
 
 import '../core_bridge/core_controller.dart';
 import '../core_bridge/mihomo_api.dart';
@@ -16,6 +15,7 @@ import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
 import '../domain/plan_compiler.dart';
+import '../domain/xray.dart' show XrayEndpoint;
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'runtime_facts.dart';
@@ -88,6 +88,10 @@ class ConfigApplier {
   /// [startRequest] builds the platform start request when the core is idle;
   /// when it is null and the core is idle, only steps ①–⑧ run (dry run).
   ///
+  /// Uses the M2 frozen-snapshot semantic compiler ([compilePlan] + [materializePlan])
+  /// so [ActiveDeployment.planId] is binding-independent and local port collisions
+  /// or manual engine locks fail with structured diagnostics before core validation.
+  ///
   /// When [previousDeployment] is provided and a live reload fails, rollback
   /// targets that exact active deployment (R1 / runtime-contract §4) rather
   /// than looking up whichever profile has the newest `last_good` row in DB.
@@ -102,17 +106,100 @@ class ConfigApplier {
     String? deploymentId,
     String? catalogEpoch,
   }) async {
-    // ①–⑦ candidate + overrides + static checks
-    final built = await build(profileId, managed: managed, persistOrphans: true);
-    if (!built.ok) return built;
-    final gen = built.gen!;
-    final warnings = built.warnings;
-    final logs = built.scriptLogs;
-    // The saved choices travel with the config: the core starts on them
-    // instead of each group's first member (restoreSelections stays as the
-    // check afterwards).
+    // ①–⑦ Freeze catalog input in a single read transaction & compile semantic plan (M2)
+    final meta = await repo.catalogMeta();
+    final epoch = catalogEpoch ?? meta.catalogEpoch;
+    var plan = await compilePlan(
+      profileId,
+      managed: managed,
+      catalogEpoch: epoch,
+      catalogRevision: meta.catalogRevision,
+      allocateXrayPorts: false,
+    );
+
+    // Persist orphaned group additions for UI warning parity (SPEC §3.4)
+    await _persistOrphans(profileId, plan.gen.orphanedAdditionIds);
+
+    if (!plan.ok) {
+      final firstErr = plan.diagnostics.where((d) => d.severity == 'error').firstOrNull;
+      final layer = firstErr?.layer ?? tr('静态检查');
+      final msg = plan.diagnostics
+          .where((d) => d.severity == 'error')
+          .map((d) => d.message)
+          .join('\n');
+      return ApplyOutcome.fail(
+        layer,
+        msg.isNotEmpty ? msg : plan.gen.errors.map((e) => e.message).join('\n'),
+        gen: plan.gen,
+        warnings: [for (final d in plan.diagnostics) if (d.severity != 'error') d.message],
+        scriptLogs: plan.scriptLogs,
+        structuredError: StructuredRuntimeError(
+          stage: 'build',
+          resource: firstErr?.resource ?? 'compiler',
+          code: firstErr?.code ?? 'COMPILE_FAILED',
+          message: msg,
+        ),
+      );
+    }
+
+    // Allocate concrete Xray loopback ports if required
+    final xrayNodeIds = [for (final id in plan.gen.xrayNodeIds) id];
+    final xrayEndpoints = xrayNodeIds.isEmpty ? const <int, XrayEndpoint>{} : await xrayPorts.forNodes(xrayNodeIds);
+
+    // DATA-04: if a script override observes runtime bindings and Xray nodes exist,
+    // recompile on the bound compatibility path with concrete Xray endpoints.
+    if (plan.scriptMode == ScriptCompatMode.compatBound && xrayEndpoints.isNotEmpty) {
+      plan = await compilePlan(
+        profileId,
+        managed: managed,
+        catalogEpoch: epoch,
+        catalogRevision: meta.catalogRevision,
+        allocateXrayPorts: true,
+      );
+      if (!plan.ok) {
+        final msg = plan.diagnostics.where((d) => d.severity == 'error').map((d) => d.message).join('\n');
+        return ApplyOutcome.fail(
+          tr('覆写'),
+          msg,
+          gen: plan.gen,
+          warnings: [for (final d in plan.diagnostics) if (d.severity != 'error') d.message],
+          scriptLogs: plan.scriptLogs,
+        );
+      }
+    }
+
+    final gen = plan.gen;
+    final warnings = <String>[for (final d in plan.diagnostics) if (d.severity != 'error') d.message];
+    final logs = plan.scriptLogs;
     final sels = await selectionsFor(profileId, gen);
-    final yaml = withSelections(withListeners(gen.yaml!, extraListeners), sels);
+
+    // Materialize via typed binding slots + port collision check (D2 / DATA-05)
+    final materialized = materializePlan(
+      plan,
+      RuntimeBindings(
+        managed: managed,
+        xrayEndpoints: xrayEndpoints,
+        extraListeners: extraListeners,
+        selections: sels,
+      ),
+    );
+    if (!materialized.ok) {
+      final firstErr = materialized.diagnostics.where((d) => d.severity == 'error').first;
+      return ApplyOutcome.fail(
+        firstErr.layer,
+        firstErr.message,
+        gen: gen,
+        warnings: warnings,
+        scriptLogs: logs,
+        structuredError: StructuredRuntimeError(
+          stage: 'materialize',
+          resource: firstErr.resource ?? 'binding',
+          code: firstErr.code,
+          message: firstErr.message,
+        ),
+      );
+    }
+    final yaml = materialized.yaml;
 
     // ⑧ core check
     final invalid = await core.validate(yaml);
@@ -134,7 +221,7 @@ class ConfigApplier {
 
     // record the candidate
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final hash = sha256.convert(utf8.encode(yaml)).toString();
+    final hash = materialized.deploymentHash;
     final deployId = deploymentId ?? 'dep-$nowMs-${++_deploySeq}-${hash.substring(0, 8)}';
     final rel = 'applied/$nowMs-$_deploySeq.yaml';
     final file = File('${dataDir.path}/$rel');
@@ -258,7 +345,7 @@ class ConfigApplier {
     }
     final deployment = ActiveDeployment(
       deploymentId: deployId,
-      planId: planId ?? 'plan-${sha256.convert(utf8.encode(jsonEncode(gen.config))).toString()}',
+      planId: planId ?? plan.planId,
       profileId: profileId,
       soloNode: soloNode,
       configYaml: yaml,
@@ -268,9 +355,22 @@ class ConfigApplier {
       extraListeners: List<Map<String, Object?>>.unmodifiable(extraListeners),
       selections: Map<String, String>.unmodifiable(sels),
       confirmedAt: DateTime.now(),
-      catalogEpoch: catalogEpoch,
+      catalogEpoch: epoch,
     );
     return ApplyOutcome.ok(gen, warnings, scriptLogs: logs, deployment: deployment);
+  }
+
+  Future<void> _persistOrphans(int profileId, List<int> orphanedIds) async {
+    if (orphanedIds.isNotEmpty) {
+      await (db.update(db.groupAdditions)..where((a) => a.id.isIn(orphanedIds)))
+          .write(const GroupAdditionsCompanion(orphaned: Value(true)));
+    }
+    await (db.update(db.groupAdditions)
+          ..where((a) =>
+              a.profileId.equals(profileId) &
+              a.orphaned.equals(true) &
+              (orphanedIds.isEmpty ? const Constant(true) : a.id.isNotIn(orphanedIds))))
+        .write(const GroupAdditionsCompanion(orphaned: Value(false)));
   }
 
   /// Freezes all compilation inputs in a single DB read transaction and compiles

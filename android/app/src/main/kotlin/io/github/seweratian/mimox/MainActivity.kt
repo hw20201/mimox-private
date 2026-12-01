@@ -147,6 +147,7 @@ class MainActivity : FlutterActivity() {
     private fun handleTileConnect(i: Intent?) {
         if (i?.action != CoreProtocol.ACTION_TILE_CONNECT) return
         i.action = Intent.ACTION_MAIN
+        if (CoreProtocol.isRestoreInProgress(this)) return
         if (!CoreProtocol.configFile(this).exists()) return
         if (lastState["state"] == CoreProtocol.State.RUNNING.name) return
         val start = Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST)

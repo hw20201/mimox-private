@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -98,6 +99,120 @@ void main() {
         ),
         throwsA(isA<StaleRefreshException>()),
       );
+    });
+
+    test('DATA-01 (D1): slow validation runs outside write transaction and concurrent user edit aborts stale refresh', () async {
+      final db = AppDb(NativeDatabase.memory());
+      final dir = await Directory.systemTemp.createTemp('mimox-m5-d01-edit-');
+      addTearDown(() async {
+        await db.close();
+        await dir.delete(recursive: true);
+      });
+
+      final validatorEntered = Completer<void>();
+      final releaseValidator = Completer<void>();
+      var blockValidator = false;
+      final repo = ProfileRepo(
+        db,
+        dir,
+        validator: (yaml) async {
+          if (blockValidator) {
+            validatorEntered.complete();
+            await releaseValidator.future;
+          }
+          return null;
+        },
+      );
+
+      final subId = await repo.createSubscription(url: 'https://sub.example/edit', name: 'Sub');
+      await repo.applySubscriptionContent(subId, FetchResult(body: _subYaml('HK-1', '1.1.1.1')));
+      final nodeBefore = (await repo.nodesOf(subId)).single;
+
+      // Start a refresh whose slow core validation runs outside SQLite write lock
+      blockValidator = true;
+      final ticket = await repo.allocateRefreshSeq(subId);
+      final refreshFuture = repo.applySubscriptionContent(
+        subId,
+        FetchResult(body: _subYaml('HK-1-Upstream', '1.1.1.1')),
+        expectedEpoch: ticket.catalogEpoch,
+        expectedRefreshSeq: ticket.refreshSeq,
+        expectedUrl: ticket.url,
+      );
+
+      await validatorEntered.future;
+
+      // While validator is running, user edits the node (proves DB write lock is NOT held AND bumps catalogRevision!)
+      await repo.setEngine(nodeBefore.id, 'xray');
+      await repo.saveNodeSpec(nodeBefore.id, {
+        ...repo.effectiveSpec(nodeBefore),
+        'port': 8443,
+      });
+
+      // Now let the slow validator succeed -> commit must detect revision conflict and reject!
+      releaseValidator.complete();
+      await expectLater(refreshFuture, throwsA(isA<StaleRefreshException>()));
+
+      // User's edits remain completely intact
+      final nodeAfter = (await repo.node(nodeBefore.id))!;
+      expect(nodeAfter.engine, 'xray');
+      expect(repo.effectiveSpec(nodeAfter)['port'], 8443);
+      expect(nodeAfter.upstreamName, 'HK-1');
+    });
+
+    test('DATA-02: subscription rename preserves id, patch, manual engine; removed picked node stays stale; ambiguous nodes flagged needsReview', () async {
+      final db = AppDb(NativeDatabase.memory());
+      final dir = await Directory.systemTemp.createTemp('mimox-m5-d02-');
+      addTearDown(() async {
+        await db.close();
+        await dir.delete(recursive: true);
+      });
+      final repo = ProfileRepo(db, dir);
+      final subId = await repo.createSubscription(url: 'https://sub.example/d02', name: 'Sub');
+
+      await repo.applySubscriptionContent(
+        subId,
+        FetchResult(body: '''
+proxies:
+  - {name: Alpha, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p1}
+  - {name: Picked, type: ss, server: 2.2.2.2, port: 443, cipher: aes-128-gcm, password: p2}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [Alpha, Picked]}
+rules:
+  - MATCH,Proxy
+'''),
+      );
+      final initial = await repo.nodesOf(subId);
+      final alpha = initial.firstWhere((n) => n.upstreamName == 'Alpha');
+      final picked = initial.firstWhere((n) => n.upstreamName == 'Picked');
+
+      // User customizes Alpha (patch + manual engine) and picks Picked into library
+      await repo.setEngine(alpha.id, 'mihomo');
+      await repo.saveNodeSpec(alpha.id, {...repo.effectiveSpec(alpha), 'udp': false});
+      await repo.addLibraryPick(picked.id);
+
+      // Upstream renames Alpha -> Alpha-Renamed (same fingerprint) and removes Picked
+      final report = await repo.applySubscriptionContent(
+        subId,
+        FetchResult(body: '''
+proxies:
+  - {name: Alpha-Renamed, type: ss, server: 1.1.1.1, port: 443, cipher: aes-128-gcm, password: p1}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [Alpha-Renamed]}
+rules:
+  - MATCH,Proxy
+'''),
+      );
+      expect(report.matched, 1);
+      expect(report.stale, 1);
+
+      final alphaAfter = (await repo.node(alpha.id))!;
+      expect(alphaAfter.upstreamName, 'Alpha-Renamed');
+      expect(alphaAfter.engine, 'mihomo');
+      expect(repo.effectiveSpec(alphaAfter)['udp'], isFalse);
+
+      final pickedAfter = (await repo.node(picked.id))!;
+      expect(pickedAfter.stale, isTrue);
+      expect(await repo.libraryPickIds(), contains(picked.id));
     });
 
     test('DATA-06: SQLite schema migration from v1 through v6 upgrades cleanly to v7 with preserved data', () async {
@@ -251,6 +366,76 @@ void main() {
       expect(meta.catalogEpoch, 'epoch-1');
       final p = await (db.select(db.profiles)..where((x) => x.id.equals(1))).getSingle();
       expect(p.refreshSeq, 0);
+
+      // Historical format v1 backup archives for schemas 1 through 6 all restore cleanly into v7!
+      for (final histSchema in [1, 2, 3, 4, 5, 6]) {
+        final rDir = await Directory.systemTemp.createTemp('mimox-m5-hist-$histSchema-');
+        addTearDown(() => rDir.delete(recursive: true));
+        final rHome = Directory('${rDir.path}/mihomo')..createSync();
+        final rDb = AppDb(NativeDatabase.memory());
+        addTearDown(rDb.close);
+
+        final tables = <String, List<Map<String, Object?>>>{
+          'profiles': [
+            {
+              'id': 1,
+              'kind': 'library',
+              'name': 'Lib-$histSchema',
+              'autoUpdate': true,
+              'useProxyUpdate': false,
+              'baseExtraJson': '{}',
+              'ruleSource': 'template:bypass_cn',
+              'sortOrder': -1,
+              'isActive': true,
+              if (histSchema >= 3) 'soloNode': null,
+            },
+          ],
+          'nodes': [
+            {
+              'id': 20,
+              'ownerProfile': 1,
+              'source': 'user',
+              'type': 'ss',
+              'upstreamName': 'Own-$histSchema',
+              'fpFull': 'ff-$histSchema',
+              'fpCore': 'fc-$histSchema',
+              'mihomoSpec': '{"type":"ss","name":"Own-$histSchema"}',
+              'caps': 0,
+              'engine': 'mihomo',
+              'favorite': false,
+              'hidden': false,
+              'stale': false,
+              'needsReview': false,
+              'sortOrder': 0,
+            },
+          ],
+          'groups': [],
+          'group_additions': [],
+          'selections': [],
+          'rules': [],
+          'providers': [],
+          'overrides': [],
+          'borrow_group_map': [],
+          if (histSchema >= 2) 'library_picks': [],
+          if (histSchema >= 6) 'proxifier_rules': [],
+        };
+
+        final histZip = _zipRaw([
+          ('manifest.json', utf8.encode(jsonEncode({'app': 'MimoX', 'format': 1, 'schema': histSchema}))),
+          ('db.json', utf8.encode(jsonEncode(tables))),
+          ('settings.json', utf8.encode('{}')),
+        ]);
+        final contents = readBackup(histZip);
+        await restoreBackup(contents, db: rDb, dataDir: rDir, mihomoHome: rHome, targetEpoch: 'epoch-hist-$histSchema');
+
+        final restoredNode = await (rDb.select(rDb.nodes)..where((x) => x.id.equals(20))).getSingle();
+        // Schema < 5 upgrades legacy 'mihomo' default -> 'auto'; schema >= 5 preserves explicit 'mihomo'
+        expect(restoredNode.engine, histSchema < 5 ? 'auto' : 'mihomo');
+        // Schema < 4 migrates own nodes into library_picks
+        final restoredPicks = await rDb.select(rDb.libraryPicks).get();
+        expect(restoredPicks.map((x) => x.nodeId), histSchema < 4 ? [20] : isEmpty);
+        expect((await rDb.ensureCatalogMeta()).catalogEpoch, 'epoch-hist-$histSchema');
+      }
     });
 
     test('DATA-07: consistent export pins raw files during concurrent refresh, and hard crashes before/after DB commit & after file swap recover cleanly', () async {

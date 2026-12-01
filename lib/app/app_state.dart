@@ -129,7 +129,6 @@ class AppState extends ChangeNotifier {
   /// Single-writer user-mode session coordinator & durable journal (M3 / R4).
   late final SessionCoordinator session = SessionCoordinator(dataDir: dataDir);
 
-  int _sessionGeneration = 0;
   int _opSeq = 0;
   int _cmdReqSeq = 0;
 
@@ -171,7 +170,8 @@ class AppState extends ChangeNotifier {
       confirmedProfileId: clearConfirmed ? null : activeDeployment?.profileId,
       confirmedDeploymentId: clearConfirmed ? null : activeDeployment?.deploymentId,
       confirmedPlanId: clearConfirmed ? null : activeDeployment?.planId,
-      generation: _sessionGeneration,
+      catalogEpoch: session.catalogEpoch,
+      generation: session.generation,
       activeOperationId: activeOperationId,
       clearOperation: clearOperation,
       core: nextCore,
@@ -299,6 +299,12 @@ class AppState extends ChangeNotifier {
       await refreshProfiles();
     }
     _updateRuntimeFacts();
+    if (session.pendingRecovery != null) {
+      await session.completeStartupRecovery(
+        runtimeFacts,
+        confirmedDeploymentId: activeDeployment?.deploymentId,
+      );
+    }
     _statusSub = core.status.listen(_onStatus);
     // Windows: say so when the last in-app update did not go through (the
     // old version is running again).
@@ -648,7 +654,6 @@ class AppState extends ChangeNotifier {
       return true;
     }
     final opId = _nextOpId();
-    _sessionGeneration++;
     final prevDeployment = previousDeploymentOverride ?? activeDeployment;
     final wasRunning = core.isRunning;
     if (start) await prefetchRuleSets(this);
@@ -967,19 +972,24 @@ class AppState extends ChangeNotifier {
           stack: settings.desktopTunStack,
           ipv6: settings.ipv6,
           proxify: wantProxify,
+          owner: session.scope,
+          leaseId: session.instanceId,
+          deploymentId: activeDeployment?.deploymentId,
         );
     try {
       tunStatus = await startSvc();
       // Recover cleanly if MimoXSvc still held the opposite capture mode from
-      // a previous run or crash.
+      // a previous run or crash (only when owned by us, never silently stealing
+      // another user session's capture — R7).
       if (tunStatus.installed && tunStatus.error != null) {
         final conflict = (wantProxify && tunStatus.running) || (!wantProxify && tunStatus.proxify);
-        if (conflict) {
+        final otherOwner = tunStatus.owner != null && tunStatus.owner != session.scope;
+        if (conflict && !otherOwner) {
           try {
             if (tunStatus.proxify) {
-              await tunService.stopProxify();
+              await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId);
             } else {
-              await tunService.stop();
+              await tunService.stop(owner: session.scope, leaseId: session.instanceId);
             }
             tunStatus = await startSvc();
           } catch (_) {}
@@ -1122,7 +1132,9 @@ class AppState extends ChangeNotifier {
     if (!_tunSupported) return;
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
-      tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
+      tunStatus = tunStatus.proxify
+          ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
+          : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
     } catch (_) {}
   }
 
@@ -1170,55 +1182,95 @@ class AppState extends ChangeNotifier {
   DateTime? connectedSince;
 
   Future<void> disconnect() => _guard(() async {
-        // Restore first, so no app is left pointing at a port about to close.
-        if (_sysProxyPort != null) {
-          final res = await core.setSystemProxyDetailed(false);
-          lastSystemProxyResult = res;
-          _sysProxyPort = null;
-          if (res.preservedExternal) {
-            lastError = tr('系统代理已被其他程序修改，已保留当前设置');
-            _notices.add(lastError!);
-          }
-        }
-        // The TUN first too: without the core it would cut every program off.
-        await _stopTun();
-        await core.stop();
-        activeDeployment = null;
-        _detach();
-        _dnsAdvisedNodeIds.clear();
-        final sysPreserved = lastSystemProxyResult?.preservedExternal == true;
-        _updateRuntimeFacts(
-          coreFact: const ResourceFact(resource: 'core', requested: false, observed: ResourceState.off, source: 'disconnect'),
-          xrayFact: const ResourceFact(resource: 'xray', requested: false, observed: ResourceState.off, source: 'disconnect'),
-          localProxyFact: const ResourceFact(resource: 'localProxy', requested: false, observed: ResourceState.off, source: 'disconnect'),
-          systemProxyFact: ResourceFact(
-            resource: 'systemProxy',
-            requested: false,
-            observed: sysPreserved ? ResourceState.unknown : ResourceState.off,
-            source: 'disconnect',
-            reason: sysPreserved ? lastError : null,
-            userAction: sysPreserved ? 'repair_sysproxy' : null,
+        final reqId = 'ui-disconnect-${++_cmdReqSeq}';
+        await session.submit(
+          CommandEnvelope(
+            clientId: 'ui',
+            requestId: reqId,
+            catalogEpoch: session.catalogEpoch,
+            command: 'disconnect',
           ),
-          takeoverFact: const ResourceFact(resource: 'takeover', requested: false, observed: ResourceState.off, source: 'disconnect'),
-          errors: sysPreserved
-              ? [
-                  StructuredRuntimeError(
-                    stage: 'systemProxy',
-                    resource: 'systemProxy',
-                    code: 'SYSPROXY_EXTERNAL_MODIFIED',
-                    message: lastError!,
-                    userAction: 'repair_sysproxy',
-                  ),
-                ]
-              : const [],
-          clearConfirmed: true,
-          clearRollback: true,
-          clearOperation: true,
+          (ctx) async {
+            // Restore first, so no app is left pointing at a port about to close.
+            if (_sysProxyPort != null) {
+              final res = await core.setSystemProxyDetailed(false);
+              lastSystemProxyResult = res;
+              _sysProxyPort = null;
+              if (res.preservedExternal) {
+                lastError = tr('系统代理已被其他程序修改，已保留当前设置');
+                _notices.add(lastError!);
+              }
+            }
+            // The TUN first too: without the core it would cut every program off.
+            await _stopTun();
+            await core.stop();
+            activeDeployment = null;
+            _detach();
+            _dnsAdvisedNodeIds.clear();
+            final sysPreserved = lastSystemProxyResult?.preservedExternal == true;
+            _updateRuntimeFacts(
+              coreFact: const ResourceFact(resource: 'core', requested: false, observed: ResourceState.off, source: 'disconnect'),
+              xrayFact: const ResourceFact(resource: 'xray', requested: false, observed: ResourceState.off, source: 'disconnect'),
+              localProxyFact: const ResourceFact(resource: 'localProxy', requested: false, observed: ResourceState.off, source: 'disconnect'),
+              systemProxyFact: ResourceFact(
+                resource: 'systemProxy',
+                requested: false,
+                observed: sysPreserved ? ResourceState.unknown : ResourceState.off,
+                source: 'disconnect',
+                reason: sysPreserved ? lastError : null,
+                userAction: sysPreserved ? 'repair_sysproxy' : null,
+              ),
+              takeoverFact: const ResourceFact(resource: 'takeover', requested: false, observed: ResourceState.off, source: 'disconnect'),
+              errors: sysPreserved
+                  ? [
+                      StructuredRuntimeError(
+                        stage: 'systemProxy',
+                        resource: 'systemProxy',
+                        code: 'SYSPROXY_EXTERNAL_MODIFIED',
+                        message: lastError!,
+                        userAction: 'repair_sysproxy',
+                      ),
+                    ]
+                  : const [],
+              clearConfirmed: true,
+              clearRollback: true,
+              clearOperation: true,
+            );
+            return SessionExecResult(
+              state: sysPreserved ? ReceiptState.degraded : ReceiptState.succeeded,
+              snapshot: runtimeFacts,
+              deploymentId: null,
+              errors: runtimeFacts.errors,
+            );
+          },
         );
       });
 
   /// Re-applies the active profile if running (after any change that affects it).
-  Future<void> reapply() => _guard(_apply);
+  Future<void> reapply() => _guard(() async {
+        final reqId = 'ui-reload-${++_cmdReqSeq}';
+        await session.submit(
+          CommandEnvelope(
+            clientId: 'ui',
+            requestId: reqId,
+            catalogEpoch: session.catalogEpoch,
+            command: 'reload',
+            payload: {'profileId': active?.id},
+          ),
+          (ctx) async {
+            final ok = await _apply();
+            return SessionExecResult(
+              state: !ok
+                  ? ReceiptState.failed
+                  : (runtimeFacts.isDegraded ? ReceiptState.degraded : ReceiptState.succeeded),
+              snapshot: runtimeFacts,
+              deploymentId: activeDeployment?.deploymentId,
+              rollback: runtimeFacts.lastRollback,
+              errors: runtimeFacts.errors,
+            );
+          },
+        );
+      });
 
   /// Attaches to a core that is already running without reloading mihomo.
   Future<void> _attachRunning() => _guard(() async {
@@ -1936,74 +1988,89 @@ class AppState extends ChangeNotifier {
   Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
 
   Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
-        // Capture the exact running deployment A before switching to B (R1 / M1-WIN-01):
-        // the screen, database, and runtimeFacts must reflect what is actually verified running.
-        final prevId = active?.id;
-        final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
-        final prevGen = gen;
-        final prevDeployment = activeDeployment;
-        Future<void> restoreSelectionMeta({bool reloadCore = false}) async {
-          if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
-          if (prevId != null) await repo.setActive(prevId);
-          await refreshProfiles();
-          if (reloadCore && core.isRunning) {
-            await _apply(previousDeploymentOverride: prevDeployment);
-          }
-        }
+        final reqId = 'ui-switch-${++_cmdReqSeq}';
+        await session.submit(
+          CommandEnvelope(
+            clientId: 'ui',
+            requestId: reqId,
+            catalogEpoch: session.catalogEpoch,
+            command: 'switch',
+            payload: {'profileId': id, 'solo': ?solo},
+          ),
+          (ctx) async {
+            // Capture the exact running deployment A before switching to B (R1 / M1-WIN-01):
+            // the screen, database, and runtimeFacts must reflect what is actually verified running.
+            final prevId = active?.id;
+            final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
+            final prevGen = gen;
+            final prevDeployment = activeDeployment;
+            Future<void> restoreSelectionMeta({bool reloadCore = false}) async {
+              if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
+              if (prevId != null) await repo.setActive(prevId);
+              await refreshProfiles();
+              if (reloadCore && core.isRunning) {
+                await _apply(previousDeploymentOverride: prevDeployment);
+              }
+            }
 
-        if (id == libraryId) await repo.setSolo(id, solo);
-        await repo.setActive(id);
-        if (core is AndroidCore) await (core as AndroidCore).ackCardPick(null);
-        await refreshProfiles();
-        final wasRunning = core.isRunning;
-        bool ok;
-        try {
-          // The new profile's rule sets would otherwise be downloaded by the
-          // core during the reload, which then blocks until they arrive.
-          if (wasRunning) {
-            switching = true;
-            notifyListeners();
+            if (id == libraryId) await repo.setSolo(id, solo);
+            await repo.setActive(id);
+            if (core is AndroidCore) await (core as AndroidCore).ackCardPick(null);
+            await refreshProfiles();
+            final wasRunning = core.isRunning;
+            bool ok;
             try {
-              await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
-            } finally {
-              switching = false;
+              // The new profile's rule sets would otherwise be downloaded by the
+              // core during the reload, which then blocks until they arrive.
+              if (wasRunning) {
+                switching = true;
+                notifyListeners();
+                try {
+                  await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
+                } finally {
+                  switching = false;
+                }
+              }
+              ok = await _apply(previousDeploymentOverride: prevDeployment);
+            } catch (e) {
+              if (wasRunning) {
+                if (!identical(gen, prevGen)) {
+                  await restoreSelectionMeta(reloadCore: true);
+                } else {
+                  await restoreSelectionMeta();
+                }
+              }
+              rethrow;
             }
-          }
-          ok = await _apply(previousDeploymentOverride: prevDeployment);
-        } catch (e) {
-          if (wasRunning) {
-            // If _apply threw unexpectedly after changing gen, try to restore A.
-            if (!identical(gen, prevGen)) {
-              await restoreSelectionMeta(reloadCore: true);
-            } else {
-              await restoreSelectionMeta();
+            if (!ok && wasRunning) {
+              final why = lastError ?? '';
+              final rb = _lastApplyOutcome?.rollback;
+              if (rb != null && rb.succeeded && prevDeployment != null) {
+                await restoreSelectionMeta();
+                activeDeployment = prevDeployment;
+                gen = prevDeployment.gen;
+                lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why]);
+                _updateRuntimeFacts(lastRollback: rb);
+              } else {
+                final rbWhy = rb?.error ?? tr('无法确认当前运行的配置');
+                lastError = tr('切换失败（{0}），恢复原配置也失败（{1}）', [why, rbWhy]);
+                _updateRuntimeFacts(
+                  lastRollback: rb,
+                  clearConfirmed: true,
+                );
+              }
             }
-          }
-          rethrow;
-        }
-        if (!ok && wasRunning) {
-          final why = lastError ?? '';
-          final rb = _lastApplyOutcome?.rollback;
-          if (rb != null && rb.succeeded && prevDeployment != null) {
-            // Rollback to A succeeded and passed health verification.
-            await restoreSelectionMeta();
-            activeDeployment = prevDeployment;
-            gen = prevDeployment.gen;
-            lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why]);
-            _updateRuntimeFacts(
-              lastRollback: rb,
+            return SessionExecResult(
+              state: !ok
+                  ? ReceiptState.failed
+                  : (runtimeFacts.isDegraded ? ReceiptState.degraded : ReceiptState.succeeded),
+              snapshot: runtimeFacts,
+              deploymentId: activeDeployment?.deploymentId,
+              rollback: runtimeFacts.lastRollback,
+              errors: runtimeFacts.errors,
             );
-          } else {
-            // Double failure or missing active-deployment evidence (R1):
-            // NEVER report "仍在使用原来的配置"! Expose both failures and real resource facts.
-            final rbWhy = rb?.error ?? tr('无法确认当前运行的配置');
-            lastError = tr('切换失败（{0}），恢复原配置也失败（{1}）', [why, rbWhy]);
-            _updateRuntimeFacts(
-              lastRollback: rb,
-              clearConfirmed: true,
-            );
-          }
-        }
+          },
+        );
       });
 
   /// True while a profile switch prefetches rule sets (shown on the home page).
@@ -2436,10 +2503,17 @@ class AppState extends ChangeNotifier {
 
   // ---------------------------------------------------------------- diagnostics (F-OVR-5)
 
-  /// The config that is running now, from the last successful apply.
+  /// The config that is running now: prefers exact [activeDeployment] evidence
+  /// (R1), returning null if running without confirmed deployment rather than
+  /// reading an unrelated profile's `last_good` row.
   Future<String?> runningConfig() async {
+    final dep = activeDeployment;
+    if (dep != null) return dep.configYaml;
+    if (core.isRunning) return null;
+    final curProfile = active?.id;
+    if (curProfile == null) return null;
     final last = await (db.select(db.appliedConfigs)
-          ..where((c) => c.status.equals('last_good'))
+          ..where((c) => c.profileId.equals(curProfile) & c.status.equals('last_good'))
           ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
           ..limit(1))
         .getSingleOrNull();

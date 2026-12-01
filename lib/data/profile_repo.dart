@@ -199,6 +199,7 @@ class ProfileRepo {
               mode: InsertMode.insertOrIgnore);
         }
       }
+      await bumpCatalogRevision();
       return ids;
     });
   }
@@ -368,6 +369,206 @@ class ProfileRepo {
 
     String? prevRawRel;
     try {
+      // M5 / DATA-01: preflight & slow core validation run OUTSIDE the SQLite
+      // write transaction against a single read snapshot, capturing catalogRevision
+      // so concurrent user edits during validation cannot be clobbered on commit.
+      final snap = await db.transaction(() async {
+        if (expectedGeneration != null && _generation != expectedGeneration) {
+          throw const StaleRefreshException();
+        }
+        final meta = await db.ensureCatalogMeta();
+        if (expectedEpoch != null && meta.catalogEpoch != expectedEpoch) {
+          throw const StaleRefreshException();
+        }
+        if (expectedCatalogRevision != null && meta.catalogRevision != expectedCatalogRevision) {
+          throw const StaleRefreshException();
+        }
+        final p0 = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
+        if (p0 == null ||
+            (expectedUrl != null && (p0.kind != 'subscription' || p0.url != expectedUrl)) ||
+            (expectedRefreshSeq != null && p0.refreshSeq != expectedRefreshSeq)) {
+          throw const StaleRefreshException();
+        }
+        final oldRows = await (db.select(db.nodes)
+              ..where((n) => n.ownerProfile.equals(profileId) & n.source.equals('subscription')))
+            .get();
+        final referenced = await _referencedNodeIds();
+        final userRules = await (db.select(db.rules)
+              ..where((r) => (r.profileId.equals(profileId) | r.profileId.isNull()) & r.source.equals('user') & r.enabled.equals(true))
+              ..orderBy([(r) => OrderingTerm.asc(r.sortOrder)]))
+            .get();
+        final additionRows = await (db.select(db.groupAdditions)..where((a) => a.profileId.equals(profileId))).get();
+        final extraNodeIds = <int>[];
+        for (final a in additionRows) {
+          final m = MemberRef.fromJson(Map<String, Object?>.from(jsonDecode(a.member) as Map));
+          if (m is NodeRef) extraNodeIds.add(m.nodeId);
+        }
+        final extraNodes = extraNodeIds.isEmpty
+            ? const <Node>[]
+            : await (db.select(db.nodes)..where((n) => n.id.isIn(extraNodeIds))).get();
+        LenderSkeleton? borrowedSkel;
+        Map<String, BorrowEntry>? borrowedMap;
+        final effRuleSource = cp != null ? null : (p0.ruleSource ?? 'template:bypass_cn');
+        if (effRuleSource != null && effRuleSource.startsWith('borrow:')) {
+          final lid = int.tryParse(effRuleSource.substring(7));
+          if (lid != null && await _lender(lid) != null) {
+            borrowedSkel = await lenderSkeleton(lid);
+            borrowedMap = syncMap(borrowedSkel, await borrowMap(profileId)).map;
+          }
+        }
+        return (
+          meta: meta,
+          p0: p0,
+          oldRows: oldRows,
+          referenced: referenced,
+          userRules: userRules,
+          additionRows: additionRows,
+          extraNodes: extraNodes,
+          borrowedSkel: borrowedSkel,
+          borrowedMap: borrowedMap,
+        );
+      });
+
+      final v = validator;
+      if (v != null) {
+        // Pre-validate candidate YAML completely outside the DB write transaction!
+        final prePlan = planUpdate([
+          for (final o in snap.oldRows)
+            StoredNode(
+              id: o.id,
+              type: o.type,
+              upstreamName: o.upstreamName,
+              upstreamId: o.upstreamId,
+              fp: NodeFingerprint(o.fpCore, o.fpFull),
+              hasUserData: o.userPatch != null || o.remark != null || o.favorite || snap.referenced.contains(o.id),
+            ),
+        ], incoming);
+        final oldById = {for (final o in snap.oldRows) o.id: o};
+        final candNodes = <gen.GenNode>[];
+        final candIdByName = <String, int>{};
+        var synthId = -1;
+        for (final e in prePlan.matched.entries) {
+          final p = incoming[e.key];
+          final xo = incomingXrayOnly[e.key];
+          final old = oldById[e.value.$1]!;
+          final effSpec = xo
+              ? xraySummary(incomingXray[e.key]!, name: p['name'] as String)
+              : mergePatch(
+                  p,
+                  old.userPatch == null ? null : Map<String, Object?>.from(jsonDecode(old.userPatch!) as Map),
+                );
+          final eng = xo ? engineAutoXray : old.engine;
+          final xOut = (eng == 'xray' ||
+                  eng == engineAutoXray ||
+                  xo ||
+                  (eng == engineAuto && incomingXray[e.key] != null && xrayPreferred(incomingXray[e.key]!)))
+              ? incomingXray[e.key]
+              : null;
+          candNodes.add(gen.GenNode(
+            id: old.id,
+            spec: effSpec,
+            displayName: old.remark ?? (p['name'] as String),
+            stale: false,
+            xray: xOut,
+          ));
+          candIdByName[p['name'] as String] = old.id;
+        }
+        for (final i in prePlan.inserts) {
+          final p = incoming[i];
+          final xo = incomingXrayOnly[i];
+          final id = synthId--;
+          candNodes.add(gen.GenNode(
+            id: id,
+            spec: p,
+            displayName: p['name'] as String,
+            stale: false,
+            xray: xo ? incomingXray[i] : null,
+          ));
+          candIdByName[p['name'] as String] = id;
+        }
+        for (final id in prePlan.stale) {
+          final old = oldById[id]!;
+          if (old.mihomoSpec != null || old.xrayOutbound != null) {
+            candNodes.add(_genNode(old));
+          }
+        }
+        final candIds = {for (final n in candNodes) n.id};
+        for (final ex in snap.extraNodes) {
+          if (!candIds.contains(ex.id) && (ex.mihomoSpec != null || ex.xrayOutbound != null)) {
+            candNodes.add(_genNode(ex));
+          }
+        }
+        final prepend = [for (final r in snap.userRules) if (r.position == 'prepend') r.raw];
+        final append = [for (final r in snap.userRules) if (r.position == 'append') r.raw];
+        final additions = [
+          for (final a in snap.additionRows)
+            gen.GroupAddition(
+              id: a.id,
+              groupName: a.groupName,
+              member: MemberRef.fromJson(Map<String, Object?>.from(jsonDecode(a.member) as Map)),
+              head: a.position == 'head',
+            ),
+        ];
+
+        gen.GenInput candInput;
+        if (cp != null) {
+          MemberRef ref(String s) => candIdByName.containsKey(s)
+              ? NodeRef(candIdByName[s]!)
+              : (builtinOutbounds.contains(s) ? BuiltinRef(s) : GroupRef(s));
+          candInput = gen.GenInput(
+            baseExtra: cp.extra,
+            nodes: candNodes,
+            groups: [
+              for (final g in cp.groups)
+                gen.GenGroup(
+                  name: g['name'] as String,
+                  spec: {for (final e in g.entries) if (e.key != 'name' && e.key != 'proxies') e.key: e.value},
+                  members: [for (final m in (g['proxies'] as List?) ?? const []) ref(m.toString())],
+                ),
+            ],
+            rules: cp.rules,
+            prependRules: prepend,
+            appendRules: append,
+            proxyProviders: cp.proxyProviders,
+            ruleProviders: cp.ruleProviders,
+            additions: additions,
+          );
+        } else if (snap.borrowedSkel != null && snap.borrowedMap != null) {
+          final out = borrow(snap.borrowedSkel!, candNodes, snap.borrowedMap!);
+          candInput = gen.GenInput(
+            baseExtra: out.extra,
+            nodes: candNodes,
+            groups: out.groups,
+            rules: out.rules,
+            prependRules: prepend,
+            appendRules: append,
+            ruleProviders: out.ruleProviders,
+            additions: additions,
+          );
+        } else {
+          final t = parseRuleTemplate(snap.p0.ruleSource ?? 'template:bypass_cn');
+          final tpl = buildTemplate(t, candNodes);
+          candInput = gen.GenInput(
+            nodes: candNodes,
+            groups: tpl.groups,
+            rules: tpl.rules,
+            prependRules: prepend,
+            appendRules: append,
+            ruleProviders: tpl.ruleProviders,
+            additions: additions,
+          );
+        }
+
+        final preCandidate = gen.generateConfig(candInput);
+        if (!preCandidate.ok) {
+          throw ProfileRejected([for (final e in preCandidate.errors) '$e']);
+        }
+        final err = await v(preCandidate.yaml!);
+        if (err != null) throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
+      }
+
+      // Short atomic commit transaction: verify epoch, refreshSeq, URL, AND that
+      // no concurrent user edit bumped catalogRevision while slow validation ran!
       await db.transaction(() async {
         if (expectedGeneration != null && _generation != expectedGeneration) {
           throw const StaleRefreshException();
@@ -377,6 +578,9 @@ class ProfileRepo {
           throw const StaleRefreshException();
         }
         if (expectedCatalogRevision != null && meta.catalogRevision != expectedCatalogRevision) {
+          throw const StaleRefreshException();
+        }
+        if (v != null && meta.catalogRevision != snap.meta.catalogRevision) {
           throw const StaleRefreshException();
         }
         final p0 = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
@@ -522,15 +726,11 @@ class ProfileRepo {
         rawRelPath: Value(rawRel),
       ));
 
-      // ---- SPEC §3.5: the new data must still produce a usable config
+      // ---- SPEC §3.5: final static integrity check on real committed IDs
+      // (slow core validator already ran outside the write transaction above).
       final candidate = gen.generateConfig(await buildGenInput(profileId));
       if (!candidate.ok) {
         throw ProfileRejected([for (final e in candidate.errors) '$e']);
-      }
-      final v = validator;
-      if (v != null) {
-        final err = await v(candidate.yaml!);
-        if (err != null) throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
       }
       report.warnings.addAll(candidate.warnings.map((w) => '$w'));
       await bumpCatalogRevision();
@@ -1101,33 +1301,34 @@ class ProfileRepo {
 
   /// Saves an edited node. Library nodes are rewritten; subscription nodes
   /// keep the upstream spec and store the difference as user_patch.
-  Future<void> saveNodeSpec(int id, ProxyMap edited) async {
-    final n = (await node(id))!;
-    if (n.source == 'user') {
-      final fp = fingerprint(edited);
-      // The Xray outbound follows the edit, so both engines run the same node
-      // (and removing a mihomo-only option such as a front proxy restores Xray).
-      final xray = n.mihomoSpec == null
-          ? xrayOf(n)
-          : n.xrayOutbound == null
-              ? xrayOutboundFromMihomo(edited)
-              : xrayAfterEdit(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map), edited, xrayOf(n)!);
-      await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
-        type: Value(edited['type'] as String),
-        upstreamName: Value((edited['name'] as String?) ?? n.upstreamName),
-        mihomoSpec: Value(jsonEncode(edited)),
-        fpFull: Value(fp.full),
-        fpCore: Value(fp.core),
-        xrayOutbound: Value(xray == null ? null : jsonEncode(xray)),
-        caps: Value(NodeInput(edited, xray: xray).caps),
-      ));
-    } else {
-      final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
-      final patch = diffPatch(base, edited);
-      await (db.update(db.nodes)..where((x) => x.id.equals(id)))
-          .write(NodesCompanion(userPatch: Value(patch.isEmpty ? null : jsonEncode(patch))));
-    }
-  }
+  Future<void> saveNodeSpec(int id, ProxyMap edited) => db.transaction(() async {
+        final n = (await node(id))!;
+        if (n.source == 'user') {
+          final fp = fingerprint(edited);
+          // The Xray outbound follows the edit, so both engines run the same node
+          // (and removing a mihomo-only option such as a front proxy restores Xray).
+          final xray = n.mihomoSpec == null
+              ? xrayOf(n)
+              : n.xrayOutbound == null
+                  ? xrayOutboundFromMihomo(edited)
+                  : xrayAfterEdit(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map), edited, xrayOf(n)!);
+          await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
+            type: Value(edited['type'] as String),
+            upstreamName: Value((edited['name'] as String?) ?? n.upstreamName),
+            mihomoSpec: Value(jsonEncode(edited)),
+            fpFull: Value(fp.full),
+            fpCore: Value(fp.core),
+            xrayOutbound: Value(xray == null ? null : jsonEncode(xray)),
+            caps: Value(NodeInput(edited, xray: xray).caps),
+          ));
+        } else {
+          final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
+          final patch = diffPatch(base, edited);
+          await (db.update(db.nodes)..where((x) => x.id.equals(id)))
+              .write(NodesCompanion(userPatch: Value(patch.isEmpty ? null : jsonEncode(patch))));
+        }
+        await bumpCatalogRevision();
+      });
 
   /// "还原为订阅原始值".
   Future<void> clearPatch(int id) =>
@@ -1200,16 +1401,18 @@ class ProfileRepo {
   // ================================================================ subscription settings (F-PRO-2/3/4)
 
   Future<void> updateProfileSettings(int id,
-      {String? name, String? url, String? userAgent, bool? autoUpdate, int? intervalMin, bool? useProxy}) {
-    return (db.update(db.profiles)..where((x) => x.id.equals(id))).write(ProfilesCompanion(
-      name: name == null ? const Value.absent() : Value(name),
-      url: url == null ? const Value.absent() : Value(url),
-      userAgent: userAgent == null ? const Value.absent() : Value(userAgent),
-      autoUpdate: autoUpdate == null ? const Value.absent() : Value(autoUpdate),
-      updateIntervalMin: intervalMin == null ? const Value.absent() : Value(intervalMin),
-      useProxyUpdate: useProxy == null ? const Value.absent() : Value(useProxy),
-    ));
-  }
+          {String? name, String? url, String? userAgent, bool? autoUpdate, int? intervalMin, bool? useProxy}) =>
+      db.transaction(() async {
+        await (db.update(db.profiles)..where((x) => x.id.equals(id))).write(ProfilesCompanion(
+          name: name == null ? const Value.absent() : Value(name),
+          url: url == null ? const Value.absent() : Value(url),
+          userAgent: userAgent == null ? const Value.absent() : Value(userAgent),
+          autoUpdate: autoUpdate == null ? const Value.absent() : Value(autoUpdate),
+          updateIntervalMin: intervalMin == null ? const Value.absent() : Value(intervalMin),
+          useProxyUpdate: useProxy == null ? const Value.absent() : Value(useProxy),
+        ));
+        await bumpCatalogRevision();
+      });
 
   /// Subscriptions whose automatic update is due (default every 24 h).
   Future<List<Profile>> dueSubscriptions(DateTime now) async {

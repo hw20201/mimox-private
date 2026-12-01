@@ -52,6 +52,10 @@ class NodeTileService : TileService() {
     }
 
     private fun openPicker() {
+        if (CoreProtocol.isRestoreInProgress(this)) {
+            openApp(connect = false)
+            return
+        }
         if (CoreVpnService.current != State.RUNNING) {
             val dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(R.string.node_tile_label)
@@ -120,6 +124,7 @@ class NodeTileService : TileService() {
     }
 
     private fun selectNode(target: String) {
+        if (CoreProtocol.isRestoreInProgress(this)) return
         worker.execute {
             val secret = CoreVpnService.activeSecret
             val picked = if (secret.isNotEmpty()) CardNodes.select(this, secret, target) else null
@@ -144,6 +149,10 @@ class NodeTileService : TileService() {
     }
 
     private fun connect() {
+        if (CoreProtocol.isRestoreInProgress(this)) {
+            openApp(connect = false)
+            return
+        }
         if (VpnService.prepare(this) != null || !CoreProtocol.configFile(this).exists()) {
             openApp(connect = CoreProtocol.configFile(this).exists())
             return

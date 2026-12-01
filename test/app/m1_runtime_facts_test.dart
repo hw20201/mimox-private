@@ -219,8 +219,11 @@ void main() {
     expect(state.running, isTrue);
     expect(state.active?.id, idA);
     expect(state.activeDeployment?.profileId, idA);
+    expect(state.activeDeployment?.planId, startsWith('plan-'));
+    expect(state.session.generation, greaterThanOrEqualTo(1));
     expect(state.runtimeFacts.outcome, SessionOutcome.active);
     expect(state.runtimeFacts.confirmedProfileId, idA);
+    expect(await state.runningConfig(), contains('Node-A'));
 
     // Seed DB with a NEWER historical `last_good` for C (the exact trap in old _rollback!)
     final newerYamlC = _profileYaml('Node-C', '10.0.0.3');
@@ -256,6 +259,9 @@ void main() {
     expect(state.runtimeFacts.lastRollback?.succeeded, isTrue);
     expect(state.runtimeFacts.lastRollback?.targetProfileId, idA);
     expect(state.runtimeFacts.core.observed, ResourceState.on);
+    // runningConfig must still return exact A, NEVER newer C from DB!
+    expect(await state.runningConfig(), contains('Node-A'));
+    expect(await state.runningConfig(), isNot(contains('Node-C')));
 
     // Now inject DOUBLE FAILURE: B fails AND restoring A fails!
     core.reloadedYamls.clear();
