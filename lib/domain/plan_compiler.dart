@@ -131,6 +131,7 @@ class SemanticPlan {
     required this.catalogEpoch,
     required this.catalogRevision,
     required this.canonicalConfig,
+    this.canonicalXrayPlugin,
     required this.bindingSlots,
     required this.requiredCapabilities,
     required this.scriptMode,
@@ -153,6 +154,11 @@ class SemanticPlan {
 
   /// Config after overrides and relay conversion, before runtime bindings.
   final Map<String, Object?> canonicalConfig;
+
+  /// Normalized semantic Xray plugin config (ephemeral inbound ports &
+  /// credentials replaced by slot tokens; outbounds, routing, TLS, transport,
+  /// UUIDs, protocols, and node order preserved verbatim — AUD-08).
+  final Map<String, Object?>? canonicalXrayPlugin;
   final List<BindingSlot> bindingSlots;
   final Set<String> requiredCapabilities;
   final ScriptCompatMode scriptMode;
@@ -387,9 +393,11 @@ Future<SemanticPlan> compileSemanticPlan(
   ];
 
   final canonical = _normalizeSemanticConfig(gen.config, gen);
+  final canonicalXray = normalizeSemanticXrayPlugin(gen.xrayPlugin);
   final inputRevision = computeCompileInputRevision(input);
   final planId = _computePlanId(
     canonicalConfig: canonical,
+    canonicalXrayPlugin: canonicalXray,
     managed: input.genInput.managed,
     requiredCapabilities: requiredCaps,
     backendVersions: input.availability.versions,
@@ -402,6 +410,7 @@ Future<SemanticPlan> compileSemanticPlan(
     catalogEpoch: input.catalogEpoch,
     catalogRevision: input.catalogRevision,
     canonicalConfig: canonical,
+    canonicalXrayPlugin: canonicalXray,
     bindingSlots: List<BindingSlot>.unmodifiable(slots),
     requiredCapabilities: Set<String>.unmodifiable(requiredCaps),
     scriptMode: scriptMode,
@@ -551,6 +560,7 @@ MaterializedPlan materializePlan(SemanticPlan plan, RuntimeBindings bindings) {
 SemanticDiff compareSemanticPlans(SemanticPlan a, SemanticPlan b) {
   final diffs = <String>[];
   _diffValues('root', a.canonicalConfig, b.canonicalConfig, diffs);
+  _diffValues('xrayPlugin', a.canonicalXrayPlugin, b.canonicalXrayPlugin, diffs);
   if (a.planId != b.planId && diffs.isEmpty) {
     diffs.add('planId differs (${a.planId} vs ${b.planId}) due to managed/version metadata');
   }
@@ -711,8 +721,42 @@ String computeCompileInputRevision(FrozenCompileInput input) {
   return 'rev-${sha256.convert(utf8.encode(jsonEncode(payload))).toString()}';
 }
 
+/// Normalizes an Xray plugin configuration for semantic identity & diffing (AUD-08).
+///
+/// Replaces ONLY ephemeral runtime binding fields (inbound loopback ports and
+/// random SOCKS5 accounts) with deterministic slot tokens, while preserving ALL
+/// semantic connection fields (server address, remote port, UUID/password,
+/// protocol, transport, TLS/Reality settings, UDP toggle, routing, and node order).
+Map<String, Object?>? normalizeSemanticXrayPlugin(Map<String, Object?>? xrayPlugin) {
+  if (xrayPlugin == null) return null;
+  final copy = deepCopy(xrayPlugin);
+  final inbounds = copy['inbounds'];
+  if (inbounds is List) {
+    for (var i = 0; i < inbounds.length; i++) {
+      final inb = inbounds[i];
+      if (inb is! Map) continue;
+      final normInb = Map<String, Object?>.from(inb);
+      normInb['listen'] = '127.0.0.1';
+      normInb['port'] = '<slot:xray:$i:port>';
+      final rawSettings = normInb['settings'];
+      if (rawSettings is Map) {
+        final normSettings = Map<String, Object?>.from(rawSettings);
+        if (normSettings['accounts'] is List) {
+          normSettings['accounts'] = [
+            {'user': '<slot:xray:$i:user>', 'pass': '<slot:xray:$i:pass>'},
+          ];
+        }
+        normInb['settings'] = normSettings;
+      }
+      inbounds[i] = normInb;
+    }
+  }
+  return _canonicalizeValue(copy) as Map<String, Object?>;
+}
+
 String _computePlanId({
   required Map<String, Object?> canonicalConfig,
+  Map<String, Object?>? canonicalXrayPlugin,
   required ManagedSettings managed,
   required Set<String> requiredCapabilities,
   required Map<String, String> backendVersions,
@@ -736,6 +780,7 @@ String _computePlanId({
     'managed': semanticManaged,
     'planFormatVersion': planFormatVersion,
     'requiredCapabilities': requiredCapabilities.toList()..sort(),
+    if (canonicalXrayPlugin != null) 'xrayPlugin': canonicalXrayPlugin,
   };
   return 'plan-${sha256.convert(utf8.encode(jsonEncode(payload))).toString()}';
 }
