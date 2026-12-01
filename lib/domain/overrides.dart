@@ -71,7 +71,9 @@ Future<OverrideResult> applyOverrides(
 }) async {
   final sorted = [...items]..sort((a, b) {
       final k = a.kind.index.compareTo(b.kind.index);
-      return k != 0 ? k : a.priority.compareTo(b.priority);
+      if (k != 0) return k;
+      final p = a.priority.compareTo(b.priority);
+      return p != 0 ? p : a.id.compareTo(b.id);
     });
   final r = OverrideResult(deepCopy(config));
   for (final it in sorted) {

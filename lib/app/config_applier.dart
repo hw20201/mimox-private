@@ -11,9 +11,11 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
+import '../domain/engine_capabilities.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
+import '../domain/plan_compiler.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'runtime_facts.dart';
@@ -256,7 +258,7 @@ class ConfigApplier {
     }
     final deployment = ActiveDeployment(
       deploymentId: deployId,
-      planId: planId,
+      planId: planId ?? 'plan-${sha256.convert(utf8.encode(jsonEncode(gen.config))).toString()}',
       profileId: profileId,
       soloNode: soloNode,
       configYaml: yaml,
@@ -269,6 +271,61 @@ class ConfigApplier {
       catalogEpoch: catalogEpoch,
     );
     return ApplyOutcome.ok(gen, warnings, scriptLogs: logs, deployment: deployment);
+  }
+
+  /// Freezes all compilation inputs in a single DB read transaction and compiles
+  /// a deterministic [SemanticPlan] (M2 / data-contract §1 & §3).
+  Future<SemanticPlan> compilePlan(
+    int profileId, {
+    ManagedSettings managed = const ManagedSettings(),
+    List<OverrideItem>? overrides,
+    BackendAvailability availability = const BackendAvailability(),
+    String catalogEpoch = 'epoch-0',
+    int catalogRevision = 0,
+    bool allocateXrayPorts = false,
+  }) async {
+    final snapshot = await db.transaction(() async {
+      final profile = await (db.select(db.profiles)..where((p) => p.id.equals(profileId))).getSingle();
+      final genInput = await repo.buildGenInput(profileId, managed: managed);
+      final items = overrides ?? await repo.overridesFor(profileId);
+      final nodeIds = [for (final n in genInput.nodes) n.id];
+      final rows = nodeIds.isEmpty
+          ? const <Node>[]
+          : await (db.select(db.nodes)..where((n) => n.id.isIn(nodeIds))).get();
+      return (
+        profileName: profile.name,
+        genInput: genInput,
+        overrides: items,
+        rows: rows,
+      );
+    });
+
+    final frozen = FrozenCompileInput(
+      profileId: profileId,
+      profileName: snapshot.profileName,
+      catalogEpoch: catalogEpoch,
+      catalogRevision: catalogRevision,
+      genInput: snapshot.genInput,
+      overrides: snapshot.overrides,
+      availability: availability,
+      nodeEngines: {for (final r in snapshot.rows) r.id: r.engine},
+      nodeHasMihomoSpec: {for (final r in snapshot.rows) r.id: r.mihomoSpec != null},
+      nodeHasXrayOutbound: {for (final r in snapshot.rows) r.id: r.xrayOutbound != null},
+      nodeTypes: {for (final r in snapshot.rows) r.id: r.type},
+    );
+
+    final concreteXray = allocateXrayPorts
+        ? await xrayPorts.forNodes([for (final n in snapshot.genInput.nodes) if (n.xray != null) n.id])
+        : null;
+
+    return compileSemanticPlan(
+      frozen,
+      concreteXrayEndpoints: concreteXray,
+      scriptRunner: (js, cfg, name) async {
+        final o = await core.runScript(js, cfg, name);
+        return ScriptOutcome(config: o.config, logs: o.logs, error: o.error);
+      },
+    );
   }
 
   /// Steps ①–⑦ without touching the core: generation, the override layer
