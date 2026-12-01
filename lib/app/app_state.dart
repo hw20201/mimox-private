@@ -273,6 +273,7 @@ class AppState extends ChangeNotifier {
         dataDir: dataDir,
         mihomoHome: mihomoHome(this),
         settings: settings,
+        verifySystemState: _verifyRuntimeCleanForRestore,
       );
       if (report.needsRecovery) {
         activeRecoveryBarrier = report.barrier ?? await recoveryBarrier.read();
@@ -3682,7 +3683,7 @@ class AppState extends ChangeNotifier {
             mihomoHome: mihomoHome(this),
             settings: settings,
             targetEpoch: targetEpoch,
-            postVerify: postVerify,
+            verifySystemState: () => _verifyRuntimeCleanForRestore(extraVerify: postVerify),
           );
           repo.invalidateInFlight();
           await session.advanceCatalogEpoch(targetEpoch);
@@ -3741,8 +3742,42 @@ class AppState extends ChangeNotifier {
         }
       });
 
+  /// Verifies that runtime OS/core resources (core stopped, sysproxy clean,
+  /// TUN/proxify stopped or unowned-absent) are clean before any restore or
+  /// crash-recovery path is permitted to clear [recoveryBarrier] (AUD-02).
+  Future<String?> _verifyRuntimeCleanForRestore({
+    Future<String?> Function()? extraVerify,
+  }) async {
+    if (core.isRunning) {
+      return 'core is still running; cannot verify clean restore state';
+    }
+    if (core.supportsSystemProxy) {
+      final sys = await core.restoreStaleSystemProxyDetailed();
+      lastSystemProxyResult = sys;
+      if (!sys.ok) return 'system proxy not clean: ${sys.error ?? sys.classification}';
+    }
+    if (_tunSupported && !demoMode) {
+      final st = await tunService.status();
+      tunStatus = st;
+      if (st.running || st.proxify) {
+        if (!st.ownershipProvable) {
+          return 'legacy TUN service v${st.version} running with unprovable ownership';
+        }
+        final stopped = st.proxify
+            ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
+            : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+        tunStatus = stopped;
+        if (stopped.running || stopped.proxify || stopped.error != null) {
+          return 'TUN/proxify failed to stop: ${stopped.error ?? 'still active'}';
+        }
+      }
+    }
+    if (extraVerify != null) return await extraVerify();
+    return null;
+  }
+
   /// Verifies actual system state (restore journal, sysproxy, TUN, and optional
-  /// caller checks) and clears [recoveryBarrier] ONLY when all checks pass (P1-04).
+  /// caller checks) and clears [recoveryBarrier] ONLY when all checks pass (P1-04 / AUD-02).
   Future<bool> verifyAndClearRecoveryBarrier({
     Future<String?> Function()? extraVerify,
   }) async {
@@ -3751,28 +3786,7 @@ class AppState extends ChangeNotifier {
       dataDir: dataDir,
       mihomoHome: mihomoHome(this),
       settings: settings,
-      verifySystemState: () async {
-        if (core.supportsSystemProxy) {
-          final sys = await core.restoreStaleSystemProxyDetailed();
-          lastSystemProxyResult = sys;
-          if (!sys.ok) return 'system proxy not clean: ${sys.error ?? sys.classification}';
-        }
-        if (_tunSupported && !demoMode) {
-          final st = await tunService.status();
-          tunStatus = st;
-          if (st.running || st.proxify) {
-            final stopped = st.proxify
-                ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
-                : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
-            tunStatus = stopped;
-            if (stopped.running || stopped.proxify || stopped.error != null) {
-              return 'TUN/proxify failed to stop: ${stopped.error ?? 'still active'}';
-            }
-          }
-        }
-        if (extraVerify != null) return await extraVerify();
-        return null;
-      },
+      verifySystemState: () => _verifyRuntimeCleanForRestore(extraVerify: extraVerify),
     );
 
     if (report.needsRecovery) {

@@ -134,7 +134,7 @@ void main() {
     final db = AppDb(NativeDatabase.memory());
     addTearDown(db.close);
 
-    final report = await recoverInterruptedRestoreDetailed(db: db, dataDir: dir, mihomoHome: home);
+    final report = await recoverInterruptedRestoreDetailed(db: db, dataDir: dir, mihomoHome: home, verifySystemState: () async => null);
     expect(report.outcome, RestoreRecoveryOutcome.recoveryRequired);
     expect(report.reason, 'JOURNAL_CORRUPT');
     expect(report.journalPreserved, isTrue);
@@ -187,7 +187,7 @@ void main() {
     addTearDown(db.close);
 
     await expectLater(
-      restoreBackup(brokenMissingFile, db: db, dataDir: dir, mihomoHome: home),
+      restoreBackup(brokenMissingFile, db: db, dataDir: dir, mihomoHome: home, verifySystemState: () async => null),
       throwsA(isA<BackupException>()),
     );
     final barrier = await RecoveryBarrier(dir).read();
@@ -195,7 +195,7 @@ void main() {
     expect(barrier!.reason, 'BACKUP_CORRUPT');
 
     // Next startup must still see Recovery Required (barrier was NOT cleared).
-    final report = await recoverInterruptedRestoreDetailed(db: db, dataDir: dir, mihomoHome: home);
+    final report = await recoverInterruptedRestoreDetailed(db: db, dataDir: dir, mihomoHome: home, verifySystemState: () async => null);
     expect(report.outcome, RestoreRecoveryOutcome.recoveryRequired);
   });
 
@@ -216,6 +216,7 @@ void main() {
         dataDir: dir,
         mihomoHome: home,
         targetEpoch: 'epoch-tamper',
+        verifySystemState: () async => null,
         injectCrashAt: (stage) {
           if (stage == 'after_db_commit') simulateRestoreCrash(stage);
         },
@@ -233,7 +234,7 @@ void main() {
       }
     }
 
-    final report = await recoverInterruptedRestoreDetailed(db: db, dataDir: dir, mihomoHome: home);
+    final report = await recoverInterruptedRestoreDetailed(db: db, dataDir: dir, mihomoHome: home, verifySystemState: () async => null);
     expect(report.outcome, RestoreRecoveryOutcome.recoveryRequired);
     expect(report.reason, 'BACKUP_CORRUPT');
     expect(await jf.exists(), isTrue, reason: 'journal must remain preserved on checksum mismatch');
@@ -260,6 +261,7 @@ void main() {
         mihomoHome: home,
         settings: settings,
         targetEpoch: 'epoch-double',
+        verifySystemState: () async => null,
         injectCrashAt: (stage) {
           if (stage == 'after_db_commit') simulateRestoreCrash(stage);
         },
@@ -274,6 +276,7 @@ void main() {
         dataDir: dir,
         mihomoHome: home,
         settings: settings,
+        verifySystemState: () async => null,
         injectCrashAt: (stage) {
           if (stage == 'during_recovery_rollforward') simulateRestoreCrash(stage);
         },
@@ -289,6 +292,7 @@ void main() {
       dataDir: dir,
       mihomoHome: home,
       settings: settings,
+      verifySystemState: () async => null,
     );
     expect(finalReport.outcome, RestoreRecoveryOutcome.rolledForward);
     expect(await File('${dir.path}/restore-journal.json').exists(), isFalse);
@@ -312,7 +316,7 @@ void main() {
         dataDir: dir,
         mihomoHome: home,
         targetEpoch: 'epoch-vfail',
-        postVerify: () async => 'injected verification mismatch',
+        verifySystemState: () async => 'injected verification mismatch',
       ),
       throwsA(isA<BackupException>()),
     );

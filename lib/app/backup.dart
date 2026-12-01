@@ -385,13 +385,33 @@ Future<void> _writeRestoreJournal(Directory dataDir, Map<String, Object?> data) 
   await tmp.rename(jf.path);
 }
 
-/// Validates that every profile's referenced raw file exists on disk, and when
-/// [expectedRawHashes] is supplied, matches its expected SHA-256 digest (P1-04).
+/// Mandatory callback that verifies runtime/system state (core stopped,
+/// system proxy clean, TUN/proxify clean) before any restore or crash-recovery
+/// path is allowed to clear [RecoveryBarrier] (AUD-02).
+typedef RestoreSystemVerifier = Future<String?> Function();
+
+bool _settingsValueEquals(Object? a, Object? b) {
+  if (a == b) return true;
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_settingsValueEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/// Validates that every profile's referenced raw file exists on disk, matches
+/// its expected SHA-256 digest, matches [expectedEpoch], and (when provided)
+/// matches [expectedSettings] (P1-04 / AUD-02).
 Future<String?> _verifyRestoredState({
   required AppDb db,
   required Directory dataDir,
   String? expectedEpoch,
   Map<String, String>? expectedRawHashes,
+  AppSettings? settings,
+  Map<String, Object?>? expectedSettings,
 }) async {
   if (expectedEpoch != null) {
     final meta = await db.ensureCatalogMeta();
@@ -415,18 +435,31 @@ Future<String?> _verifyRestoredState({
       }
     }
   }
+  if (settings != null && expectedSettings != null) {
+    final actual = settings.export();
+    for (final e in expectedSettings.entries) {
+      if (!actual.containsKey(e.key) || !_settingsValueEquals(actual[e.key], e.value)) {
+        return 'settings mismatch after restore for key "${e.key}"';
+      }
+    }
+  }
   return null;
 }
 
-/// Replaces the whole database and the backed-up files with [c], using a
-/// crash-recoverable installation-level journal (`Prepared -> Switching -> Committed`)
-/// protected by a durable fail-closed [RecoveryBarrier] where the SQLite transaction
-/// committing `targetEpoch` is the single atomic decision boundary (M5 / DATA-07 / P1-04).
+/// Replaces the whole database and the backed-up files with [c], strictly split
+/// into two phases (M5 / DATA-07 / P1-04 / AUD-02):
+/// - **Phase A (before DB commit)**: failures roll back SQLite + files + settings cleanly.
+/// - **Phase B (after DB commit)**: pre-commit undo is strictly forbidden; all
+///   post-commit work runs as deterministic roll-forward with preserved journal
+///   and active [RecoveryBarrier] on any error or crash.
 ///
-/// [injectCrashAt] is a test hook supporting `'before_db_commit'`,
-/// `'after_db_commit'`, and `'after_files_swap'` to simulate hard process kills.
-/// [postVerify] allows callers/tests to inject additional post-restore system
-/// verification; returning a non-null error keeps the recovery barrier active.
+/// [verifySystemState] is mandatory so no code path can clear [RecoveryBarrier]
+/// without verifying live system state.
+///
+/// [injectCrashAt] / [injectFaultAt] test hooks support:
+/// `'before_db_commit'`, `'after_db_commit'`, `'during_files_swap'`,
+/// `'after_files_swap'`, `'during_settings_import'`, `'before_committed_journal'`,
+/// `'before_journal_delete'`, `'before_barrier_clear'`.
 Future<void> restoreBackup(
   BackupContents c, {
   required AppDb db,
@@ -434,7 +467,9 @@ Future<void> restoreBackup(
   required Directory mihomoHome,
   AppSettings? settings,
   String? targetEpoch,
+  required RestoreSystemVerifier verifySystemState,
   void Function(String stage)? injectCrashAt,
+  Future<void> Function(String stage)? injectFaultAt,
   Future<String?> Function()? postVerify,
 }) async {
   final barrier = RecoveryBarrier(dataDir);
@@ -478,6 +513,7 @@ Future<void> restoreBackup(
   final stage = await dataDir.createTemp('restore-');
   Directory? homeStage;
   final undo = <Future<void> Function()>[];
+  var dbCommitted = false;
   var keepRecoveryFiles = false;
   var keepBarrierActive = true;
   final nextEpoch = targetEpoch ?? 'epoch-${DateTime.now().millisecondsSinceEpoch}';
@@ -490,14 +526,17 @@ Future<void> restoreBackup(
     if (type != FileSystemEntityType.notFound) throw FileSystemException('Expected a directory', dir.path);
     await ensureDirectory(dir.parent);
     await dir.create();
-    undo.add(() async {
-      await dir.delete();
-    });
+    if (!dbCommitted) {
+      undo.add(() async {
+        await dir.delete();
+      });
+    }
   }
 
   final stagedRaw = await Directory('${stage.path}/raw').create();
   final homeFiles = <String, File>{};
   final expectedRawHashes = <String, String>{};
+  final jf = _restoreJournalFile(dataDir);
 
   try {
     // Activate durable recovery barrier BEFORE staging/switching live state (P1-04).
@@ -505,11 +544,11 @@ Future<void> restoreBackup(
       reason: 'RESTORE_IN_PROGRESS',
       message: 'backup restore in progress',
       source: 'restore',
-      journalPath: _restoreJournalFile(dataDir).path,
+      journalPath: jf.path,
       details: {'targetEpoch': nextEpoch},
     );
 
-    // Phase 1: Prepared — stage all files on their destination volumes first.
+    // Phase A.1: Prepared — stage all files on their destination volumes first.
     for (final e in c.files.entries) {
       final parts = e.key.split('/');
       if (parts.length < 2 ||
@@ -556,19 +595,21 @@ Future<void> restoreBackup(
     };
     await _writeRestoreJournal(dataDir, journalPayload);
 
-    // Phase 2: Switching
+    // Phase A.2: Switching
     journalPayload['phase'] = 'switching';
     await _writeRestoreJournal(dataDir, journalPayload);
 
-    if (injectCrashAt != null) {
-      injectCrashAt('before_db_commit');
-    }
+    injectCrashAt?.call('before_db_commit');
+    await injectFaultAt?.call('before_db_commit');
 
-    // If injectCrashAt is used, simulate hard-kill crash semantics (decision boundary = DB commit).
-    // In normal mode (injectCrashAt == null), keep the existing atomic transaction + undo semantics
-    // so an in-process file/settings exception cleanly rolls back DB, files, and preferences.
-    if (injectCrashAt != null) {
-      // Atomic SQLite decision boundary: load DB + advance catalog_epoch in one transaction.
+    // Decision boundary: SQLite transaction commit.
+    // When no post-commit crash hook is injected, file/settings promotion runs
+    // inside the transaction so any pre-commit FileSystemException / FormatException
+    // rolls back SQLite + files + settings atomically (Phase A).
+    // The instant `db.transaction` commits, `dbCommitted = true` and `undo.clear()`
+    // permanently disable pre-commit rollback; all subsequent work is Phase B roll-forward.
+    final postCommitPromotion = injectCrashAt != null || injectFaultAt != null;
+    if (postCommitPromotion) {
       await db.transaction(() async {
         await loadDb(db, c.tables);
         if (schema < 4) await db.ownNodesIntoLibrary();
@@ -581,8 +622,12 @@ Future<void> restoreBackup(
           ),
         );
       });
+      dbCommitted = true;
+      undo.clear();
 
-      injectCrashAt('after_db_commit');
+      // Phase B: DB Commit is durable — ONLY deterministic roll-forward is permitted!
+      injectCrashAt?.call('after_db_commit');
+      await injectFaultAt?.call('after_db_commit');
 
       await _promoteFiles(
         dataDir: dataDir,
@@ -592,12 +637,20 @@ Future<void> restoreBackup(
         homeStage: homeStage,
         homeFiles: homeFiles,
         ensureDirectory: ensureDirectory,
-        undo: undo,
+        undo: const [],
+        recordUndo: false, // Phase B: never register undo!
+        onMidSwap: () async {
+          injectCrashAt?.call('during_files_swap');
+          await injectFaultAt?.call('during_files_swap');
+        },
       );
 
-      injectCrashAt('after_files_swap');
+      injectCrashAt?.call('after_files_swap');
+      await injectFaultAt?.call('after_files_swap');
 
       if (settings != null) {
+        injectCrashAt?.call('during_settings_import');
+        await injectFaultAt?.call('during_settings_import');
         await settings.import(c.settings);
       }
     } else {
@@ -630,16 +683,22 @@ Future<void> restoreBackup(
           await settings.import(c.settings);
         }
       });
+      // SQLite transaction committed! Entering Phase B: NEVER run pre-commit undo!
+      dbCommitted = true;
+      undo.clear();
     }
 
-    // Phase 3: Verify restored state BEFORE clearing barrier or journal (P1-04).
+    // Phase B.5-B.8: Verify files SHA-256, DB catalogEpoch, settings, and mandatory system state.
     final verifyErr = await _verifyRestoredState(
       db: db,
       dataDir: dataDir,
       expectedEpoch: nextEpoch,
       expectedRawHashes: expectedRawHashes,
+      settings: settings,
+      expectedSettings: settings != null ? c.settings : null,
     );
-    final extraErr = verifyErr ?? (postVerify != null ? await postVerify() : null);
+    final sysErr = verifyErr ?? await verifySystemState();
+    final extraErr = sysErr ?? (postVerify != null ? await postVerify() : null);
     if (extraErr != null) {
       keepRecoveryFiles = true;
       keepBarrierActive = true;
@@ -647,32 +706,58 @@ Future<void> restoreBackup(
         reason: 'RESTORE_VERIFICATION_FAILED',
         message: extraErr,
         source: 'restore',
-        journalPath: _restoreJournalFile(dataDir).path,
-        details: {'targetEpoch': nextEpoch},
+        journalPath: jf.path,
+        details: {'targetEpoch': nextEpoch, 'dbCommitted': true},
       );
       throw BackupException(extraErr);
     }
 
-    // Phase 4: Committed & verified — release barrier and delete journal.
+    // Phase B.9: Write committed journal BEFORE cleanup/barrier clear.
+    injectCrashAt?.call('before_committed_journal');
+    await injectFaultAt?.call('before_committed_journal');
     journalPayload['phase'] = 'committed';
     await _writeRestoreJournal(dataDir, journalPayload);
-    final jf = _restoreJournalFile(dataDir);
+
+    // Phase B.10: Delete journal.
+    injectCrashAt?.call('before_journal_delete');
+    await injectFaultAt?.call('before_journal_delete');
     if (await jf.exists()) await jf.delete();
+
+    // Phase B.11: Clear recovery barrier last, only after verified commit.
+    injectCrashAt?.call('before_barrier_clear');
+    await injectFaultAt?.call('before_barrier_clear');
     await barrier.clear(verified: true);
     keepBarrierActive = false;
   } catch (e) {
-    // If a simulated hard-kill crash was injected, preserve journal, staging, and barrier intact
-    // so startup recovery (`recoverInterruptedRestore`) handles it!
+    // Phase B guard (AUD-02): once SQLite has committed, pre-commit undo is
+    // STRICTLY FORBIDDEN! Preserve journal, staging files, and active barrier
+    // so recovery deterministically rolls forward without DB/file/settings split.
+    if (dbCommitted) {
+      keepRecoveryFiles = true;
+      keepBarrierActive = true;
+      if (e is! _SimulatedCrash) {
+        final existing = await barrier.read();
+        if (existing == null || existing.reason == 'RESTORE_IN_PROGRESS') {
+          await barrier.activate(
+            reason: 'RESTORE_POST_COMMIT_FAILED',
+            message: 'Post-commit restore step failed (roll-forward required): $e',
+            source: 'restore',
+            journalPath: await jf.exists() ? jf.path : null,
+            details: {'targetEpoch': nextEpoch, 'dbCommitted': true, 'error': '$e'},
+          );
+        }
+      }
+      rethrow;
+    }
+
+    // Phase A simulated crash: preserve journal + staging + barrier for startup rollback.
     if (injectCrashAt != null && e is _SimulatedCrash) {
       keepRecoveryFiles = true;
       keepBarrierActive = true;
       rethrow;
     }
-    // If post-restore verification failed, NEVER delete journal or release barrier!
-    if (keepRecoveryFiles && keepBarrierActive) {
-      rethrow;
-    }
-    // Otherwise try every undo, even if an external process locks one file.
+
+    // Phase A (DB rolled back): safely undo any staged file/settings mutations.
     Object? rollbackError;
     for (final revert in undo.reversed) {
       try {
@@ -681,7 +766,6 @@ Future<void> restoreBackup(
         rollbackError ??= error;
       }
     }
-    final jf = _restoreJournalFile(dataDir);
     if (rollbackError != null) {
       keepRecoveryFiles = true;
       keepBarrierActive = true;
@@ -699,8 +783,6 @@ Future<void> restoreBackup(
       throw BackupException(
           'Restore rollback failed ($rollbackError). Recovery files: ${stage.path}, ${homeStage?.path ?? stage.path}');
     }
-    // Keep the recovery barrier ACTIVE on restore failure until caller/startup
-    // verifies the live state or completes recovery (P1-04).
     final preVerifyErr = await _verifyRestoredState(db: db, dataDir: dataDir);
     await barrier.activate(
       reason: preVerifyErr == null ? 'RESTORE_FAILED' : 'RESTORE_STATE_UNVERIFIED',
@@ -756,20 +838,28 @@ Future<void> _promoteFiles({
   required Map<String, File> homeFiles,
   required Future<void> Function(Directory) ensureDirectory,
   required List<Future<void> Function()> undo,
+  bool recordUndo = true,
+  Future<void> Function()? onMidSwap,
 }) async {
   final raw = Directory('${dataDir.path}/raw');
   if (await stagedRaw.exists()) {
     if (await raw.exists()) {
       final old = await raw.rename(previousRawPath);
-      undo.add(() async {
-        await old.rename(raw.path);
-      });
+      if (recordUndo) {
+        undo.add(() async {
+          await old.rename(raw.path);
+        });
+      }
     }
     await stagedRaw.rename(raw.path);
-    undo.add(() async {
-      await raw.rename(stagedRaw.path);
-    });
+    if (recordUndo) {
+      undo.add(() async {
+        await raw.rename(stagedRaw.path);
+      });
+    }
   }
+
+  if (onMidSwap != null) await onMidSwap();
 
   for (final e in homeFiles.entries) {
     if (!await e.value.exists()) continue;
@@ -786,51 +876,61 @@ Future<void> _promoteFiles({
       final old = File('${homeStage!.path}/previous/${e.key}');
       await old.parent.create(recursive: true);
       await target.rename(old.path);
-      undo.add(() async {
-        await old.rename(target.path);
-      });
+      if (recordUndo) {
+        undo.add(() async {
+          await old.rename(target.path);
+        });
+      }
     } else if (type != FileSystemEntityType.notFound) {
       throw FileSystemException('Expected a regular provider file', target.path);
     }
     await e.value.rename(target.path);
-    undo.add(() async {
-      await target.delete();
-    });
+    if (recordUndo) {
+      undo.add(() async {
+        await target.delete();
+      });
+    }
   }
 }
 
 /// Checks for an unfinished installation-level `restore-journal.json` or active
 /// [RecoveryBarrier] on startup and deterministically rolls back or rolls
 /// forward, preserving the barrier and original journal whenever integrity or
-/// verification fails (M5 / DATA-07 / P1-04).
+/// verification fails (M5 / DATA-07 / P1-04 / AUD-02).
 Future<RestoreRecoveryOutcome> recoverInterruptedRestore({
   required AppDb db,
   required Directory dataDir,
   required Directory mihomoHome,
   AppSettings? settings,
+  required RestoreSystemVerifier verifySystemState,
   void Function(String stage)? injectCrashAt,
-  Future<String?> Function()? verifySystemState,
+  Future<void> Function(String stage)? injectFaultAt,
 }) async {
   final report = await recoverInterruptedRestoreDetailed(
     db: db,
     dataDir: dataDir,
     mihomoHome: mihomoHome,
     settings: settings,
-    injectCrashAt: injectCrashAt,
     verifySystemState: verifySystemState,
+    injectCrashAt: injectCrashAt,
+    injectFaultAt: injectFaultAt,
   );
   return report.outcome;
 }
 
 /// Detailed version of [recoverInterruptedRestore] returning structured
-/// diagnostics and preserving corrupt journals & recovery barriers (P1-04).
+/// diagnostics and preserving corrupt journals & recovery barriers (P1-04 / AUD-02).
+///
+/// [verifySystemState] is REQUIRED: there is no path that clears [RecoveryBarrier]
+/// without verifying actual runtime/system state.
 Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
   required AppDb db,
   required Directory dataDir,
   required Directory mihomoHome,
   AppSettings? settings,
+  required RestoreSystemVerifier verifySystemState,
   void Function(String stage)? injectCrashAt,
-  Future<String?> Function()? verifySystemState,
+  Future<void> Function(String stage)? injectFaultAt,
 }) async {
   final barrier = RecoveryBarrier(dataDir);
   final jf = _restoreJournalFile(dataDir);
@@ -940,9 +1040,9 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
           }
         }
       }
-      // Verify pre-restore DB + raw files + optional caller system verification BEFORE clearing barrier!
+      // Verify pre-restore DB + raw files + mandatory system state BEFORE clearing barrier!
       final verifyErr = await _verifyRestoredState(db: db, dataDir: dataDir);
-      final sysErr = verifyErr ?? (verifySystemState != null ? await verifySystemState() : null);
+      final sysErr = verifyErr ?? await verifySystemState();
       if (sysErr != null) {
         final rec = await barrier.activate(
           reason: 'RESTORE_VERIFICATION_FAILED',
@@ -959,6 +1059,8 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
           journalPreserved: true,
         );
       }
+      injectCrashAt?.call('before_journal_delete');
+      await injectFaultAt?.call('before_journal_delete');
       if (stagePath != null && await Directory(stagePath).exists()) {
         await Directory(stagePath).delete(recursive: true);
       }
@@ -966,12 +1068,14 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
         await Directory(homeStagePath).delete(recursive: true);
       }
       if (await jf.exists()) await jf.delete();
+      injectCrashAt?.call('before_barrier_clear');
+      await injectFaultAt?.call('before_barrier_clear');
       await barrier.clear(verified: true);
       return const RestoreRecoveryReport(outcome: RestoreRecoveryOutcome.rolledBack);
     }
 
-    // Crashed AFTER SQLite commit: roll forward idempotently!
-    // First validate any staged raw files against expected SHA-256 before moving.
+    // Crashed AFTER SQLite commit: deterministic roll-forward (AUD-02)!
+    // Validate any staged raw files against expected SHA-256 before promoting.
     if (stagedRawPath != null && await Directory(stagedRawPath).exists()) {
       for (final entry in expectedRawHashes.entries) {
         final relUnderRaw = entry.key.startsWith('raw/') ? entry.key.substring(4) : entry.key;
@@ -1020,9 +1124,8 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
       }
       await Directory(stagedRawPath).rename(liveRaw.path);
     }
-    if (injectCrashAt != null) {
-      injectCrashAt('during_recovery_rollforward');
-    }
+    injectCrashAt?.call('during_recovery_rollforward');
+    await injectFaultAt?.call('during_recovery_rollforward');
     if (homeStagePath != null) {
       for (final rel in rawHomeFiles) {
         final stagedFile = File('$homeStagePath/new/$rel');
@@ -1035,16 +1138,20 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
       }
     }
     if (settings != null && settingsRedo != null) {
+      injectCrashAt?.call('during_recovery_settings');
+      await injectFaultAt?.call('during_recovery_settings');
       await settings.import(settingsRedo);
     }
-    // Verify post-recovery state BEFORE deleting journal or releasing barrier (P1-04)!
+    // Verify files SHA-256, DB catalogEpoch, settings import, and mandatory system state!
     final verifyErr = await _verifyRestoredState(
       db: db,
       dataDir: dataDir,
       expectedEpoch: targetEpoch,
       expectedRawHashes: expectedRawHashes.isEmpty ? null : expectedRawHashes,
+      settings: settings,
+      expectedSettings: settings != null ? settingsRedo : null,
     );
-    final sysErr = verifyErr ?? (verifySystemState != null ? await verifySystemState() : null);
+    final sysErr = verifyErr ?? await verifySystemState();
     if (sysErr != null) {
       final rec = await barrier.activate(
         reason: 'RESTORE_VERIFICATION_FAILED',
@@ -1062,6 +1169,14 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
       );
     }
 
+    // Write committed journal state BEFORE deleting journal or clearing barrier (AUD-02 step 9-11).
+    injectCrashAt?.call('before_committed_journal');
+    await injectFaultAt?.call('before_committed_journal');
+    final committedJournal = Map<String, Object?>.from(journal)..['phase'] = 'committed';
+    await _writeRestoreJournal(dataDir, committedJournal);
+
+    injectCrashAt?.call('before_journal_delete');
+    await injectFaultAt?.call('before_journal_delete');
     if (stagePath != null && await Directory(stagePath).exists()) {
       await Directory(stagePath).delete(recursive: true);
     }
@@ -1069,6 +1184,9 @@ Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
       await Directory(homeStagePath).delete(recursive: true);
     }
     if (await jf.exists()) await jf.delete();
+
+    injectCrashAt?.call('before_barrier_clear');
+    await injectFaultAt?.call('before_barrier_clear');
     await barrier.clear(verified: true);
     return const RestoreRecoveryReport(outcome: RestoreRecoveryOutcome.rolledForward);
   } catch (e) {

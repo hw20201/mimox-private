@@ -426,7 +426,7 @@ rules:
           ('settings.json', utf8.encode('{}')),
         ]);
         final contents = readBackup(histZip);
-        await restoreBackup(contents, db: rDb, dataDir: rDir, mihomoHome: rHome, targetEpoch: 'epoch-hist-$histSchema');
+        await restoreBackup(contents, db: rDb, dataDir: rDir, mihomoHome: rHome, targetEpoch: 'epoch-hist-$histSchema', verifySystemState: () async => null);
 
         final restoredNode = await (rDb.select(rDb.nodes)..where((x) => x.id.equals(20))).getSingle();
         // Schema < 5 upgrades legacy 'mihomo' default -> 'auto'; schema >= 5 preserves explicit 'mihomo'
@@ -494,13 +494,14 @@ rules:
           mihomoHome: home1,
           settings: settings1,
           targetEpoch: 'epoch-target-1',
+          verifySystemState: () async => null,
           injectCrashAt: (stage) {
             if (stage == 'before_db_commit') simulateRestoreCrash(stage);
           },
         ),
         throwsA(anything),
       );
-      final rec1 = await recoverInterruptedRestore(db: db1, dataDir: dir1, mihomoHome: home1, settings: settings1);
+      final rec1 = await recoverInterruptedRestore(db: db1, dataDir: dir1, mihomoHome: home1, settings: settings1, verifySystemState: () async => null);
       expect(rec1, RestoreRecoveryOutcome.rolledBack);
       expect((await db1.select(db1.profiles).get()).single.name, 'PreState');
       expect(File('${dir1.path}/raw/orig.txt').readAsStringSync(), 'orig-content');
@@ -524,13 +525,14 @@ rules:
           mihomoHome: home2,
           settings: settings2,
           targetEpoch: 'epoch-target-2',
+          verifySystemState: () async => null,
           injectCrashAt: (stage) {
             if (stage == 'after_db_commit') simulateRestoreCrash(stage);
           },
         ),
         throwsA(anything),
       );
-      final rec2 = await recoverInterruptedRestore(db: db2, dataDir: dir2, mihomoHome: home2, settings: settings2);
+      final rec2 = await recoverInterruptedRestore(db: db2, dataDir: dir2, mihomoHome: home2, settings: settings2, verifySystemState: () async => null);
       expect(rec2, RestoreRecoveryOutcome.rolledForward);
       expect((await db2.ensureCatalogMeta()).catalogEpoch, 'epoch-target-2');
       expect((await db2.select(db2.profiles).get()).single.name, 'Sub');
@@ -555,13 +557,14 @@ rules:
           mihomoHome: home3,
           settings: settings3,
           targetEpoch: 'epoch-target-3',
+          verifySystemState: () async => null,
           injectCrashAt: (stage) {
             if (stage == 'after_files_swap') simulateRestoreCrash(stage);
           },
         ),
         throwsA(anything),
       );
-      final rec3 = await recoverInterruptedRestore(db: db3, dataDir: dir3, mihomoHome: home3, settings: settings3);
+      final rec3 = await recoverInterruptedRestore(db: db3, dataDir: dir3, mihomoHome: home3, settings: settings3, verifySystemState: () async => null);
       expect(rec3, RestoreRecoveryOutcome.rolledForward);
       expect(settings3.runMode, 'global');
     });

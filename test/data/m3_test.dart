@@ -415,7 +415,7 @@ function main(config, profileName) {
       expect(c.settings, {'ui.lang': 'en'});
       expect(c.files.keys, containsAll(['mihomo/ruleset/ads.mrs', subRow.rawRelPath!]));
       expect(c.files.keys, isNot(contains('mihomo/GeoSite.dat')));
-      await restoreBackup(c, db: db2, dataDir: tmp2, mihomoHome: home2);
+      await restoreBackup(c, db: db2, dataDir: tmp2, mihomoHome: home2, verifySystemState: () async => null);
       expect(File('${home2.path}/ruleset/ads.mrs').readAsStringSync(), 'rules');
       expect(jsonEncode(await dumpDb(db2)), jsonEncode(await dumpDb(db)));
 

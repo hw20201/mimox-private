@@ -60,7 +60,7 @@ void main() {
       'mihomo/blocked.mrs': utf8.encode('blocked'),
     });
 
-    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: home), throwsA(isA<FileSystemException>()));
+    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: home, verifySystemState: () async => null), throwsA(isA<FileSystemException>()));
     expect(await dumpDb(db), before);
     expect(raw.readAsStringSync(), 'old subscription');
     expect(File('${dir.path}/raw/new.txt').existsSync(), isFalse);
@@ -90,7 +90,7 @@ void main() {
       'invalid': {'nested': true},
     }, {'mihomo/cache.mrs': utf8.encode('new')});
 
-    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: home, settings: settings), throwsFormatException);
+    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: home, settings: settings, verifySystemState: () async => null), throwsFormatException);
     expect(settings.export(), previousSettings);
     expect(await dumpDb(db), before);
     expect(cache.readAsStringSync(), 'old');
@@ -98,7 +98,7 @@ void main() {
     c.settings
       ..remove('invalid')
       ..['apps'] = ['one', 'two'];
-    await restoreBackup(c, db: db, dataDir: dir, mihomoHome: home, settings: settings);
+    await restoreBackup(c, db: db, dataDir: dir, mihomoHome: home, settings: settings, verifySystemState: () async => null);
     expect(settings.export(), c.settings);
     expect(await dumpDb(db), empty);
     expect(cache.readAsStringSync(), 'new');
@@ -115,7 +115,7 @@ void main() {
     final before = await dumpDb(db);
     final tables = {...before, 'profiles': <Map<String, Object?>>[]}..remove('overrides');
     final c = BackupContents({'schema': db.schemaVersion}, tables, {}, {});
-    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: Directory('${dir.path}/home')), throwsA(isA<BackupException>()));
+    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: Directory('${dir.path}/home'), verifySystemState: () async => null), throwsA(isA<BackupException>()));
     expect(await dumpDb(db), before);
   });
 
@@ -142,7 +142,7 @@ void main() {
       {},
       {'raw/8.txt': utf8.encode('new')},
     );
-    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: Directory('${dir.path}/mihomo')), throwsA(anything));
+    await expectLater(restoreBackup(c, db: db, dataDir: dir, mihomoHome: Directory('${dir.path}/mihomo'), verifySystemState: () async => null), throwsA(anything));
     expect(File('${dir.path}/raw/7.txt').readAsStringSync(), 'old subscription');
     expect(File('${dir.path}/raw/8.txt').existsSync(), isFalse);
     expect(Directory('${dir.path}/restore-staging').existsSync(), isFalse);
