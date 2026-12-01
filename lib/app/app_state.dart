@@ -1477,15 +1477,36 @@ class AppState extends ChangeNotifier {
             );
           }
           if (_sysProxyPort != null) {
-            await _syncSystemProxy();
+            if (!await _runFenced(revCtx, () => _syncSystemProxy())) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
           }
           if (tunStatus.running || tunStatus.proxify) {
-            await _stopTun();
+            if (!await _runFenced(revCtx, () => _stopTun())) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
           }
           if (!revCtx.isFenced() && !core.isRunning) {
-            activeDeployment = null;
-            persistedDeployment = null;
-            await deploymentStore.clear();
+            final cleared = await _runFenced(revCtx, () async {
+              activeDeployment = null;
+              persistedDeployment = null;
+              await deploymentStore.clear();
+            });
+            if (!cleared) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
             _updateRuntimeFacts(
               coreFact: ResourceFact(
                 resource: 'core',
@@ -1594,8 +1615,13 @@ class AppState extends ChangeNotifier {
           ),
           clearConfirmed: true,
         );
-        if (_sysProxyPort != null) _trackLifecycleTask(_syncSystemProxy());
-        if (tunStatus.running || tunStatus.proxify) _trackLifecycleTask(_stopTun());
+        if (_sysProxyPort != null || tunStatus.running || tunStatus.proxify) {
+          _trackLifecycleTask(() async {
+            if (!await session.verifyOwnership()) return;
+            if (_sysProxyPort != null) await _syncSystemProxy();
+            if (tunStatus.running || tunStatus.proxify) await _stopTun();
+          }());
+        }
       }
     }
     if (!_disposed) notifyListeners();
@@ -1801,6 +1827,11 @@ class AppState extends ChangeNotifier {
 
   Future<void> setSystemProxy(bool on) async {
     settings.systemProxy = on;
+    if (core.isRunning && !await session.verifyOwnership()) {
+      lastError = tr('会话所有权已变更，无法修改系统代理');
+      notifyListeners();
+      return;
+    }
     await _syncSystemProxy();
   }
 
@@ -1854,6 +1885,32 @@ class AppState extends ChangeNotifier {
   }
 
   ApplyOutcome? _lastApplyOutcome;
+
+  /// Unified cross-process fencing gate for ALL global side effects (F4-03 / AUD-04):
+  /// acquires the OS session lock, verifies on-disk generation/owner/lease, and
+  /// runs [action] only while ownership holds. Returns false if fenced.
+  Future<bool> _runFenced(SessionExecContext? ctx, Future<void> Function() action) async {
+    final gate = ctx?.runFencedSideEffect;
+    if (gate == null) {
+      if (ctx?.isFenced() == true) return false;
+      await action();
+      return ctx?.isFenced() != true;
+    }
+    try {
+      await gate<void>((_) => action());
+      return true;
+    } on SessionFencedException {
+      return false;
+    }
+  }
+
+  Future<bool> _verifyFencedOwnership(SessionExecContext? ctx) async {
+    if (ctx == null) return true;
+    if (ctx.isFenced()) return false;
+    final verify = ctx.verifyOwnership;
+    if (verify == null) return true;
+    return verify();
+  }
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
   /// when [start] is set, otherwise hot-reloads it if it is running.
@@ -1935,22 +1992,35 @@ class AppState extends ChangeNotifier {
       deployedAtMs: nowMs,
       updatedAtMs: nowMs,
     );
-    persistedDeployment = preparingRecord;
-    await deploymentStore.save(preparingRecord);
+    if (!await _runFenced(ctx, () async {
+      persistedDeployment = preparingRecord;
+      await deploymentStore.save(preparingRecord);
+    })) {
+      return false;
+    }
 
     if (start) await prefetchRuleSets(this);
-    if (ctx?.isFenced() == true) return false;
+    if (!await _verifyFencedOwnership(ctx)) return false;
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
     // service. The program rules apply in both: the process proxy takes
     // over only their programs, the TUN routes their programs by them.
     final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
-    if (ctx?.isFenced() == true) return false;
+    if (!await _verifyFencedOwnership(ctx)) {
+      if (plan != null) _tunPorts.reset();
+      return false;
+    }
 
-    // Phase 2: Applying — persist Applying before mutating core/OS resources.
+    // Phase 2: Applying — persist Applying under cross-process fence BEFORE mutating core/OS resources.
     final applyingRecord = preparingRecord.copyWith(phase: DeploymentPhase.applying);
-    persistedDeployment = applyingRecord;
-    await deploymentStore.save(applyingRecord);
+    if (!await _runFenced(ctx, () async {
+      persistedDeployment = applyingRecord;
+      await deploymentStore.save(applyingRecord);
+    })) {
+      if (plan != null) _tunPorts.reset();
+      return false;
+    }
     if (!_setDeploymentPhase(DeploymentPhase.applying, source: 'apply', reason: 'apply_core', generation: ctx?.generation)) {
+      if (plan != null) _tunPorts.reset();
       return false;
     }
 
@@ -1977,10 +2047,16 @@ class AppState extends ChangeNotifier {
       deploymentId: pendingDeployId,
       catalogEpoch: session.catalogEpoch,
     );
-    // P1-03: Check generation fencing AFTER async core start/reload returns!
-    // A fenced/revoked Session A MUST NEVER mutate activeDeployment, sysproxy, TUN, or DB!
-    if (ctx?.isFenced() == true) {
+    // P1-03 / F4-03: Check cross-process ownership AFTER async core start/reload returns!
+    // A fenced/revoked Session A MUST NEVER mutate activeDeployment, sysproxy, TUN, or DeploymentStore.
+    // If THIS fenced attempt spawned a new orphaned core process, stop ONLY our own orphan core.
+    if (!await _verifyFencedOwnership(ctx)) {
       if (plan != null) _tunPorts.reset();
+      if (start && out.ok && !wasRunning && core.isRunning) {
+        try {
+          await core.stop();
+        } catch (_) {}
+      }
       return false;
     }
     _lastApplyOutcome = out;
@@ -2003,7 +2079,7 @@ class AppState extends ChangeNotifier {
         // Exact previous deployment A verified healthy again: re-persist A cleanly!
         activeDeployment = prevDeployment;
         gen = prevDeployment.gen;
-        persistedDeployment = PersistedDeploymentRecord(
+        final rolledBackRecord = PersistedDeploymentRecord(
           deploymentId: prevDeployment.deploymentId,
           planId: prevDeployment.planId,
           profileId: prevDeployment.profileId,
@@ -2031,7 +2107,12 @@ class AppState extends ChangeNotifier {
           recoveryEvidence: {'rolledBackFrom': pendingDeployId},
           deploymentSnapshot: prevDeployment.snapshot,
         );
-        await deploymentStore.save(persistedDeployment!);
+        if (!await _runFenced(ctx, () async {
+          persistedDeployment = rolledBackRecord;
+          await deploymentStore.save(rolledBackRecord);
+        })) {
+          return false;
+        }
         _updateRuntimeFacts(
           coreFact: ResourceFact(
             resource: 'core',
@@ -2071,11 +2152,16 @@ class AppState extends ChangeNotifier {
         }
         activeDeployment = null;
         final stillUp = core.isRunning;
-        persistedDeployment = applyingRecord.copyWith(
+        final failedRbRecord = applyingRecord.copyWith(
           phase: stillUp ? DeploymentPhase.degraded : DeploymentPhase.recoveryRequired,
           recoveryEvidence: {'rollbackFailed': rb?.error ?? primaryMsg},
         );
-        await deploymentStore.save(persistedDeployment!);
+        if (!await _runFenced(ctx, () async {
+          persistedDeployment = failedRbRecord;
+          await deploymentStore.save(failedRbRecord);
+        })) {
+          return false;
+        }
         _updateRuntimeFacts(
           coreFact: ResourceFact(
             resource: 'core',
@@ -2109,11 +2195,20 @@ class AppState extends ChangeNotifier {
         // Cold start failed (no prior deployment).
         activeDeployment = null;
         if (!core.isRunning) {
-          persistedDeployment = null;
-          await deploymentStore.clear();
+          if (!await _runFenced(ctx, () async {
+            persistedDeployment = null;
+            await deploymentStore.clear();
+          })) {
+            return false;
+          }
         } else {
-          persistedDeployment = applyingRecord.copyWith(phase: DeploymentPhase.degraded);
-          await deploymentStore.save(persistedDeployment!);
+          final degradedRecord = applyingRecord.copyWith(phase: DeploymentPhase.degraded);
+          if (!await _runFenced(ctx, () async {
+            persistedDeployment = degradedRecord;
+            await deploymentStore.save(degradedRecord);
+          })) {
+            return false;
+          }
         }
         _updateRuntimeFacts(
           coreFact: ResourceFact(
@@ -2179,8 +2274,12 @@ class AppState extends ChangeNotifier {
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
         deploymentSnapshot: dep.snapshot,
       );
-      persistedDeployment = verifyingRecord;
-      await deploymentStore.save(verifyingRecord);
+      if (!await _runFenced(ctx, () async {
+        persistedDeployment = verifyingRecord;
+        await deploymentStore.save(verifyingRecord);
+      })) {
+        return false;
+      }
       if (!_setDeploymentPhase(DeploymentPhase.verifying, source: 'apply', reason: 'verify_resources', generation: ctx?.generation)) {
         return false;
       }
@@ -2215,27 +2314,11 @@ class AppState extends ChangeNotifier {
       deploymentPhase: DeploymentPhase.verifying,
     );
     await _attach();
-    if (ctx?.isFenced() == true) return false;
-    // AUD-04: execute OS side effects under cross-process fencing so a stale
-    // instance that lost ownership cannot mutate system proxy, TUN, or store!
-    Future<bool> runFenced(Future<void> Function() action) async {
-      final gate = ctx?.runFencedSideEffect;
-      if (gate == null) {
-        if (ctx?.isFenced() == true) return false;
-        await action();
-        return ctx?.isFenced() != true;
-      }
-      try {
-        await gate<void>((_) => action());
-        return true;
-      } on SessionFencedException {
-        return false;
-      }
-    }
+    if (!await _verifyFencedOwnership(ctx)) return false;
 
     // After a start, and after a reload that may have changed the port.
-    if (!await runFenced(() => _syncSystemProxy())) return false;
-    if (!await runFenced(() => _syncTun(p.id, plan, tunRules))) return false;
+    if (!await _runFenced(ctx, () => _syncSystemProxy())) return false;
+    if (!await _runFenced(ctx, () => _syncTun(p.id, plan, tunRules))) return false;
 
     // Phase 4: Commit Active ONLY if every requested resource verified healthy;
     // otherwise persist Degraded / RecoveryRequired truthfully (P1-01 / audit §6).
@@ -2260,7 +2343,7 @@ class AppState extends ChangeNotifier {
           'tunProxify': tunStatus.proxify,
         },
       );
-      if (!await runFenced(() async {
+      if (!await _runFenced(ctx, () async {
         persistedDeployment = nextPersisted;
         await deploymentStore.save(nextPersisted);
       })) {
@@ -2735,8 +2818,10 @@ class AppState extends ChangeNotifier {
   Future<void> _setTakeover(void Function() change) async {
     final before = _svcEngine;
     change();
-    // Switching between TUN and process proxy: stop the old one first.
-    if (before != _svcEngine) await _stopTun();
+    // Switching between TUN and process proxy: stop the old one first only if we own the session (F4-03).
+    if (before != _svcEngine && (!core.isRunning || await session.verifyOwnership())) {
+      await _stopTun();
+    }
     await reapply();
     await refreshTunStatus();
   }
@@ -2774,30 +2859,75 @@ class AppState extends ChangeNotifier {
             command: 'disconnect',
           ),
           (ctx) async {
+            if (ctx.isFenced()) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
             session.stopLeaseHeartbeat();
-            // Restore first, so no app is left pointing at a port about to close.
+            // F4-03: Every global side effect in disconnect (sysproxy, TUN, core,
+            // DeploymentStore) runs under unified cross-process fencing!
             if (_sysProxyPort != null) {
-              final res = await core.setSystemProxyDetailed(false);
-              lastSystemProxyResult = res;
-              _sysProxyPort = null;
-              if (res.preservedExternal) {
-                lastError = tr('系统代理已被其他程序修改，已保留当前设置');
-                _notices.add(lastError!);
+              if (!await _runFenced(ctx, () async {
+                final res = await core.setSystemProxyDetailed(false);
+                lastSystemProxyResult = res;
+                _sysProxyPort = null;
+                if (res.preservedExternal) {
+                  lastError = tr('系统代理已被其他程序修改，已保留当前设置');
+                  _notices.add(lastError!);
+                }
+              })) {
+                return SessionExecResult(
+                  state: ReceiptState.cancelled,
+                  snapshot: runtimeFacts,
+                  deploymentId: activeDeployment?.deploymentId,
+                );
               }
             }
             // The TUN first too: without the core it would cut every program off.
-            await _stopTun();
-            await core.stop();
+            if (!await _runFenced(ctx, () => _stopTun())) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
+            if (!await _runFenced(ctx, () => core.stop())) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
             activeDeployment = null;
             _detach();
             _dnsAdvisedNodeIds.clear();
             final sysPreserved = lastSystemProxyResult?.preservedExternal == true;
             if (!sysPreserved && activeRecoveryBarrier == null) {
-              persistedDeployment = null;
-              await deploymentStore.clear();
+              if (!await _runFenced(ctx, () async {
+                persistedDeployment = null;
+                await deploymentStore.clear();
+              })) {
+                return SessionExecResult(
+                  state: ReceiptState.cancelled,
+                  snapshot: runtimeFacts,
+                  deploymentId: activeDeployment?.deploymentId,
+                );
+              }
             } else if (persistedDeployment != null) {
-              persistedDeployment = persistedDeployment!.copyWith(phase: DeploymentPhase.degraded);
-              await deploymentStore.save(persistedDeployment!);
+              final degradedRec = persistedDeployment!.copyWith(phase: DeploymentPhase.degraded);
+              if (!await _runFenced(ctx, () async {
+                persistedDeployment = degradedRec;
+                await deploymentStore.save(degradedRec);
+              })) {
+                return SessionExecResult(
+                  state: ReceiptState.cancelled,
+                  snapshot: runtimeFacts,
+                  deploymentId: activeDeployment?.deploymentId,
+                );
+              }
             }
             _updateRuntimeFacts(
               coreFact: const ResourceFact(resource: 'core', requested: false, observed: ResourceState.off, source: 'disconnect'),
