@@ -217,9 +217,12 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   bool get liveStreamsActive => _trafficSub != null || _logSub != null || _statsTimer != null;
 
-  /// Recent core log lines (ring buffer, max 500) for F-SET-10 diagnostics.
+  /// Recent core log lines (ring buffer, max 500) for F-SET-10 diagnostics,
+  /// plus bounded-buffer drop counters (ARCHITECTURE §6 / Q3).
   final recentLogs = <LogLine>[];
   static const _maxRecentLogs = 500;
+  int droppedLogLines = 0;
+  int droppedTrafficSamples = 0;
 
   /// Session totals and live connections (docs/M3.2.md R3).
   NetStats stats = NetStats.zero;
@@ -1240,13 +1243,18 @@ class AppState extends ChangeNotifier {
     _trafficSub = a.traffic().listen((t) {
       traffic = t;
       trafficHistory.add(t);
-      if (trafficHistory.length > 60) trafficHistory.removeAt(0);
+      if (trafficHistory.length > 60) {
+        trafficHistory.removeAt(0);
+        droppedTrafficSamples++;
+      }
       notifyListeners();
     }, onError: (_) {});
     _logSub = a.logs(level: 'info').listen((l) {
       recentLogs.add(l);
       if (recentLogs.length > _maxRecentLogs) {
-        recentLogs.removeRange(0, recentLogs.length - _maxRecentLogs);
+        final overflow = recentLogs.length - _maxRecentLogs;
+        recentLogs.removeRange(0, overflow);
+        droppedLogLines += overflow;
       }
     }, onError: (_) {});
     _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
@@ -2507,6 +2515,13 @@ class AppState extends ChangeNotifier {
         },
         'groupsCount': groups.length,
         'warnings': lastWarnings,
+        'runtimeFacts': runtimeFacts.toDiagnosticsJson(),
+        'telemetryBuffers': {
+          'recentLogs': recentLogs.length,
+          'droppedLogLines': droppedLogLines,
+          'trafficHistory': trafficHistory.length,
+          'droppedTrafficSamples': droppedTrafficSamples,
+        },
         if (lastError != null) 'lastError': redact(lastError!),
       },
       runningConfigYaml: cfg,

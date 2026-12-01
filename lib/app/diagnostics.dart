@@ -32,9 +32,17 @@ String redactYamlSecrets(String yaml) {
   return redact(out);
 }
 
-/// Builds a redacted diagnostics ZIP archive (SPEC F-SET-10) containing device
-/// & runtime info, redacted running config, recent apply records, and recent
-/// core logs. Never includes subscription URLs, passwords, keys or raw DBs.
+Object? _redactValue(Object? v) {
+  if (v is String) return redactYamlSecrets(v);
+  if (v is List) return [for (final item in v) _redactValue(item)];
+  if (v is Map) return {for (final e in v.entries) '${e.key}': _redactValue(e.value)};
+  return v;
+}
+
+/// Builds a redacted diagnostics ZIP archive (SPEC F-SET-10, coding-standards §5)
+/// containing device & runtime info, redacted running config, recent apply
+/// records, and recent core logs. Recursively redacts all strings in [deviceInfo]
+/// so credentials, tokens, or PEM keys can never leak into `device-info.json`.
 List<int> buildDiagnosticsBundle({
   required Map<String, Object?> deviceInfo,
   String? runningConfigYaml,
@@ -49,6 +57,7 @@ List<int> buildDiagnosticsBundle({
     archive.addFile(ArchiveFile(name, bytes.length, bytes));
   }
 
+  final sanitizedDeviceInfo = _redactValue(deviceInfo) as Map<String, Object?>;
   final info = <String, Object?>{
     'appVersion': appVersion,
     'exportedAt': DateTime.now().toUtc().toIso8601String(),
@@ -58,7 +67,7 @@ List<int> buildDiagnosticsBundle({
       'processors': Platform.numberOfProcessors,
       'locale': Platform.localeName,
     },
-    ...deviceInfo,
+    ...sanitizedDeviceInfo,
     if (tunStatus != null)
       'windowsService': {
         'installed': tunStatus.installed,

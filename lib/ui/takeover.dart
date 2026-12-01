@@ -75,18 +75,27 @@ class TakeoverModes extends StatelessWidget {
     final row = LayoutBuilder(builder: (context, c) {
       final icons = c.maxWidth >= 330;
       // 系统代理: its own switch, apart from the either-or pair.
-      final sys = Tooltip(
-        message: tr('浏览器等遵循 Windows 代理设置的程序走 MimoX'),
-        waitDuration: const Duration(milliseconds: 600),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: s.busy ? null : () => toggleTakeover(context, s, 'sys'),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            height: 40,
-            decoration: _sysBox(context, st.systemProxy, s.systemProxyActive, 14),
-            child: label(tr('系统代理'), Icons.settings_ethernet_rounded, st.systemProxy, s.systemProxyActive, icons),
+      // Accessible semantics distinguish selected vs active vs degraded beyond colour alone (Q3).
+      final sysStateText = s.systemProxyActive
+          ? tr('正在生效')
+          : (st.systemProxy ? tr('已选择，连接后生效') : tr('已关闭'));
+      final sys = Semantics(
+        button: true,
+        toggled: st.systemProxy,
+        label: '${tr('系统代理')} · $sysStateText',
+        child: Tooltip(
+          message: tr('浏览器等遵循 Windows 代理设置的程序走 MimoX'),
+          waitDuration: const Duration(milliseconds: 600),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: s.busy ? null : () => toggleTakeover(context, s, 'sys'),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              height: 40,
+              decoration: _sysBox(context, st.systemProxy, s.systemProxyActive, 14),
+              child: label(tr('系统代理'), Icons.settings_ethernet_rounded, st.systemProxy, s.systemProxyActive, icons),
+            ),
           ),
         ),
       );

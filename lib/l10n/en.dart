@@ -1424,4 +1424,8 @@ const en = <String, String>{
   '备份解压总大小超过上限': 'Backup total uncompressed size exceeds limit',
   '备份文件校验失败：{0}': 'Backup member integrity check failed: {0}',
   '恢复中断的备份失败：{0}': 'Failed to recover interrupted backup restore: {0}',
+  // ---- M6: Accessible takeover state labels (Q3)
+  '正在生效': 'Active now',
+  '已选择，连接后生效': 'Selected, active when connected',
+  '已关闭': 'Off',
 };
