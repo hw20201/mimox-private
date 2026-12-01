@@ -1432,4 +1432,8 @@ const en = <String, String>{
   '存在未完成的恢复，必须先验证并修复：{0}': 'Unfinished recovery requires verification before deploying: {0}',
   '系统代理恢复失败：{0}': 'System proxy recovery failed: {0}',
   'TUN 停止失败：{0}': 'Failed to stop TUN: {0}',
+  '持久化部署记录已损坏，需要恢复验证': 'Persisted deployment record is corrupt; recovery verification required',
+  '上次部署在完成前中断，需要恢复验证': 'Previous deployment was interrupted before completion; recovery verification required',
+  '运行中的内核与持久化部署记录不一致：{0}': 'Running core does not match persisted deployment record: {0}',
+  '检测到未登记的运行中内核，请先重新连接或停止': 'Detected an untracked running core; reconnect or stop first',
 };

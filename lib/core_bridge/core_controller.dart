@@ -74,6 +74,10 @@ abstract class CoreController {
 
   bool get isRunning;
 
+  /// Unique identity of the currently running core process/service instance,
+  /// or null when idle or unavailable (P1-01 / P1-03 / P1-05).
+  String? get instanceId => null;
+
   /// Tools request (core/tools/call.go): script override, backup seal/open.
   /// Returns the decoded response; `error` is set on failure.
   Future<Map<String, Object?>> call(Map<String, Object?> request);
@@ -103,6 +107,9 @@ abstract class CoreController {
     await restoreStaleSystemProxy();
     return SystemProxyResult.noop;
   }
+
+  /// Read-only inspection of current OS system proxy ownership state (P1-01 / P1-02).
+  Future<SystemProxyResult> inspectSystemProxy() async => SystemProxyResult.noop;
 
   void dispose() {}
 }

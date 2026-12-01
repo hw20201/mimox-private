@@ -169,6 +169,9 @@ class ActiveDeployment {
     this.soloNode,
     required this.configYaml,
     required this.contentHash,
+    this.configRelPath,
+    this.configVersion = 0,
+    this.coreInstanceId,
     required this.gen,
     required this.managed,
     this.extraListeners = const [],
@@ -183,6 +186,9 @@ class ActiveDeployment {
   final int? soloNode;
   final String configYaml;
   final String contentHash;
+  final String? configRelPath;
+  final int configVersion;
+  final String? coreInstanceId;
   final GenResult gen;
   final ManagedSettings managed;
   final List<Map<String, Object?>> extraListeners;
@@ -219,7 +225,7 @@ class RollbackEvidence {
       };
 }
 
-/// Result of a Windows system proxy mutation or startup reconciliation (R3).
+/// Result of a Windows system proxy mutation or startup reconciliation (R3 / P1-02).
 class SystemProxyResult {
   const SystemProxyResult({
     required this.status,
@@ -227,10 +233,12 @@ class SystemProxyResult {
     this.restored = false,
     this.preservedExternal = false,
     this.conflicts = const [],
+    this.current,
+    this.original,
     this.error,
   });
 
-  /// 'ok' | 'noop' | 'restored' | 'already_original' | 'preserved_external' | 'unknown' | 'error'
+  /// 'ok' | 'noop' | 'restored' | 'already_original' | 'provable_owned' | 'preserved_external' | 'unknown' | 'error'
   final String status;
 
   /// 'none' | 'matches_original' | 'matches_applied' | 'provable_intermediate' | 'externally_modified' | 'unknown'
@@ -238,15 +246,24 @@ class SystemProxyResult {
   final bool restored;
   final bool preservedExternal;
   final List<Map<String, Object?>> conflicts;
+  final Map<String, Object?>? current;
+  final Map<String, Object?>? original;
   final String? error;
 
-  bool get ok => status == 'ok' || status == 'noop' || status == 'restored' || status == 'already_original';
+  bool get ok =>
+      status == 'ok' ||
+      status == 'noop' ||
+      status == 'restored' ||
+      status == 'already_original' ||
+      status == 'provable_owned';
 
   static const noop = SystemProxyResult(status: 'noop', classification: 'none');
   static const applied = SystemProxyResult(status: 'ok', classification: 'matches_applied');
 
   factory SystemProxyResult.fromJson(Map<String, Object?> json) {
     final rawConflicts = json['conflicts'];
+    final rawCurrent = json['current'];
+    final rawOriginal = json['original'];
     return SystemProxyResult(
       status: '${json['status'] ?? 'unknown'}',
       classification: '${json['classification'] ?? 'unknown'}',
@@ -255,6 +272,8 @@ class SystemProxyResult {
       conflicts: rawConflicts is List
           ? [for (final c in rawConflicts) if (c is Map) Map<String, Object?>.from(c)]
           : const [],
+      current: rawCurrent is Map ? Map<String, Object?>.from(rawCurrent) : null,
+      original: rawOriginal is Map ? Map<String, Object?>.from(rawOriginal) : null,
       error: json['error'] as String?,
     );
   }

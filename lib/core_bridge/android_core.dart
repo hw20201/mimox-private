@@ -73,6 +73,9 @@ class AndroidCore extends CoreController {
   bool get isRunning => _running;
 
   @override
+  String? get instanceId => hostInstanceId;
+
+  @override
   Future<ControllerEndpoint?> endpoint() async {
     if (!_running) return null;
     final m = await _method.invokeMapMethod<String, dynamic>('controller');

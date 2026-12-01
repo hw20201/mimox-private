@@ -38,6 +38,7 @@ import 'tun_ports.dart';
 import 'updater.dart' show lastWindowsUpdateFailure;
 import 'update_controller.dart';
 import 'config_applier.dart';
+import 'deployment_store.dart';
 import 'geodata.dart';
 import 'recovery_barrier.dart';
 import 'rule_prefetch.dart';
@@ -133,8 +134,18 @@ class AppState extends ChangeNotifier {
   /// Durable fail-closed recovery barrier (P1-04).
   late final RecoveryBarrier recoveryBarrier = RecoveryBarrier(dataDir);
 
+  /// Durable active deployment store across restarts/crashes (P1-01).
+  late final DeploymentStore deploymentStore = DeploymentStore(dataDir);
+
   /// Currently active recovery barrier record when recovery is unverified (P1-04).
   RecoveryBarrierRecord? activeRecoveryBarrier;
+
+  /// Latest persisted deployment record (P1-01).
+  PersistedDeploymentRecord? persistedDeployment;
+
+  /// Optional test hook invoked on every deployment state-machine phase change.
+  @visibleForTesting
+  void Function(DeploymentPhase phase)? onDeploymentPhase;
 
   int _opSeq = 0;
   int _cmdReqSeq = 0;
@@ -297,8 +308,455 @@ class AppState extends ChangeNotifier {
     if (session.catalogEpoch != meta.catalogEpoch) {
       await session.advanceCatalogEpoch(meta.catalogEpoch);
     }
-    // A receipt left behind means the last run crashed with the proxy set.
-    // Reconcile ownership before touching OS settings (R3).
+    // A receipt left behind means the last run crashed with the proxy set, OR
+    // a persisted ActiveDeployment record exists from before a restart/crash (P1-01 / R3).
+    libraryId = await repo.libraryId();
+    await refreshProfiles();
+    if (active == null && libraryId != null) {
+      await repo.setActive(libraryId!);
+      await refreshProfiles();
+    }
+    await _reconcilePersistedDeploymentOnStartup(recoveryErrors);
+    activeRecoveryBarrier ??= await recoveryBarrier.read();
+    _updateRuntimeFacts(
+      errors: recoveryErrors.isNotEmpty
+          ? [
+              ...runtimeFacts.errors.where((e) => !recoveryErrors.any((r) => r.code == e.code && r.message == e.message)),
+              ...recoveryErrors,
+            ]
+          : null,
+      recoveryRequired: activeRecoveryBarrier != null,
+    );
+    if (session.pendingRecovery != null && activeRecoveryBarrier == null) {
+      await session.completeStartupRecovery(
+        runtimeFacts,
+        confirmedDeploymentId: activeDeployment?.deploymentId,
+      );
+    }
+    _statusSub = core.status.listen(_onStatus);
+    // Windows: say so when the last in-app update did not go through (the
+    // old version is running again).
+    if (checkUpdateNotice && Platform.isWindows && !demoMode) {
+      unawaited(() async {
+        try {
+          final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
+          final why = await lastWindowsUpdateFailure(dir);
+          if (why == null) return;
+          await Future<void>.delayed(const Duration(seconds: 3));
+          _notices.add(tr('上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。', [why]));
+        } catch (_) {}
+      }());
+    }
+    if (checkUpdateNotice) {
+      _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
+      unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
+    }
+  }
+
+  /// Reconciles any persisted [PersistedDeploymentRecord] against live OS/core
+  /// state on startup (P1-01):
+  /// 1. Read persisted deployment record.
+  /// 2. Check integrity & version (corrupt -> Recovery Required, never delete).
+  /// 3. Check actual core instance & config hash.
+  /// 4. Check system proxy state.
+  /// 5. Check TUN state.
+  /// 6. Check process filter state.
+  /// 7. Restore as `Active` ONLY when all necessary conditions are proven;
+  ///    otherwise enter `Recovery Required` or `Degraded` or clean `Idle`.
+  Future<void> _reconcilePersistedDeploymentOnStartup(List<StructuredRuntimeError> recoveryErrors) async {
+    final loaded = await deploymentStore.read();
+
+    if (loaded.status == DeploymentLoadStatus.corrupt) {
+      lastError = tr('持久化部署记录已损坏，需要恢复验证');
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'DEPLOYMENT_RECORD_CORRUPT',
+        message: loaded.error ?? lastError!,
+        source: 'startup_recovery',
+        journalPath: loaded.filePath,
+      );
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'deployment',
+        code: 'DEPLOYMENT_RECORD_CORRUPT',
+        message: lastError!,
+        userAction: 'verify_recovery',
+      ));
+      _updateRuntimeFacts(
+        errors: recoveryErrors,
+        recoveryRequired: true,
+        deploymentPhase: DeploymentPhase.recoveryRequired,
+      );
+      return;
+    }
+
+    if (loaded.status == DeploymentLoadStatus.missing) {
+      // No persisted deployment record: reconcile any leftover sysproxy receipt first.
+      await _reconcileStaleSysproxy(recoveryErrors);
+      if (core.isRunning) {
+        // Core is running without any persisted deployment record: NEVER assume Active!
+        lastError = tr('检测到未登记的运行中内核，请先重新连接或停止');
+        _updateRuntimeFacts(
+          coreFact: const ResourceFact(
+            resource: 'core',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'startup_untracked_core',
+          ),
+          localProxyFact: const ResourceFact(
+            resource: 'localProxy',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'startup_untracked_core',
+          ),
+          errors: [
+            ...runtimeFacts.errors,
+            StructuredRuntimeError(
+              stage: 'recovery',
+              resource: 'core',
+              code: 'UNTRACKED_CORE_RUNNING',
+              message: lastError!,
+              userAction: 'reconnect',
+            ),
+          ],
+          deploymentPhase: DeploymentPhase.degraded,
+        );
+      }
+      return;
+    }
+
+    final rec = loaded.record!;
+    persistedDeployment = rec;
+
+    // Case A: Crash occurred mid-deployment (non-active phase on disk).
+    final interruptedMidDeploy = rec.phase == DeploymentPhase.preparing ||
+        rec.phase == DeploymentPhase.applying ||
+        rec.phase == DeploymentPhase.verifying ||
+        rec.phase == DeploymentPhase.recovering ||
+        rec.phase == DeploymentPhase.recoveryRequired;
+
+    if (interruptedMidDeploy) {
+      _setDeploymentPhase(DeploymentPhase.recovering);
+      if (core.isRunning) {
+        lastError = tr('上次部署在完成前中断，需要恢复验证');
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'DEPLOYMENT_INTERRUPTED',
+          message: 'deployment ${rec.deploymentId} interrupted in phase ${rec.phase.name} while core is running',
+          source: 'startup_recovery',
+          details: {'deploymentId': rec.deploymentId, 'phase': rec.phase.name},
+        );
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'deployment',
+          code: 'DEPLOYMENT_INTERRUPTED',
+          message: lastError!,
+          userAction: 'verify_recovery',
+        ));
+        await deploymentStore.save(rec.copyWith(phase: DeploymentPhase.recoveryRequired));
+        _updateRuntimeFacts(
+          coreFact: const ResourceFact(
+            resource: 'core',
+            requested: true,
+            observed: ResourceState.unknown,
+            source: 'startup_interrupted_deploy',
+          ),
+          errors: recoveryErrors,
+          recoveryRequired: true,
+          deploymentPhase: DeploymentPhase.recoveryRequired,
+        );
+        return;
+      }
+      // Core is NOT running: attempt clean recovery of sysproxy & TUN.
+      final sysClean = await _reconcileStaleSysproxy(recoveryErrors);
+      final tunClean = await _recoverOrphanTunOnStartup(rec, recoveryErrors);
+      if (sysClean && tunClean && activeRecoveryBarrier == null) {
+        await deploymentStore.clear();
+        persistedDeployment = null;
+        _setDeploymentPhase(DeploymentPhase.idle);
+      } else {
+        await deploymentStore.save(rec.copyWith(
+          phase: activeRecoveryBarrier != null ? DeploymentPhase.recoveryRequired : DeploymentPhase.degraded,
+        ));
+      }
+      return;
+    }
+
+    // Case B: Persisted record was `active` or `degraded` — verify ALL resources!
+    final coreRunning = core.isRunning;
+    if (!coreRunning) {
+      // Process was force-killed and core exited too: recover sysproxy + TUN cleanly.
+      _setDeploymentPhase(DeploymentPhase.recovering);
+      final sysClean = await _reconcileStaleSysproxy(recoveryErrors);
+      final tunClean = await _recoverOrphanTunOnStartup(rec, recoveryErrors);
+      if (sysClean && tunClean && activeRecoveryBarrier == null) {
+        await deploymentStore.clear();
+        persistedDeployment = null;
+        _updateRuntimeFacts(
+          coreFact: const ResourceFact(resource: 'core', requested: false, observed: ResourceState.off, source: 'startup_recovered'),
+          xrayFact: const ResourceFact(resource: 'xray', requested: false, observed: ResourceState.off, source: 'startup_recovered'),
+          localProxyFact: const ResourceFact(resource: 'localProxy', requested: false, observed: ResourceState.off, source: 'startup_recovered'),
+          takeoverFact: const ResourceFact(resource: 'takeover', requested: false, observed: ResourceState.off, source: 'startup_recovered'),
+          clearConfirmed: true,
+          deploymentPhase: DeploymentPhase.idle,
+        );
+      } else {
+        await deploymentStore.save(rec.copyWith(
+          phase: activeRecoveryBarrier != null ? DeploymentPhase.recoveryRequired : DeploymentPhase.degraded,
+        ));
+      }
+      return;
+    }
+
+    // Core IS running — perform strict verification of identity, config, sysproxy, TUN, and process filter!
+    final mismatches = <String>[];
+    var identityFailed = false;
+
+    // 3. Core instance identity check
+    if (rec.coreInstanceId != null && rec.coreInstanceId!.isNotEmpty && core.instanceId != rec.coreInstanceId) {
+      identityFailed = true;
+      mismatches.add('core instance mismatch (expected ${rec.coreInstanceId}, got ${core.instanceId})');
+    }
+
+    // Config digest check
+    String? verifiedYaml;
+    if (rec.configRelPath != null) {
+      final f = File('${dataDir.path}/${rec.configRelPath}');
+      if (await f.exists()) {
+        final content = await f.readAsString();
+        final actualHash = sha256.convert(utf8.encode(content)).toString();
+        if (actualHash == rec.contentHash) {
+          verifiedYaml = content;
+        } else {
+          identityFailed = true;
+          mismatches.add('applied config hash mismatch');
+        }
+      } else {
+        identityFailed = true;
+        mismatches.add('applied config file missing (${rec.configRelPath})');
+      }
+    }
+
+    // 4. System proxy consistency check
+    ResourceFact sysFact = const ResourceFact(
+      resource: 'systemProxy',
+      requested: false,
+      observed: ResourceState.off,
+      source: 'startup_verify',
+    );
+    if (core.supportsSystemProxy) {
+      final insp = await core.inspectSystemProxy();
+      lastSystemProxyResult = insp;
+      final owned = insp.classification == 'matches_applied' ||
+          insp.classification == 'provable_intermediate' ||
+          insp.status == 'provable_owned' ||
+          insp.status == 'ok';
+      final cleanOff = insp.status == 'noop' ||
+          insp.status == 'already_original' ||
+          insp.classification == 'none' ||
+          insp.classification == 'matches_original';
+      if (rec.sysproxyRequested) {
+        if (owned) {
+          _sysProxyPort = rec.sysproxyPort ?? rec.mixedPort;
+          sysFact = const ResourceFact(
+            resource: 'systemProxy',
+            requested: true,
+            observed: ResourceState.on,
+            source: 'startup_verify',
+          );
+        } else {
+          mismatches.add('sysproxy inconsistent (status=${insp.status}, class=${insp.classification})');
+          sysFact = ResourceFact(
+            resource: 'systemProxy',
+            requested: true,
+            observed: ResourceState.unknown,
+            source: 'startup_verify',
+            reason: 'sysproxy ${insp.classification}',
+            userAction: insp.preservedExternal ? 'repair_sysproxy' : null,
+          );
+        }
+      } else {
+        if (cleanOff) {
+          sysFact = const ResourceFact(
+            resource: 'systemProxy',
+            requested: false,
+            observed: ResourceState.off,
+            source: 'startup_verify',
+          );
+        } else {
+          mismatches.add('unexpected sysproxy active (status=${insp.status}, class=${insp.classification})');
+          sysFact = ResourceFact(
+            resource: 'systemProxy',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'startup_verify',
+            reason: 'sysproxy ${insp.classification}',
+          );
+        }
+      }
+    }
+
+    // 5 & 6. TUN & process filter consistency check
+    ResourceFact takeoverFact = const ResourceFact(
+      resource: 'takeover',
+      requested: false,
+      observed: ResourceState.off,
+      source: 'startup_verify',
+    );
+    if (_tunSupported && !demoMode) {
+      try {
+        tunStatus = await tunService.status();
+      } catch (e) {
+        tunStatus = TunStatus(installed: false, error: '$e');
+      }
+      final wantTun = rec.tunMode == 'tun';
+      final wantProxify = rec.tunMode == 'proxify';
+      if (wantTun || wantProxify) {
+        final modeOk = wantTun
+            ? (tunStatus.installed && tunStatus.running && !tunStatus.only)
+            : (tunStatus.installed && (tunStatus.proxify || (tunStatus.running && tunStatus.only)));
+        final depOk = !tunStatus.ownershipProvable ||
+            tunStatus.deploymentId == null ||
+            tunStatus.deploymentId == rec.deploymentId;
+        final rulesOk = !rec.processFilterEnabled || tunStatus.rules == rec.processFilterRuleCount;
+        if (modeOk && depOk && rulesOk) {
+          takeoverFact = const ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: ResourceState.on,
+            source: 'startup_verify',
+          );
+        } else {
+          if (!modeOk) mismatches.add('TUN/proxify mode mismatch (want ${rec.tunMode})');
+          if (!depOk) mismatches.add('TUN deploymentId mismatch (${tunStatus.deploymentId} != ${rec.deploymentId})');
+          if (!rulesOk) mismatches.add('process filter rules mismatch (${tunStatus.rules} != ${rec.processFilterRuleCount})');
+          takeoverFact = ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: ResourceState.unknown,
+            source: 'startup_verify',
+            reason: mismatches.last,
+          );
+        }
+      } else if (tunStatus.running || tunStatus.proxify) {
+        mismatches.add('unexpected TUN/proxify running');
+        takeoverFact = const ResourceFact(
+          resource: 'takeover',
+          requested: false,
+          observed: ResourceState.unknown,
+          source: 'startup_verify',
+          reason: 'unexpected takeover active',
+        );
+      }
+    }
+
+    // 7. Decide final startup state: Active ONLY if every check passed!
+    if (mismatches.isEmpty && activeRecoveryBarrier == null) {
+      // Rebuild in-memory ActiveDeployment from verified persisted evidence
+      GenResult restoredGen = GenResult();
+      try {
+        final built = await applier.build(rec.profileId, managed: settings.managed);
+        if (built.ok && built.gen != null) restoredGen = built.gen!;
+      } catch (_) {}
+      gen = restoredGen;
+      activeDeployment = ActiveDeployment(
+        deploymentId: rec.deploymentId,
+        planId: rec.planId,
+        profileId: rec.profileId,
+        soloNode: rec.soloNode,
+        configYaml: verifiedYaml ?? restoredGen.yaml ?? '',
+        contentHash: rec.contentHash,
+        configRelPath: rec.configRelPath,
+        configVersion: rec.configVersion,
+        coreInstanceId: rec.coreInstanceId ?? core.instanceId,
+        gen: restoredGen,
+        managed: settings.managed,
+        confirmedAt: DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs),
+        catalogEpoch: rec.catalogEpoch,
+      );
+      status = const CoreStatus(CoreState.running);
+      connectedSince ??= DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs);
+      persistedDeployment = rec.copyWith(phase: DeploymentPhase.active);
+      await deploymentStore.save(persistedDeployment!);
+      _updateRuntimeFacts(
+        coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_restored'),
+        xrayFact: ResourceFact(
+          resource: 'xray',
+          requested: restoredGen.xrayPlugin != null,
+          observed: restoredGen.xrayPlugin != null ? ResourceState.on : ResourceState.off,
+          source: 'startup_restored',
+        ),
+        localProxyFact: const ResourceFact(resource: 'localProxy', requested: true, observed: ResourceState.on, source: 'startup_restored'),
+        systemProxyFact: sysFact,
+        takeoverFact: takeoverFact,
+        errors: const [],
+        deploymentPhase: DeploymentPhase.active,
+      );
+      onDeploymentPhase?.call(DeploymentPhase.active);
+      return;
+    }
+
+    // State could NOT be proven consistent -> NEVER mark Active!
+    final reason = mismatches.join('; ');
+    lastError = tr('运行中的内核与持久化部署记录不一致：{0}', [reason]);
+    if (identityFailed) {
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'DEPLOYMENT_INCONSISTENT',
+        message: reason,
+        source: 'startup_recovery',
+        details: {'deploymentId': rec.deploymentId, 'mismatches': mismatches},
+      );
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'deployment',
+        code: 'DEPLOYMENT_INCONSISTENT',
+        message: lastError!,
+        userAction: 'verify_recovery',
+      ));
+      await deploymentStore.save(rec.copyWith(phase: DeploymentPhase.recoveryRequired));
+      _updateRuntimeFacts(
+        coreFact: ResourceFact(
+          resource: 'core',
+          requested: true,
+          observed: ResourceState.unknown,
+          source: 'startup_verify_failed',
+          reason: reason,
+        ),
+        localProxyFact: const ResourceFact(
+          resource: 'localProxy',
+          requested: true,
+          observed: ResourceState.unknown,
+          source: 'startup_verify_failed',
+        ),
+        systemProxyFact: sysFact,
+        takeoverFact: takeoverFact,
+        errors: recoveryErrors,
+        recoveryRequired: true,
+        deploymentPhase: DeploymentPhase.recoveryRequired,
+      );
+      onDeploymentPhase?.call(DeploymentPhase.recoveryRequired);
+    } else {
+      await deploymentStore.save(rec.copyWith(phase: DeploymentPhase.degraded));
+      _updateRuntimeFacts(
+        coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_verify_degraded'),
+        localProxyFact: const ResourceFact(resource: 'localProxy', requested: true, observed: ResourceState.on, source: 'startup_verify_degraded'),
+        systemProxyFact: sysFact,
+        takeoverFact: takeoverFact,
+        errors: [
+          StructuredRuntimeError(
+            stage: 'verify',
+            resource: 'deployment',
+            code: 'DEPLOYMENT_STATE_DIVERGED',
+            message: lastError!,
+            userAction: 'reapply',
+          ),
+        ],
+        deploymentPhase: DeploymentPhase.degraded,
+      );
+      onDeploymentPhase?.call(DeploymentPhase.degraded);
+    }
+  }
+
+  /// Reconciles any stale sysproxy receipt on startup; returns true when clean.
+  Future<bool> _reconcileStaleSysproxy(List<StructuredRuntimeError> recoveryErrors) async {
     try {
       final res = await core.restoreStaleSystemProxyDetailed();
       lastSystemProxyResult = res;
@@ -324,6 +782,7 @@ class AppState extends ChangeNotifier {
             ),
           ],
         );
+        return false;
       } else if (!res.ok) {
         lastError = tr('系统代理：{0}', [res.error ?? res.classification]);
         activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -351,7 +810,9 @@ class AppState extends ChangeNotifier {
           errors: recoveryErrors,
           recoveryRequired: true,
         );
+        return false;
       }
+      return true;
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
       activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -366,42 +827,78 @@ class AppState extends ChangeNotifier {
         message: lastError!,
         userAction: 'verify_recovery',
       ));
+      return false;
     }
-    activeRecoveryBarrier ??= await recoveryBarrier.read();
-    libraryId = await repo.libraryId();
-    await refreshProfiles();
-    if (active == null && libraryId != null) {
-      await repo.setActive(libraryId!);
-      await refreshProfiles();
-    }
-    _updateRuntimeFacts(
-      errors: recoveryErrors.isNotEmpty ? [...runtimeFacts.errors, ...recoveryErrors] : null,
-      recoveryRequired: activeRecoveryBarrier != null,
-    );
-    if (session.pendingRecovery != null && activeRecoveryBarrier == null) {
-      await session.completeStartupRecovery(
-        runtimeFacts,
-        confirmedDeploymentId: activeDeployment?.deploymentId,
+  }
+
+  /// Stops an orphan TUN/proxify left running when the user core died (P1-01).
+  Future<bool> _recoverOrphanTunOnStartup(
+    PersistedDeploymentRecord rec,
+    List<StructuredRuntimeError> recoveryErrors,
+  ) async {
+    if (!_tunSupported || demoMode || rec.tunMode == 'none') return true;
+    try {
+      tunStatus = await tunService.status();
+      if (!tunStatus.installed || (!tunStatus.running && !tunStatus.proxify)) return true;
+      final otherOwner = tunStatus.owner != null && rec.tunOwner != null && tunStatus.owner != rec.tunOwner;
+      if (otherOwner) return true;
+      tunStatus = tunStatus.proxify
+          ? await tunService.stopProxify(owner: rec.tunOwner ?? session.scope, leaseId: rec.tunLeaseId ?? session.instanceId)
+          : await tunService.stop(owner: rec.tunOwner ?? session.scope, leaseId: rec.tunLeaseId ?? session.instanceId);
+      if (tunStatus.running || tunStatus.proxify || tunStatus.error != null) {
+        final why = tunStatus.error ?? 'orphan TUN still active';
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'TUN_RECOVERY_FAILED',
+          message: why,
+          source: 'startup_recovery',
+        );
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'takeover',
+          code: 'TUN_RECOVERY_FAILED',
+          message: why,
+          userAction: 'verify_recovery',
+        ));
+        return false;
+      }
+      return true;
+    } catch (e) {
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'TUN_RECOVERY_FAILED',
+        message: '$e',
+        source: 'startup_recovery',
       );
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'takeover',
+        code: 'TUN_RECOVERY_FAILED',
+        message: '$e',
+        userAction: 'verify_recovery',
+      ));
+      return false;
     }
-    _statusSub = core.status.listen(_onStatus);
-    // Windows: say so when the last in-app update did not go through (the
-    // old version is running again).
-    if (checkUpdateNotice && Platform.isWindows && !demoMode) {
-      unawaited(() async {
-        try {
-          final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
-          final why = await lastWindowsUpdateFailure(dir);
-          if (why == null) return;
-          await Future<void>.delayed(const Duration(seconds: 3));
-          _notices.add(tr('上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。', [why]));
-        } catch (_) {}
-      }());
-    }
-    if (checkUpdateNotice) {
-      _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
-      unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
-    }
+  }
+
+  void _setDeploymentPhase(DeploymentPhase phase) {
+    _updateRuntimeFacts(deploymentPhase: phase);
+    onDeploymentPhase?.call(phase);
+  }
+
+  static String? _hashProcessRules(List<ProcessRule> rules) {
+    if (rules.isEmpty) return null;
+    final canonical = [
+      for (final r in rules)
+        {
+          'id': r.id,
+          'kind': r.matchKind,
+          'pattern': r.pattern,
+          'action': r.action,
+          'targetProfileId': r.targetProfileId,
+          'targetGroup': r.targetGroup,
+          'children': r.children,
+        },
+    ];
+    return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
   }
 
   Future<void> refreshProfiles() async {
@@ -684,13 +1181,23 @@ class AppState extends ChangeNotifier {
   /// App exit: restore the system proxy first, then stop the core.
   Future<void> shutdown() async {
     await _stopTun();
+    var sysClean = true;
     if (_sysProxyPort != null) {
       try {
-        await core.setSystemProxy(false);
+        final res = await core.setSystemProxyDetailed(false);
+        lastSystemProxyResult = res;
+        sysClean = res.ok;
         _sysProxyPort = null;
-      } catch (_) {}
+      } catch (_) {
+        sysClean = false;
+      }
     }
     if (core.isRunning) await core.stop();
+    if (sysClean && !core.isRunning && !(tunStatus.running || tunStatus.proxify)) {
+      activeDeployment = null;
+      persistedDeployment = null;
+      await deploymentStore.clear();
+    }
   }
 
   // ---------------------------------------------------------------- run
@@ -755,12 +1262,53 @@ class AppState extends ChangeNotifier {
     final opId = _nextOpId();
     final prevDeployment = previousDeploymentOverride ?? activeDeployment;
     final wasRunning = core.isRunning;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final pendingDeployId = 'dep-$nowMs-$opId';
+
+    // Phase 1: Preparing (no unauthorized OS side effects yet — audit §6 / P1-01).
+    _setDeploymentPhase(DeploymentPhase.preparing);
+    final preSysproxy = core.supportsSystemProxy ? await core.inspectSystemProxy() : SystemProxyResult.noop;
+    final meta = await repo.catalogMeta();
+    final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
+    final filterHash = _hashProcessRules(tunRules);
+    final preparingRecord = PersistedDeploymentRecord(
+      deploymentId: pendingDeployId,
+      profileId: p.id,
+      soloNode: p.kind == 'library' ? p.soloNode : null,
+      phase: DeploymentPhase.preparing,
+      configVersion: meta.catalogRevision,
+      contentHash: prevDeployment?.contentHash ?? 'pending',
+      coreInstanceId: core.instanceId,
+      catalogEpoch: session.catalogEpoch,
+      mixedPort: settings.mixedPort,
+      sysproxyRequested: core.supportsSystemProxy && settings.systemProxy,
+      sysproxyPreTakeover: preSysproxy.original ?? preSysproxy.current,
+      tunMode: _svcEngine,
+      tunStack: settings.desktopTunStack,
+      tunIpv6: settings.ipv6,
+      tunOwner: session.scope,
+      tunLeaseId: session.instanceId,
+      processFilterEnabled: _tunWanted && tunRules.isNotEmpty,
+      processFilterRuleCount: tunRules.length,
+      processFilterHash: filterHash,
+      deployedAtMs: nowMs,
+      updatedAtMs: nowMs,
+    );
+    persistedDeployment = preparingRecord;
+    await deploymentStore.save(preparingRecord);
+
     if (start) await prefetchRuleSets(this);
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
     // service. The program rules apply in both: the process proxy takes
     // over only their programs, the TUN routes their programs by them.
-    final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
     final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
+
+    // Phase 2: Applying — persist Applying before mutating core/OS resources.
+    final applyingRecord = preparingRecord.copyWith(phase: DeploymentPhase.applying);
+    persistedDeployment = applyingRecord;
+    await deploymentStore.save(applyingRecord);
+    _setDeploymentPhase(DeploymentPhase.applying);
+
     final out = await applier.apply(
       p.id,
       managed: settings.managed,
@@ -779,6 +1327,8 @@ class AppState extends ChangeNotifier {
       extraListeners: plan?.listeners ?? const [],
       previousDeployment: wasRunning ? prevDeployment : null,
       soloNode: p.kind == 'library' ? p.soloNode : null,
+      deploymentId: pendingDeployId,
+      catalogEpoch: session.catalogEpoch,
     );
     _lastApplyOutcome = out;
     lastWarnings = out.warnings;
@@ -797,9 +1347,37 @@ class AppState extends ChangeNotifier {
             ),
       ];
       if (wasRunning && rb != null && rb.succeeded && prevDeployment != null) {
-        // Exact previous deployment A verified healthy again.
+        // Exact previous deployment A verified healthy again: re-persist A cleanly!
         activeDeployment = prevDeployment;
         gen = prevDeployment.gen;
+        persistedDeployment = PersistedDeploymentRecord(
+          deploymentId: prevDeployment.deploymentId,
+          planId: prevDeployment.planId,
+          profileId: prevDeployment.profileId,
+          soloNode: prevDeployment.soloNode,
+          phase: DeploymentPhase.degraded,
+          configVersion: prevDeployment.configVersion,
+          contentHash: prevDeployment.contentHash,
+          configRelPath: prevDeployment.configRelPath,
+          coreInstanceId: prevDeployment.coreInstanceId ?? core.instanceId,
+          catalogEpoch: prevDeployment.catalogEpoch ?? session.catalogEpoch,
+          mixedPort: prevDeployment.managed.mixedPort,
+          sysproxyRequested: core.supportsSystemProxy && settings.systemProxy,
+          sysproxyPort: _sysProxyPort,
+          sysproxyPreTakeover: preSysproxy.original ?? preSysproxy.current,
+          tunMode: _svcEngine,
+          tunStack: settings.desktopTunStack,
+          tunIpv6: settings.ipv6,
+          tunOwner: session.scope,
+          tunLeaseId: session.instanceId,
+          processFilterEnabled: _tunWanted && tunRules.isNotEmpty,
+          processFilterRuleCount: tunRules.length,
+          processFilterHash: filterHash,
+          deployedAtMs: prevDeployment.confirmedAt.millisecondsSinceEpoch,
+          updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+          recoveryEvidence: {'rolledBackFrom': pendingDeployId},
+        );
+        await deploymentStore.save(persistedDeployment!);
         _updateRuntimeFacts(
           coreFact: ResourceFact(
             resource: 'core',
@@ -839,6 +1417,11 @@ class AppState extends ChangeNotifier {
         }
         activeDeployment = null;
         final stillUp = core.isRunning;
+        persistedDeployment = applyingRecord.copyWith(
+          phase: stillUp ? DeploymentPhase.degraded : DeploymentPhase.recoveryRequired,
+          recoveryEvidence: {'rollbackFailed': rb?.error ?? primaryMsg},
+        );
+        await deploymentStore.save(persistedDeployment!);
         _updateRuntimeFacts(
           coreFact: ResourceFact(
             resource: 'core',
@@ -871,6 +1454,13 @@ class AppState extends ChangeNotifier {
       } else {
         // Cold start failed (no prior deployment).
         activeDeployment = null;
+        if (!core.isRunning) {
+          persistedDeployment = null;
+          await deploymentStore.clear();
+        } else {
+          persistedDeployment = applyingRecord.copyWith(phase: DeploymentPhase.degraded);
+          await deploymentStore.save(persistedDeployment!);
+        }
         _updateRuntimeFacts(
           coreFact: ResourceFact(
             resource: 'core',
@@ -905,6 +1495,40 @@ class AppState extends ChangeNotifier {
     if (out.deployment != null) {
       activeDeployment = out.deployment;
     }
+    // Phase 3: Verifying — verify core + sysproxy + TUN before entering Active (audit §6 / P1-01).
+    final dep = activeDeployment;
+    if (dep != null) {
+      final verifyingRecord = PersistedDeploymentRecord(
+        deploymentId: dep.deploymentId,
+        planId: dep.planId,
+        profileId: dep.profileId,
+        soloNode: dep.soloNode,
+        phase: DeploymentPhase.verifying,
+        configVersion: dep.configVersion,
+        contentHash: dep.contentHash,
+        configRelPath: dep.configRelPath,
+        coreInstanceId: dep.coreInstanceId ?? core.instanceId,
+        catalogEpoch: dep.catalogEpoch ?? session.catalogEpoch,
+        mixedPort: settings.mixedPort,
+        sysproxyRequested: core.supportsSystemProxy && settings.systemProxy,
+        sysproxyPort: core.supportsSystemProxy && settings.systemProxy ? settings.mixedPort : null,
+        sysproxyPreTakeover: preSysproxy.original ?? preSysproxy.current,
+        tunMode: _svcEngine,
+        tunStack: settings.desktopTunStack,
+        tunIpv6: settings.ipv6,
+        tunOwner: session.scope,
+        tunLeaseId: session.instanceId,
+        processFilterEnabled: _tunWanted && tunRules.isNotEmpty,
+        processFilterRuleCount: tunRules.length,
+        processFilterHash: filterHash,
+        deployedAtMs: dep.confirmedAt.millisecondsSinceEpoch,
+        updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+      );
+      persistedDeployment = verifyingRecord;
+      await deploymentStore.save(verifyingRecord);
+      _setDeploymentPhase(DeploymentPhase.verifying);
+    }
+
     final wantsXray = out.gen?.xrayPlugin != null;
     _updateRuntimeFacts(
       coreFact: ResourceFact(
@@ -931,11 +1555,37 @@ class AppState extends ChangeNotifier {
       errors: const [],
       clearRollback: true,
       clearOperation: true,
+      deploymentPhase: DeploymentPhase.verifying,
     );
     await _attach();
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
     await _syncTun(p.id, plan, tunRules);
+
+    // Phase 4: Commit Active ONLY if every requested resource verified healthy;
+    // otherwise persist Degraded / RecoveryRequired truthfully (P1-01 / audit §6).
+    final finalPhase = runtimeFacts.isRecoveryRequired
+        ? DeploymentPhase.recoveryRequired
+        : (runtimeFacts.outcome == SessionOutcome.active ? DeploymentPhase.active : DeploymentPhase.degraded);
+    if (persistedDeployment != null) {
+      final afterSys = lastSystemProxyResult;
+      persistedDeployment = persistedDeployment!.copyWith(
+        phase: finalPhase,
+        coreInstanceId: core.instanceId ?? persistedDeployment!.coreInstanceId,
+        sysproxyPort: _sysProxyPort,
+        clearSysproxyPort: _sysProxyPort == null,
+        sysproxyPreTakeover: afterSys?.original ?? persistedDeployment!.sysproxyPreTakeover,
+        processFilterRuleCount: tunStatus.running || tunStatus.proxify ? tunStatus.rules : tunRules.length,
+        recoveryEvidence: {
+          if (afterSys != null) 'sysproxyClass': afterSys.classification,
+          'tunRunning': tunStatus.running,
+          'tunProxify': tunStatus.proxify,
+        },
+      );
+      await deploymentStore.save(persistedDeployment!);
+    }
+    _setDeploymentPhase(finalPhase);
+
     if (!_autoEngineBusy) unawaited(_checkNodeInUse());
     return true;
   }
@@ -1307,6 +1957,13 @@ class AppState extends ChangeNotifier {
             _detach();
             _dnsAdvisedNodeIds.clear();
             final sysPreserved = lastSystemProxyResult?.preservedExternal == true;
+            if (!sysPreserved && activeRecoveryBarrier == null) {
+              persistedDeployment = null;
+              await deploymentStore.clear();
+            } else if (persistedDeployment != null) {
+              persistedDeployment = persistedDeployment!.copyWith(phase: DeploymentPhase.degraded);
+              await deploymentStore.save(persistedDeployment!);
+            }
             _updateRuntimeFacts(
               coreFact: const ResourceFact(resource: 'core', requested: false, observed: ResourceState.off, source: 'disconnect'),
               xrayFact: const ResourceFact(resource: 'xray', requested: false, observed: ResourceState.off, source: 'disconnect'),

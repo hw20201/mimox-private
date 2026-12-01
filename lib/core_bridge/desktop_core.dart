@@ -16,6 +16,7 @@ class DesktopCore extends CoreController {
   CoreStatus _last = CoreStatus.idle;
   Process? _proc;
   TcpEndpoint? _endpoint;
+  String? _instanceId;
   // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
   /// Reloads waiting for their reply, by request id (review 0.7.5 #9).
   final _replies = <int, Completer<String?>>{};
@@ -98,6 +99,7 @@ class DesktopCore extends CoreController {
         if (!identical(_proc, proc)) return;
         _proc = null;
         _endpoint = null;
+        _instanceId = null;
         if (!ready.isCompleted) ready.completeError('core exited with code $code');
         // Reloads still waiting belong to this process: answer them now, so
         // the next process's first reply is not taken by one of them
@@ -112,11 +114,13 @@ class DesktopCore extends CoreController {
       final addr = await ready.future.timeout(const Duration(seconds: 15));
       final i = addr.lastIndexOf(':');
       _endpoint = TcpEndpoint(addr.substring(0, i), int.parse(addr.substring(i + 1)), secret);
+      _instanceId = 'desktop-${proc.pid}-${secret.substring(0, 8)}';
       _emit(const CoreStatus(CoreState.running));
       return true;
     } catch (e) {
       _proc?.kill();
       _proc = null;
+      _instanceId = null;
       _emit(CoreStatus(CoreState.error, error: '$e'));
       return true;
     }
@@ -129,6 +133,7 @@ class DesktopCore extends CoreController {
     _emit(const CoreStatus(CoreState.stopping));
     _proc = null;
     _endpoint = null;
+    _instanceId = null;
     for (final c in _replies.values) {
       if (!c.isCompleted) c.complete('core stopped');
     }
@@ -147,6 +152,9 @@ class DesktopCore extends CoreController {
 
   @override
   bool get isRunning => _proc != null && _endpoint != null;
+
+  @override
+  String? get instanceId => _instanceId;
 
   var _candSeq = 0;
 
@@ -264,6 +272,33 @@ class DesktopCore extends CoreController {
   @override
   Future<SystemProxyResult> restoreStaleSystemProxyDetailed({bool force = false}) =>
       setSystemProxyDetailed(false, force: force);
+
+  @override
+  Future<SystemProxyResult> inspectSystemProxy() async {
+    if (demoMode) return SystemProxyResult.noop;
+    final dir = await _dataDir();
+    final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
+    final r = await Process.run(
+      _coreExe(),
+      ['sysproxy', 'inspect', '-backup', backup],
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    final out = '${r.stdout}'.trim().split('\n').where((l) => l.trim().startsWith('{')).lastOrNull;
+    if (out != null) {
+      try {
+        return SystemProxyResult.fromJson(Map<String, Object?>.from(jsonDecode(out) as Map));
+      } catch (_) {}
+    }
+    if (r.exitCode != 0) {
+      return SystemProxyResult(
+        status: 'unknown',
+        classification: 'unknown',
+        error: 'sysproxy inspect failed: ${r.stdout}${r.stderr}'.trim(),
+      );
+    }
+    return SystemProxyResult.noop;
+  }
 
   @override
   void dispose() {
