@@ -181,6 +181,54 @@ class DesktopCore extends CoreController {
   @override
   String? get instanceId => _instanceId;
 
+  @override
+  Future<({bool healthy, String? error})> verifyHealth({
+    String? expectedInstanceId,
+    String? expectedDeploymentId,
+    String? expectedConfigHash,
+  }) async {
+    if (!isRunning) return (healthy: false, error: 'desktop core is not running');
+    final addr = _healthAddr;
+    final secret = _endpoint?.secret;
+    if (addr == null || addr.isEmpty || secret == null || secret.isEmpty) {
+      return (healthy: false, error: 'core health endpoint unavailable');
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
+    try {
+      final uri = Uri.parse('http://$addr/health');
+      final req = await client.getUrl(uri).timeout(const Duration(seconds: 2));
+      req.headers.set('Authorization', 'Bearer $secret');
+      final resp = await req.close().timeout(const Duration(seconds: 2));
+      final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 2));
+      if (resp.statusCode != 200) {
+        return (healthy: false, error: 'core health HTTP ${resp.statusCode}');
+      }
+      final raw = jsonDecode(body);
+      if (raw is! Map) return (healthy: false, error: 'invalid health JSON');
+      if (raw['app'] != 'mimox-core') return (healthy: false, error: 'unexpected health app ${raw['app']}');
+      if (raw['ok'] != true || raw['running'] != true) {
+        return (healthy: false, error: '${raw['error'] ?? 'core reported unhealthy'}');
+      }
+      final gotInst = raw['instance_id'] as String?;
+      final gotDep = raw['deployment_id'] as String?;
+      final gotHash = raw['config_hash'] as String?;
+      if (expectedInstanceId != null && expectedInstanceId.isNotEmpty && gotInst != expectedInstanceId) {
+        return (healthy: false, error: 'health instance mismatch ($gotInst != $expectedInstanceId)');
+      }
+      if (expectedDeploymentId != null && expectedDeploymentId.isNotEmpty && gotDep != expectedDeploymentId) {
+        return (healthy: false, error: 'health deployment mismatch ($gotDep != $expectedDeploymentId)');
+      }
+      if (expectedConfigHash != null && expectedConfigHash.isNotEmpty && gotHash != expectedConfigHash) {
+        return (healthy: false, error: 'health config hash mismatch');
+      }
+      return (healthy: true, error: null);
+    } catch (e) {
+      return (healthy: false, error: 'core health check failed: $e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   var _candSeq = 0;
 
   Future<File> _candidate(String yaml) async {

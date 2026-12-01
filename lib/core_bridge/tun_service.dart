@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 
 import '../app/updater.dart' show compareVersions;
 import '../app/version.dart';
@@ -19,6 +20,9 @@ class TunStatus {
     this.build,
     this.stats = const {},
     this.rules = 0,
+    this.rulesHash,
+    this.stack,
+    this.ipv6 = false,
     this.error,
     this.stopped,
     this.engine,
@@ -26,6 +30,9 @@ class TunStatus {
     this.owner,
     this.leaseId,
     this.deploymentId,
+    this.coreInstanceId,
+    this.configHash,
+    this.generation = 0,
     this.capabilities = const [],
   });
   final bool installed;
@@ -55,7 +62,13 @@ class TunStatus {
   final String? owner;
   final String? leaseId;
   final String? deploymentId;
+  final String? coreInstanceId;
+  final String? configHash;
+  final int generation;
   final List<String> capabilities;
+  final String? rulesHash;
+  final String? stack;
+  final bool ipv6;
 
   /// Whether this service protocol can prove deployment/session lease ownership.
   /// Legacy v5 services return false (R7 / runtime-contract §2 & §4).
@@ -146,7 +159,21 @@ class TunRule {
 
   /// Programs it starts follow the same rule (service version 3).
   final bool children;
-  Map<String, Object?> toJson() => {'kind': kind, 'pattern': pattern, 'action': action, 'port': ?port, if (children) 'children': true};
+  Map<String, Object?> toJson() => {
+        'kind': kind,
+        'pattern': pattern,
+        'action': action,
+        if (port != null && port! > 0) 'port': port,
+        if (children) 'children': true,
+      };
+}
+
+/// Computes the canonical SHA-256 hex digest of [rules], byte-for-byte
+/// identical to `svc.HashRules` in `core/svc/server.go` (AUD-01).
+String? hashTunRules(List<TunRule> rules) {
+  if (rules.isEmpty) return null;
+  final canonical = [for (final r in rules) r.toJson()];
+  return sha256.convert(utf8.encode(jsonEncode(canonical))).toString();
 }
 
 /// The desktop TUN (SPEC §6.5.6, M5): a restricted Windows service
@@ -183,6 +210,9 @@ class TunService {
           build: j['build'] as String?,
           stats: {for (final e in ((j['stats'] as Map?) ?? const {}).entries) '${e.key}': (e.value as num).toInt()},
           rules: (j['rules'] as num?)?.toInt() ?? 0,
+          rulesHash: (j['rules_hash'] as String?)?.isEmpty ?? true ? null : j['rules_hash'] as String,
+          stack: (j['stack'] as String?)?.isEmpty ?? true ? null : j['stack'] as String,
+          ipv6: j['ipv6'] == true,
           error: j['ok'] == true ? null : j['error'] as String?,
           stopped: j['stopped'] as String?,
           engine: j['engine'] as String?,
@@ -190,6 +220,9 @@ class TunService {
           owner: (j['owner'] as String?)?.isEmpty ?? true ? null : j['owner'] as String,
           leaseId: (j['lease_id'] as String?)?.isEmpty ?? true ? null : j['lease_id'] as String,
           deploymentId: (j['deployment_id'] as String?)?.isEmpty ?? true ? null : j['deployment_id'] as String,
+          coreInstanceId: (j['core_instance_id'] as String?)?.isEmpty ?? true ? null : j['core_instance_id'] as String,
+          configHash: (j['config_hash'] as String?)?.isEmpty ?? true ? null : j['config_hash'] as String,
+          generation: (j['generation'] as num?)?.toInt() ?? 0,
           capabilities: [for (final c in (j['capabilities'] as List?) ?? const []) '$c'],
         );
 

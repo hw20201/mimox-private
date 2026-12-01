@@ -2,6 +2,8 @@ package svc
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -61,6 +63,42 @@ type Response struct {
 	LeaseID      string   `json:"lease_id,omitempty"`
 	DeploymentID string   `json:"deployment_id,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	// AUD-01 / AUD-05: strict recovery evidence (rules digest, TUN stack/IPv6, core identity, generation).
+	RulesHash      string `json:"rules_hash,omitempty"`
+	Stack          string `json:"stack,omitempty"`
+	IPv6           bool   `json:"ipv6,omitempty"`
+	CoreInstanceID string `json:"core_instance_id,omitempty"`
+	ConfigHash     string `json:"config_hash,omitempty"`
+	Generation     int    `json:"generation,omitempty"`
+}
+
+// HashRules computes a deterministic SHA-256 hex digest of configured process
+// filter rules (excluding dynamic runtime child paths) so Dart startup
+// reconciliation can verify exact rule content, not just rule count (AUD-01).
+func HashRules(rules []Rule) string {
+	if len(rules) == 0 {
+		return ""
+	}
+	type canonicalRule struct {
+		Kind     string `json:"kind"`
+		Pattern  string `json:"pattern"`
+		Action   string `json:"action"`
+		Port     int    `json:"port,omitempty"`
+		Children bool   `json:"children,omitempty"`
+	}
+	canonical := make([]canonicalRule, len(rules))
+	for i, r := range rules {
+		canonical[i] = canonicalRule{
+			Kind:     r.Kind,
+			Pattern:  r.Pattern,
+			Action:   r.Action,
+			Port:     r.Port,
+			Children: r.Children,
+		}
+	}
+	b, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
 
 // Proxifier runs the process proxy without TUN (M6a, core/proxifier on
@@ -316,22 +354,31 @@ func (h *Handler) Handle(r Request) Response {
 	defer h.mu.Unlock()
 	resp := func(err error) Response {
 		out := Response{
-			OK:           err == nil,
-			Running:      h.req != nil,
-			Stopped:      h.stopped,
-			Version:      Version,
-			Build:        BuildVersion,
-			Proxify:      h.preq != nil,
-			Owner:        h.owner,
-			LeaseID:      h.leaseID,
-			DeploymentID: h.deploymentID,
+			OK:             err == nil,
+			Running:        h.req != nil,
+			Stopped:        h.stopped,
+			Version:        Version,
+			Build:          BuildVersion,
+			Proxify:        h.preq != nil,
+			Owner:          h.owner,
+			LeaseID:        h.leaseID,
+			DeploymentID:   h.deploymentID,
+			CoreInstanceID: h.coreInstanceID,
+			ConfigHash:     h.configHash,
 		}
 		if h.req != nil {
 			out.Rules = len(h.req.Rules)
+			out.RulesHash = HashRules(h.req.Rules)
 			out.Only = h.req.Only
+			out.Stack = h.req.Stack
+			if out.Stack == "" {
+				out.Stack = "mixed"
+			}
+			out.IPv6 = h.req.IPv6
 		}
 		if h.preq != nil {
 			out.Rules = len(h.preq.Rules)
+			out.RulesHash = HashRules(h.preq.Rules)
 			out.Stats = h.Proxy.Stats()
 			out.Engine = h.preq.Engine
 			if out.Engine == "" {

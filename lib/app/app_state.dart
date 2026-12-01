@@ -167,6 +167,7 @@ class AppState extends ChangeNotifier {
     bool recovering = false,
     bool? recoveryRequired,
     DeploymentPhase? deploymentPhase,
+    RecoveryVerificationStatus? recoveryStatus,
     String? activeOperationId,
     bool clearOperation = false,
   }) {
@@ -193,6 +194,7 @@ class AppState extends ChangeNotifier {
     runtimeFacts = runtimeFacts.copyWith(
       outcome: nextOutcome,
       deploymentPhase: nextPhase,
+      recoveryStatus: recoveryStatus,
       selectedProfileId: active?.id,
       confirmedProfileId: clearConfirmed ? null : activeDeployment?.profileId,
       confirmedDeploymentId: clearConfirmed ? null : activeDeployment?.deploymentId,
@@ -507,19 +509,30 @@ class AppState extends ChangeNotifier {
       return;
     }
 
-    // Core IS running — perform strict verification of identity, config, sysproxy, TUN, and process filter!
+    // Core IS running — perform strict AUD-01 evidence verification across ALL 11 checks!
     final mismatches = <String>[];
     var identityFailed = false;
+    var ownershipUnknown = false;
 
-    // 3. Core instance identity check
-    if (rec.coreInstanceId != null && rec.coreInstanceId!.isNotEmpty && core.instanceId != rec.coreInstanceId) {
+    // 1 & 2. Deployment ID & Core instance identity check (missing coreInstanceId is FAIL, never skipped!)
+    if (rec.deploymentId.isEmpty) {
+      identityFailed = true;
+      mismatches.add('persisted deploymentId missing');
+    }
+    if (rec.coreInstanceId == null || rec.coreInstanceId!.isEmpty) {
+      identityFailed = true;
+      mismatches.add('persisted coreInstanceId missing');
+    } else if (core.instanceId == null || core.instanceId!.isEmpty || core.instanceId != rec.coreInstanceId) {
       identityFailed = true;
       mismatches.add('core instance mismatch (expected ${rec.coreInstanceId}, got ${core.instanceId})');
     }
 
-    // Config digest check
+    // 3 & 4. Applied config path existence & SHA-256 digest check (missing configRelPath is FAIL, never skipped!)
     String? verifiedYaml;
-    if (rec.configRelPath != null) {
+    if (rec.configRelPath == null || rec.configRelPath!.isEmpty) {
+      identityFailed = true;
+      mismatches.add('persisted configRelPath missing');
+    } else {
       final f = File('${dataDir.path}/${rec.configRelPath}');
       if (await f.exists()) {
         final content = await f.readAsString();
@@ -533,6 +546,29 @@ class AppState extends ChangeNotifier {
       } else {
         identityFailed = true;
         mismatches.add('applied config file missing (${rec.configRelPath})');
+      }
+    }
+
+    // 5. Catalog epoch strict comparison against current DB catalogEpoch
+    final currentEpoch = session.catalogEpoch;
+    if (rec.catalogEpoch == null || rec.catalogEpoch!.isEmpty) {
+      identityFailed = true;
+      mismatches.add('persisted catalogEpoch missing');
+    } else if (rec.catalogEpoch != currentEpoch) {
+      identityFailed = true;
+      mismatches.add('catalogEpoch mismatch (persisted ${rec.catalogEpoch} != current $currentEpoch)');
+    }
+
+    // 11. Core instance health verification
+    if (!identityFailed) {
+      final health = await core.verifyHealth(
+        expectedInstanceId: rec.coreInstanceId,
+        expectedDeploymentId: rec.deploymentId,
+        expectedConfigHash: rec.contentHash,
+      );
+      if (!health.healthy) {
+        identityFailed = true;
+        mismatches.add('core health verification failed: ${health.error ?? 'unhealthy'}');
       }
     }
 
@@ -595,7 +631,7 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    // 5 & 6. TUN & process filter consistency check
+    // 6, 7, 8, 9, 10. TUN owner, leaseId, deploymentId, processFilterHash, stack, IPv6 strict check
     ResourceFact takeoverFact = const ResourceFact(
       resource: 'takeover',
       requested: false,
@@ -611,24 +647,75 @@ class AppState extends ChangeNotifier {
       final wantTun = rec.tunMode == 'tun';
       final wantProxify = rec.tunMode == 'proxify';
       if (wantTun || wantProxify) {
-        final modeOk = wantTun
-            ? (tunStatus.installed && tunStatus.running && !tunStatus.only)
-            : (tunStatus.installed && (tunStatus.proxify || (tunStatus.running && tunStatus.only)));
-        final depOk = !tunStatus.ownershipProvable ||
-            tunStatus.deploymentId == null ||
-            tunStatus.deploymentId == rec.deploymentId;
-        final rulesOk = !rec.processFilterEnabled || tunStatus.rules == rec.processFilterRuleCount;
-        if (modeOk && depOk && rulesOk) {
-          takeoverFact = const ResourceFact(
-            resource: 'takeover',
-            requested: true,
-            observed: ResourceState.on,
-            source: 'startup_verify',
-          );
+        if (!tunStatus.installed) {
+          mismatches.add('TUN service not installed (want ${rec.tunMode})');
+        } else if (!tunStatus.ownershipProvable) {
+          // Legacy v5 service cannot prove ownership: NEVER claim Active, NEVER stop!
+          ownershipUnknown = true;
+          mismatches.add('TUN service v${tunStatus.version} does not support ownership verification');
         } else {
+          final modeOk = wantTun
+              ? (tunStatus.running && !tunStatus.only)
+              : (tunStatus.proxify || (tunStatus.running && tunStatus.only));
+          final depOk = tunStatus.deploymentId != null &&
+              tunStatus.deploymentId!.isNotEmpty &&
+              tunStatus.deploymentId == rec.deploymentId;
+          final ownerOk = rec.tunOwner != null &&
+              rec.tunOwner!.isNotEmpty &&
+              tunStatus.owner != null &&
+              tunStatus.owner == rec.tunOwner;
+          final leaseOk = rec.tunLeaseId != null &&
+              rec.tunLeaseId!.isNotEmpty &&
+              tunStatus.leaseId != null &&
+              tunStatus.leaseId == rec.tunLeaseId;
+          final wantStack = rec.tunStack ?? 'mixed';
+          final stackOk = !wantTun || (tunStatus.stack != null && tunStatus.stack == wantStack);
+          final ipv6Ok = !wantTun || (tunStatus.ipv6 == rec.tunIpv6);
+          final rulesCountOk = !rec.processFilterEnabled || tunStatus.rules == rec.processFilterRuleCount;
+          final rulesHashOk = !rec.processFilterEnabled ||
+              (rec.processFilterHash != null &&
+                  rec.processFilterHash!.isNotEmpty &&
+                  tunStatus.rulesHash != null &&
+                  tunStatus.rulesHash == rec.processFilterHash);
+
           if (!modeOk) mismatches.add('TUN/proxify mode mismatch (want ${rec.tunMode})');
-          if (!depOk) mismatches.add('TUN deploymentId mismatch (${tunStatus.deploymentId} != ${rec.deploymentId})');
-          if (!rulesOk) mismatches.add('process filter rules mismatch (${tunStatus.rules} != ${rec.processFilterRuleCount})');
+          if (!depOk) {
+            identityFailed = true;
+            mismatches.add('TUN deploymentId mismatch (${tunStatus.deploymentId} != ${rec.deploymentId})');
+          }
+          if (!ownerOk) {
+            ownershipUnknown = true;
+            mismatches.add('TUN owner mismatch (${tunStatus.owner} != ${rec.tunOwner})');
+          }
+          if (!leaseOk) {
+            ownershipUnknown = true;
+            mismatches.add('TUN leaseId mismatch (${tunStatus.leaseId} != ${rec.tunLeaseId})');
+          }
+          if (!stackOk) mismatches.add('TUN stack mismatch (${tunStatus.stack} != $wantStack)');
+          if (!ipv6Ok) mismatches.add('TUN ipv6 mismatch (${tunStatus.ipv6} != ${rec.tunIpv6})');
+          if (!rulesCountOk) mismatches.add('process filter rule count mismatch (${tunStatus.rules} != ${rec.processFilterRuleCount})');
+          if (!rulesHashOk) {
+            mismatches.add('process filter rule hash mismatch (${tunStatus.rulesHash} != ${rec.processFilterHash})');
+          }
+
+          if (modeOk && depOk && ownerOk && leaseOk && stackOk && ipv6Ok && rulesCountOk && rulesHashOk) {
+            takeoverFact = const ResourceFact(
+              resource: 'takeover',
+              requested: true,
+              observed: ResourceState.on,
+              source: 'startup_verify',
+            );
+          } else {
+            takeoverFact = ResourceFact(
+              resource: 'takeover',
+              requested: true,
+              observed: ResourceState.unknown,
+              source: 'startup_verify',
+              reason: mismatches.last,
+            );
+          }
+        }
+        if (mismatches.isNotEmpty && takeoverFact.observed != ResourceState.unknown) {
           takeoverFact = ResourceFact(
             resource: 'takeover',
             requested: true,
@@ -638,18 +725,25 @@ class AppState extends ChangeNotifier {
           );
         }
       } else if (tunStatus.running || tunStatus.proxify) {
-        mismatches.add('unexpected TUN/proxify running');
-        takeoverFact = const ResourceFact(
+        if (!tunStatus.ownershipProvable ||
+            (tunStatus.owner != null && tunStatus.owner != session.scope) ||
+            (tunStatus.leaseId != null && tunStatus.leaseId != session.instanceId)) {
+          ownershipUnknown = true;
+          mismatches.add('unowned or foreign TUN/proxify running (owner=${tunStatus.owner}, lease=${tunStatus.leaseId})');
+        } else {
+          mismatches.add('unexpected TUN/proxify running');
+        }
+        takeoverFact = ResourceFact(
           resource: 'takeover',
           requested: false,
           observed: ResourceState.unknown,
           source: 'startup_verify',
-          reason: 'unexpected takeover active',
+          reason: mismatches.last,
         );
       }
     }
 
-    // 7. Decide final startup state: Active ONLY if every check passed!
+    // 7. Decide final startup state: Verified Active ONLY if every check passed!
     if (mismatches.isEmpty && activeRecoveryBarrier == null) {
       // Rebuild in-memory ActiveDeployment from verified persisted evidence
       GenResult restoredGen = GenResult();
@@ -663,11 +757,11 @@ class AppState extends ChangeNotifier {
         planId: rec.planId,
         profileId: rec.profileId,
         soloNode: rec.soloNode,
-        configYaml: verifiedYaml ?? restoredGen.yaml ?? '',
+        configYaml: verifiedYaml!,
         contentHash: rec.contentHash,
         configRelPath: rec.configRelPath,
         configVersion: rec.configVersion,
-        coreInstanceId: rec.coreInstanceId ?? core.instanceId,
+        coreInstanceId: rec.coreInstanceId,
         gen: restoredGen,
         managed: settings.managed,
         confirmedAt: DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs),
@@ -690,6 +784,7 @@ class AppState extends ChangeNotifier {
         takeoverFact: takeoverFact,
         errors: const [],
         deploymentPhase: DeploymentPhase.active,
+        recoveryStatus: RecoveryVerificationStatus.verifiedActive,
       );
       onDeploymentPhase?.call(DeploymentPhase.active);
       return;
@@ -732,8 +827,31 @@ class AppState extends ChangeNotifier {
         errors: recoveryErrors,
         recoveryRequired: true,
         deploymentPhase: DeploymentPhase.recoveryRequired,
+        recoveryStatus: ownershipUnknown
+            ? RecoveryVerificationStatus.ownershipUnknown
+            : RecoveryVerificationStatus.recoveryRequired,
       );
       onDeploymentPhase?.call(DeploymentPhase.recoveryRequired);
+    } else if (ownershipUnknown) {
+      await deploymentStore.save(rec.copyWith(phase: DeploymentPhase.degraded));
+      _updateRuntimeFacts(
+        coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_verify_ownership_unknown'),
+        localProxyFact: const ResourceFact(resource: 'localProxy', requested: true, observed: ResourceState.on, source: 'startup_verify_ownership_unknown'),
+        systemProxyFact: sysFact,
+        takeoverFact: takeoverFact,
+        errors: [
+          StructuredRuntimeError(
+            stage: 'verify',
+            resource: 'takeover',
+            code: 'TUN_OWNERSHIP_UNKNOWN',
+            message: lastError!,
+            userAction: 'reapply',
+          ),
+        ],
+        deploymentPhase: DeploymentPhase.degraded,
+        recoveryStatus: RecoveryVerificationStatus.ownershipUnknown,
+      );
+      onDeploymentPhase?.call(DeploymentPhase.degraded);
     } else {
       await deploymentStore.save(rec.copyWith(phase: DeploymentPhase.degraded));
       _updateRuntimeFacts(
@@ -751,6 +869,7 @@ class AppState extends ChangeNotifier {
           ),
         ],
         deploymentPhase: DeploymentPhase.degraded,
+        recoveryStatus: RecoveryVerificationStatus.degraded,
       );
       onDeploymentPhase?.call(DeploymentPhase.degraded);
     }
@@ -832,7 +951,8 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Stops an orphan TUN/proxify left running when the user core died (P1-01).
+  /// Stops an orphan TUN/proxify left running when the user core died (P1-01 / AUD-01).
+  /// NEVER stops a TUN whose ownership cannot be strictly proven to match [rec].
   Future<bool> _recoverOrphanTunOnStartup(
     PersistedDeploymentRecord rec,
     List<StructuredRuntimeError> recoveryErrors,
@@ -841,11 +961,61 @@ class AppState extends ChangeNotifier {
     try {
       tunStatus = await tunService.status();
       if (!tunStatus.installed || (!tunStatus.running && !tunStatus.proxify)) return true;
-      final otherOwner = tunStatus.owner != null && rec.tunOwner != null && tunStatus.owner != rec.tunOwner;
-      if (otherOwner) return true;
+      if (!tunStatus.ownershipProvable) {
+        final why = 'legacy TUN service v${tunStatus.version} cannot prove ownership; refusing to stop';
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'takeover',
+          code: 'TUN_OWNERSHIP_UNPROVABLE',
+          message: why,
+          userAction: 'verify_recovery',
+        ));
+        _updateRuntimeFacts(
+          takeoverFact: ResourceFact(
+            resource: 'takeover',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'startup_orphan_tun',
+            reason: why,
+          ),
+          errors: recoveryErrors,
+          recoveryStatus: RecoveryVerificationStatus.ownershipUnknown,
+        );
+        return false;
+      }
+      final provablyOurs = rec.tunOwner != null &&
+          rec.tunOwner!.isNotEmpty &&
+          rec.tunLeaseId != null &&
+          rec.tunLeaseId!.isNotEmpty &&
+          tunStatus.owner == rec.tunOwner &&
+          tunStatus.leaseId == rec.tunLeaseId &&
+          tunStatus.deploymentId == rec.deploymentId;
+      if (!provablyOurs) {
+        final why =
+            'running TUN belongs to another session or unverified deployment (owner=${tunStatus.owner}, lease=${tunStatus.leaseId}, dep=${tunStatus.deploymentId}); refusing to stop';
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'takeover',
+          code: 'TUN_OWNERSHIP_UNKNOWN',
+          message: why,
+          userAction: 'verify_recovery',
+        ));
+        _updateRuntimeFacts(
+          takeoverFact: ResourceFact(
+            resource: 'takeover',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'startup_orphan_tun',
+            reason: why,
+          ),
+          errors: recoveryErrors,
+          recoveryStatus: RecoveryVerificationStatus.ownershipUnknown,
+        );
+        return false;
+      }
       tunStatus = tunStatus.proxify
-          ? await tunService.stopProxify(owner: rec.tunOwner ?? session.scope, leaseId: rec.tunLeaseId ?? session.instanceId)
-          : await tunService.stop(owner: rec.tunOwner ?? session.scope, leaseId: rec.tunLeaseId ?? session.instanceId);
+          ? await tunService.stopProxify(owner: rec.tunOwner!, leaseId: rec.tunLeaseId!)
+          : await tunService.stop(owner: rec.tunOwner!, leaseId: rec.tunLeaseId!);
       if (tunStatus.running || tunStatus.proxify || tunStatus.error != null) {
         final why = tunStatus.error ?? 'orphan TUN still active';
         activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -1687,6 +1857,9 @@ class AppState extends ChangeNotifier {
         clearSysproxyPort: _sysProxyPort == null,
         sysproxyPreTakeover: afterSys?.original ?? persistedDeployment!.sysproxyPreTakeover,
         processFilterRuleCount: tunStatus.running || tunStatus.proxify ? tunStatus.rules : tunRules.length,
+        processFilterHash: (tunStatus.running || tunStatus.proxify)
+            ? (_lastAppliedRulesHash ?? tunStatus.rulesHash ?? persistedDeployment!.processFilterHash)
+            : persistedDeployment!.processFilterHash,
         recoveryEvidence: {
           if (afterSys != null) 'sysproxyClass': afterSys.classification,
           'tunRunning': tunStatus.running,
@@ -1751,6 +1924,7 @@ class AppState extends ChangeNotifier {
   final bool? _tunSupportedOverride;
   final _tunPorts = TunPorts();
   TunStatus tunStatus = TunStatus.notInstalled;
+  String? _lastAppliedRulesHash;
 
   bool get _tunSupported => _tunSupportedOverride ?? TunService.supported;
 
@@ -1861,6 +2035,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     final svcRulesList = [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)];
+    _lastAppliedRulesHash = hashTunRules(svcRulesList);
     final dep = activeDeployment;
     final desktop = core is DesktopCore ? core as DesktopCore : null;
     if (desktop != null && dep != null) {

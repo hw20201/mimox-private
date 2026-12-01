@@ -90,6 +90,22 @@ abstract class CoreController {
   /// or null when idle or unavailable (P1-01 / P1-03 / P1-05).
   String? get instanceId => null;
 
+  /// Verifies that the currently running core instance is healthy and matches
+  /// the expected identity, deployment ID, and config digest (AUD-01 / AUD-06).
+  Future<({bool healthy, String? error})> verifyHealth({
+    String? expectedInstanceId,
+    String? expectedDeploymentId,
+    String? expectedConfigHash,
+  }) async {
+    if (!isRunning) return (healthy: false, error: 'core is not running');
+    if (expectedInstanceId != null && expectedInstanceId.isNotEmpty) {
+      if (instanceId == null || instanceId != expectedInstanceId) {
+        return (healthy: false, error: 'core instance mismatch (expected $expectedInstanceId, got $instanceId)');
+      }
+    }
+    return (healthy: true, error: null);
+  }
+
   /// Tools request (core/tools/call.go): script override, backup seal/open.
   /// Returns the decoded response; `error` is set on failure.
   Future<Map<String, Object?>> call(Map<String, Object?> request);

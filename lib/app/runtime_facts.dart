@@ -77,6 +77,16 @@ enum SessionOutcome {
   recoveryRequired,
 }
 
+/// Explicit classification of startup ActiveDeployment recovery verification (AUD-01).
+enum RecoveryVerificationStatus {
+  idle,
+  verifiedActive,
+  recovering,
+  recoveryRequired,
+  degraded,
+  ownershipUnknown,
+}
+
 /// Structured runtime error with stage, resource, stable code, retryability,
 /// and optional user-facing next action (runtime-contract §3, coding-standards §5).
 class StructuredRuntimeError {
@@ -287,6 +297,7 @@ class RuntimeFactsSnapshot {
   const RuntimeFactsSnapshot({
     required this.outcome,
     this.deploymentPhase = DeploymentPhase.idle,
+    this.recoveryStatus = RecoveryVerificationStatus.idle,
     this.selectedProfileId,
     this.confirmedProfileId,
     this.confirmedDeploymentId,
@@ -306,6 +317,7 @@ class RuntimeFactsSnapshot {
   factory RuntimeFactsSnapshot.initial({int? selectedProfileId}) => RuntimeFactsSnapshot(
         outcome: SessionOutcome.idle,
         deploymentPhase: DeploymentPhase.idle,
+        recoveryStatus: RecoveryVerificationStatus.idle,
         selectedProfileId: selectedProfileId,
         core: const ResourceFact(
           resource: 'core',
@@ -341,6 +353,7 @@ class RuntimeFactsSnapshot {
 
   final SessionOutcome outcome;
   final DeploymentPhase deploymentPhase;
+  final RecoveryVerificationStatus recoveryStatus;
   final int? selectedProfileId;
   final int? confirmedProfileId;
   final String? confirmedDeploymentId;
@@ -367,6 +380,7 @@ class RuntimeFactsSnapshot {
   RuntimeFactsSnapshot copyWith({
     SessionOutcome? outcome,
     DeploymentPhase? deploymentPhase,
+    RecoveryVerificationStatus? recoveryStatus,
     int? selectedProfileId,
     int? confirmedProfileId,
     String? confirmedDeploymentId,
@@ -388,6 +402,7 @@ class RuntimeFactsSnapshot {
       RuntimeFactsSnapshot(
         outcome: outcome ?? this.outcome,
         deploymentPhase: deploymentPhase ?? this.deploymentPhase,
+        recoveryStatus: recoveryStatus ?? this.recoveryStatus,
         selectedProfileId: selectedProfileId ?? this.selectedProfileId,
         confirmedProfileId: clearConfirmed ? null : (confirmedProfileId ?? this.confirmedProfileId),
         confirmedDeploymentId: clearConfirmed ? null : (confirmedDeploymentId ?? this.confirmedDeploymentId),
@@ -448,6 +463,7 @@ class RuntimeFactsSnapshot {
   Map<String, Object?> toDiagnosticsJson() => {
         'outcome': outcome.name,
         'deploymentPhase': deploymentPhase.name,
+        'recoveryStatus': recoveryStatus.name,
         if (selectedProfileId != null) 'selectedProfileId': selectedProfileId,
         if (confirmedProfileId != null) 'confirmedProfileId': confirmedProfileId,
         if (confirmedDeploymentId != null) 'confirmedDeploymentId': confirmedDeploymentId,
