@@ -152,4 +152,64 @@ void main() {
     expect((await DeploymentStore(dir).read()).status, DeploymentLoadStatus.missing);
     expect(await RecoveryBarrier(dir).isActive(), isFalse);
   });
+
+  test('AUD-10 DeploymentStateMachine enforces legal transitions, recoveryVerified gate, generation isolation, and post-revoke fencing', () {
+    final fsm = DeploymentStateMachine();
+    expect(fsm.phase, DeploymentPhase.idle);
+
+    // Illegal jump: Idle -> Active, Idle -> Applying, Idle -> Verifying
+    for (final illegal in [DeploymentPhase.active, DeploymentPhase.applying, DeploymentPhase.verifying]) {
+      final res = fsm.transition(illegal, source: 'test', reason: 'illegal_shortcut', generation: 1);
+      expect(res.accepted, isFalse);
+      expect(fsm.phase, DeploymentPhase.idle);
+    }
+
+    // Legal chain: Idle -> Preparing -> Applying -> Verifying -> Active
+    expect(fsm.transition(DeploymentPhase.preparing, source: 'apply', reason: 'prep', generation: 1).accepted, isTrue);
+    expect(fsm.transition(DeploymentPhase.applying, source: 'apply', reason: 'core', generation: 1).accepted, isTrue);
+    expect(fsm.transition(DeploymentPhase.verifying, source: 'apply', reason: 'verify', generation: 1).accepted, isTrue);
+    expect(fsm.transition(DeploymentPhase.active, source: 'apply', reason: 'commit', generation: 1).accepted, isTrue);
+    expect(fsm.phase, DeploymentPhase.active);
+    expect(fsm.history.length, 4);
+
+    // Any phase -> RecoveryRequired is legal
+    expect(
+      fsm.transition(DeploymentPhase.recoveryRequired, source: 'recovery', reason: 'barrier', generation: 2).accepted,
+      isTrue,
+    );
+    expect(fsm.phase, DeploymentPhase.recoveryRequired);
+
+    // RecoveryRequired -> Active / Preparing / Idle (unverified) MUST ALL be rejected!
+    expect(fsm.transition(DeploymentPhase.active, source: 'late', reason: 'try', generation: 2).accepted, isFalse);
+    expect(fsm.transition(DeploymentPhase.preparing, source: 'ui', reason: 'try', generation: 2).accepted, isFalse);
+    expect(
+      fsm.transition(DeploymentPhase.idle, source: 'ui', reason: 'unverified_clear', generation: 2, recoveryVerified: false).accepted,
+      isFalse,
+    );
+    expect(fsm.phase, DeploymentPhase.recoveryRequired);
+
+    // Only verified recovery can return RecoveryRequired -> Idle!
+    expect(
+      fsm.transition(DeploymentPhase.idle, source: 'verify', reason: 'verified_clear', generation: 2, recoveryVerified: true).accepted,
+      isTrue,
+    );
+    expect(fsm.phase, DeploymentPhase.idle);
+
+    // Degraded -> Preparing is legal
+    expect(fsm.transition(DeploymentPhase.degraded, source: 'verify', reason: 'drift', generation: 3).accepted, isTrue);
+    expect(fsm.transition(DeploymentPhase.preparing, source: 'apply', reason: 'retry', generation: 3).accepted, isTrue);
+
+    // Revoke advances generation floor to 4 -> delayed callback from generation 3 MUST be rejected!
+    fsm.advanceGeneration(4, source: 'platform_revoke');
+    final lateApply = fsm.transition(DeploymentPhase.applying, source: 'delayed_cb', reason: 'late_apply', generation: 3);
+    expect(lateApply.accepted, isFalse);
+    expect(lateApply.rejectionReason, contains('stale generation'));
+    expect(fsm.phase, DeploymentPhase.preparing);
+
+    // After revoke transitions to Idle at gen 4, a delayed deploy completion (gen 3 -> Active) is rejected!
+    expect(fsm.transition(DeploymentPhase.idle, source: 'revoke', reason: 'revoked', generation: 4).accepted, isTrue);
+    final lateComplete = fsm.transition(DeploymentPhase.active, source: 'delayed_cb', reason: 'late_active', generation: 3);
+    expect(lateComplete.accepted, isFalse);
+    expect(fsm.phase, DeploymentPhase.idle);
+  });
 }

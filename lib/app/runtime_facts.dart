@@ -74,6 +74,130 @@ enum DeploymentPhase {
   }
 }
 
+/// Immutable audit entry recorded for every accepted [DeploymentStateMachine] transition (AUD-10).
+class DeploymentTransitionRecord {
+  const DeploymentTransitionRecord({
+    required this.from,
+    required this.to,
+    required this.source,
+    required this.reason,
+    required this.generation,
+    required this.timestampMs,
+  });
+
+  final DeploymentPhase from;
+  final DeploymentPhase to;
+  final String source;
+  final String reason;
+  final int generation;
+  final int timestampMs;
+
+  Map<String, Object?> toJson() => {
+        'from': from.name,
+        'to': to.name,
+        'source': source,
+        'reason': reason,
+        'generation': generation,
+        'timestampMs': timestampMs,
+      };
+}
+
+/// Result of attempting a [DeploymentStateMachine.transition] (AUD-10).
+class DeploymentTransitionResult {
+  const DeploymentTransitionResult({
+    required this.accepted,
+    required this.phase,
+    this.rejectionReason,
+  });
+
+  final bool accepted;
+  final DeploymentPhase phase;
+  final String? rejectionReason;
+}
+
+/// Single authoritative enforcement point for [DeploymentPhase] transitions (AUD-10).
+///
+/// Enforces:
+/// - Legal transition graph (`canTransitionTo`)
+/// - `recoveryRequired` cannot jump directly to `active` or `preparing`, and cannot
+///   return to `idle` without explicit `recoveryVerified: true`
+/// - Generation isolation: delayed callbacks carrying a stale generation are rejected
+/// - Bounded audit trail of every transition with explicit `source` and `reason`
+class DeploymentStateMachine {
+  DeploymentStateMachine({DeploymentPhase initial = DeploymentPhase.idle}) : _phase = initial;
+
+  DeploymentPhase _phase;
+  int _generation = 0;
+  final _history = <DeploymentTransitionRecord>[];
+  static const _maxHistory = 64;
+
+  DeploymentPhase get phase => _phase;
+  int get generation => _generation;
+  List<DeploymentTransitionRecord> get history => List<DeploymentTransitionRecord>.unmodifiable(_history);
+
+  /// Advances the generation floor (e.g. immediately on platform `onRevoke`) so
+  /// any late callback from an older generation is rejected by [transition].
+  void advanceGeneration(int nextGeneration, {required String source}) {
+    if (nextGeneration > _generation) {
+      _generation = nextGeneration;
+    }
+  }
+
+  /// Attempts to transition from [phase] to [next]. Returns `accepted: false`
+  /// without mutating state whenever the transition violates FSM rules,
+  /// lacks verification out of `recoveryRequired`, or carries a stale [generation].
+  DeploymentTransitionResult transition(
+    DeploymentPhase next, {
+    required String source,
+    required String reason,
+    int? generation,
+    bool recoveryVerified = false,
+  }) {
+    if (generation != null && generation < _generation) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason: 'stale generation $generation < $_generation (source=$source)',
+      );
+    }
+    if (_phase == DeploymentPhase.recoveryRequired &&
+        next == DeploymentPhase.idle &&
+        !recoveryVerified) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason: 'cannot leave recoveryRequired to idle without verified recovery (source=$source)',
+      );
+    }
+    if (!_phase.canTransitionTo(next)) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason: 'illegal deployment phase transition ${_phase.name} -> ${next.name} (source=$source)',
+      );
+    }
+    final prev = _phase;
+    if (generation != null && generation > _generation) {
+      _generation = generation;
+    }
+    _phase = next;
+    if (prev != next) {
+      _history.add(DeploymentTransitionRecord(
+        from: prev,
+        to: next,
+        source: source,
+        reason: reason,
+        generation: _generation,
+        timestampMs: DateTime.now().millisecondsSinceEpoch,
+      ));
+      while (_history.length > _maxHistory) {
+        _history.removeAt(0);
+      }
+    }
+    return DeploymentTransitionResult(accepted: true, phase: _phase);
+  }
+}
+
 /// Overall session outcome derived from observed resource facts (runtime-contract §3).
 enum SessionOutcome {
   idle,

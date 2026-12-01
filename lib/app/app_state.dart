@@ -154,7 +154,16 @@ class AppState extends ChangeNotifier {
 
   String _nextOpId() => 'op-${++_opSeq}';
 
+  /// Single authoritative deployment state machine enforcing legal phase
+  /// transitions, recovery verification gates, and generation fencing (AUD-10).
+  final deploymentStateMachine = DeploymentStateMachine();
+
+  List<DeploymentTransitionRecord> get deploymentTransitions => deploymentStateMachine.history;
+
   /// Recomputes [runtimeFacts] from the latest confirmed per-resource facts.
+  /// All [DeploymentPhase] mutations are strictly enforced through
+  /// [deploymentStateMachine]; illegal transitions or stale generations are
+  /// rejected and never overwrite the current phase (AUD-10).
   void _updateRuntimeFacts({
     ResourceFact? coreFact,
     ResourceFact? xrayFact,
@@ -171,6 +180,10 @@ class AppState extends ChangeNotifier {
     RecoveryVerificationStatus? recoveryStatus,
     String? activeOperationId,
     bool clearOperation = false,
+    String phaseSource = 'runtime_facts',
+    String phaseReason = 'recompute',
+    int? phaseGeneration,
+    bool recoveryVerified = false,
   }) {
     final nextCore = coreFact ?? runtimeFacts.core;
     final nextXray = xrayFact ?? runtimeFacts.xray;
@@ -189,12 +202,22 @@ class AppState extends ChangeNotifier {
       recoveryRequired: needsRecovery,
       hasError: nextErrors.isNotEmpty,
     );
-    final nextPhase = needsRecovery
+    final requestedPhase = needsRecovery
         ? DeploymentPhase.recoveryRequired
         : (deploymentPhase ?? RuntimeFactsSnapshot.phaseForOutcome(nextOutcome));
+    deploymentStateMachine.transition(
+      requestedPhase,
+      source: phaseSource,
+      reason: phaseReason,
+      generation: phaseGeneration,
+      recoveryVerified: recoveryVerified,
+    );
+    final effectivePhase = deploymentStateMachine.phase;
     runtimeFacts = runtimeFacts.copyWith(
-      outcome: nextOutcome,
-      deploymentPhase: nextPhase,
+      outcome: effectivePhase == DeploymentPhase.recoveryRequired
+          ? SessionOutcome.recoveryRequired
+          : nextOutcome,
+      deploymentPhase: effectivePhase,
       recoveryStatus: recoveryStatus,
       selectedProfileId: active?.id,
       confirmedProfileId: clearConfirmed ? null : activeDeployment?.profileId,
@@ -809,6 +832,8 @@ class AppState extends ChangeNotifier {
       connectedSince ??= DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs);
       persistedDeployment = rec.copyWith(phase: DeploymentPhase.active);
       await deploymentStore.save(persistedDeployment!);
+      // Legal FSM path: idle -> recovering -> active on verified startup reconciliation (AUD-10).
+      _setDeploymentPhase(DeploymentPhase.recovering, source: 'startup_reconcile', reason: 'verified_snapshot_restore');
       _updateRuntimeFacts(
         coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_restored'),
         xrayFact: ResourceFact(
@@ -823,8 +848,10 @@ class AppState extends ChangeNotifier {
         errors: const [],
         deploymentPhase: DeploymentPhase.active,
         recoveryStatus: RecoveryVerificationStatus.verifiedActive,
+        phaseSource: 'startup_reconcile',
+        phaseReason: 'all_evidences_verified',
       );
-      onDeploymentPhase?.call(DeploymentPhase.active);
+      onDeploymentPhase?.call(deploymentStateMachine.phase);
       return;
     }
 
@@ -1088,9 +1115,51 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void _setDeploymentPhase(DeploymentPhase phase) {
-    _updateRuntimeFacts(deploymentPhase: phase);
-    onDeploymentPhase?.call(phase);
+  bool _setDeploymentPhase(
+    DeploymentPhase phase, {
+    String source = 'app_state',
+    String reason = 'transition',
+    int? generation,
+    bool recoveryVerified = false,
+  }) {
+    final res = deploymentStateMachine.transition(
+      phase,
+      source: source,
+      reason: reason,
+      generation: generation,
+      recoveryVerified: recoveryVerified,
+    );
+    if (!res.accepted) return false;
+    runtimeFacts = runtimeFacts.copyWith(
+      deploymentPhase: res.phase,
+      outcome: res.phase == DeploymentPhase.recoveryRequired ? SessionOutcome.recoveryRequired : null,
+    );
+    onDeploymentPhase?.call(res.phase);
+    return true;
+  }
+
+  /// Test-visible gateway to verify that illegal phase transitions and stale
+  /// generation callbacks are rejected by [deploymentStateMachine] (AUD-10).
+  @visibleForTesting
+  DeploymentTransitionResult attemptDeploymentPhaseTransition(
+    DeploymentPhase phase, {
+    required String source,
+    required String reason,
+    int? generation,
+    bool recoveryVerified = false,
+  }) {
+    final res = deploymentStateMachine.transition(
+      phase,
+      source: source,
+      reason: reason,
+      generation: generation,
+      recoveryVerified: recoveryVerified,
+    );
+    if (res.accepted) {
+      runtimeFacts = runtimeFacts.copyWith(deploymentPhase: res.phase);
+      onDeploymentPhase?.call(res.phase);
+    }
+    return res;
   }
 
   static String? _hashProcessRules(List<ProcessRule> rules) {
@@ -1144,10 +1213,11 @@ class AppState extends ChangeNotifier {
       _detach();
       activeDeployment = null;
       final revokeReqId = 'platform-revoke-${++_cmdReqSeq}';
-      unawaited(session.revoke(
+      final revokeFuture = session.revoke(
         clientId: 'platform',
         requestId: revokeReqId,
         cleanup: (revCtx) async {
+          deploymentStateMachine.advanceGeneration(revCtx.generation, source: 'platform_revoke');
           if (revCtx.isFenced()) {
             return SessionExecResult(
               state: ReceiptState.cancelled,
@@ -1213,7 +1283,9 @@ class AppState extends ChangeNotifier {
             deploymentId: activeDeployment?.deploymentId,
           );
         },
-      ));
+      );
+      deploymentStateMachine.advanceGeneration(session.generation, source: 'platform_revoke');
+      unawaited(revokeFuture);
       notifyListeners();
       return;
     }
@@ -1579,8 +1651,10 @@ class AppState extends ChangeNotifier {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final pendingDeployId = 'dep-$nowMs-$opId';
 
-    // Phase 1: Preparing (no unauthorized OS side effects yet — audit §6 / P1-01).
-    _setDeploymentPhase(DeploymentPhase.preparing);
+    // Phase 1: Preparing (no unauthorized OS side effects yet — audit §6 / P1-01 / AUD-10).
+    if (!_setDeploymentPhase(DeploymentPhase.preparing, source: 'apply', reason: 'prepare', generation: ctx?.generation)) {
+      return false;
+    }
     final preSysproxy = core.supportsSystemProxy ? await core.inspectSystemProxy() : SystemProxyResult.noop;
     final meta = await repo.catalogMeta();
     final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
@@ -1623,7 +1697,9 @@ class AppState extends ChangeNotifier {
     final applyingRecord = preparingRecord.copyWith(phase: DeploymentPhase.applying);
     persistedDeployment = applyingRecord;
     await deploymentStore.save(applyingRecord);
-    _setDeploymentPhase(DeploymentPhase.applying);
+    if (!_setDeploymentPhase(DeploymentPhase.applying, source: 'apply', reason: 'apply_core', generation: ctx?.generation)) {
+      return false;
+    }
 
     final out = await applier.apply(
       p.id,
@@ -1850,7 +1926,9 @@ class AppState extends ChangeNotifier {
       );
       persistedDeployment = verifyingRecord;
       await deploymentStore.save(verifyingRecord);
-      _setDeploymentPhase(DeploymentPhase.verifying);
+      if (!_setDeploymentPhase(DeploymentPhase.verifying, source: 'apply', reason: 'verify_resources', generation: ctx?.generation)) {
+        return false;
+      }
     }
 
     final wantsXray = out.gen?.xrayPlugin != null;
@@ -1934,7 +2012,9 @@ class AppState extends ChangeNotifier {
         return false;
       }
     }
-    _setDeploymentPhase(finalPhase);
+    if (!_setDeploymentPhase(finalPhase, source: 'apply', reason: 'commit_final_phase', generation: ctx?.generation)) {
+      return false;
+    }
     if (finalPhase == DeploymentPhase.active || finalPhase == DeploymentPhase.degraded) {
       session.startLeaseHeartbeat(
         expectedGeneration: ctx?.generation,
@@ -3809,6 +3889,9 @@ class AppState extends ChangeNotifier {
             clearOperation: true,
             recoveryRequired: false,
             deploymentPhase: DeploymentPhase.idle,
+            phaseSource: 'restore',
+            phaseReason: 'restore_verified_clean',
+            recoveryVerified: true,
           );
         } catch (e) {
           // NEVER drop the recovery barrier on restore failure!
@@ -3972,6 +4055,10 @@ class AppState extends ChangeNotifier {
     if (core is AndroidCore) {
       await (core as AndroidCore).setRestoreBarrier(false);
     }
+    final verifiedTarget = core.isRunning && activeDeployment != null ? DeploymentPhase.active : DeploymentPhase.idle;
+    if (verifiedTarget == DeploymentPhase.active) {
+      _setDeploymentPhase(DeploymentPhase.recovering, source: 'verify_recovery', reason: 'recovery_verified');
+    }
     _updateRuntimeFacts(
       systemProxyFact: core.supportsSystemProxy
           ? const ResourceFact(
@@ -3991,7 +4078,10 @@ class AppState extends ChangeNotifier {
           : null,
       errors: const [],
       recoveryRequired: false,
-      deploymentPhase: core.isRunning && activeDeployment != null ? DeploymentPhase.active : DeploymentPhase.idle,
+      deploymentPhase: verifiedTarget,
+      phaseSource: 'verify_recovery',
+      phaseReason: 'barrier_cleared_verified',
+      recoveryVerified: true,
     );
     notifyListeners();
     return true;
