@@ -17,6 +17,20 @@ class DesktopCore extends CoreController {
   Process? _proc;
   TcpEndpoint? _endpoint;
   String? _instanceId;
+  String? _healthAddr;
+
+  /// Authenticated loopback health address advertised by `mimox-core` (P1-05).
+  String? get healthAddr => _healthAddr;
+
+  /// Bearer secret protecting [healthAddr] (P1-05).
+  String? get healthSecret => _endpoint?.secret;
+
+  /// Updates the active deployment ID & config digest advertised on `/health` (P1-05).
+  void updateHealthMetadata({required String deploymentId, required String configHash}) {
+    final p = _proc;
+    if (p == null) return;
+    p.stdin.writeln('META $deploymentId $configHash');
+  }
   // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
   /// Reloads waiting for their reply, by request id (review 0.7.5 #9).
   final _replies = <int, Completer<String?>>{};
@@ -71,15 +85,23 @@ class DesktopCore extends CoreController {
       await cfg.writeAsString(req.configYaml);
 
       final secret = _randomSecret();
+      final instId = 'desktop-${DateTime.now().millisecondsSinceEpoch}-${secret.substring(0, 8)}';
       final proc = await Process.start(_coreExe(), [
-        'run', '-home', home.path, '-config', cfg.path, '-controller', '127.0.0.1:0', '-secret', secret,
+        'run', '-home', home.path, '-config', cfg.path, '-controller', '127.0.0.1:0', '-secret', secret, '-instance-id', instId,
       ]);
       _proc = proc;
+      _healthAddr = null;
 
       final ready = Completer<String>();
       final stderrTail = <String>[];
       proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         if (!ready.isCompleted) {
+          if (line.startsWith('HEALTH ')) {
+            final parts = line.substring(7).trim().split(RegExp(r'\s+'));
+            if (parts.isNotEmpty) _healthAddr = parts[0];
+            if (parts.length >= 2) _instanceId = parts[1];
+            return;
+          }
           if (line.startsWith('READY ')) ready.complete(line.substring(6).trim());
           if (line.startsWith('ERROR ')) ready.completeError(line.substring(6));
           return;
@@ -100,6 +122,7 @@ class DesktopCore extends CoreController {
         _proc = null;
         _endpoint = null;
         _instanceId = null;
+        _healthAddr = null;
         if (!ready.isCompleted) ready.completeError('core exited with code $code');
         // Reloads still waiting belong to this process: answer them now, so
         // the next process's first reply is not taken by one of them
@@ -114,13 +137,14 @@ class DesktopCore extends CoreController {
       final addr = await ready.future.timeout(const Duration(seconds: 15));
       final i = addr.lastIndexOf(':');
       _endpoint = TcpEndpoint(addr.substring(0, i), int.parse(addr.substring(i + 1)), secret);
-      _instanceId = 'desktop-${proc.pid}-${secret.substring(0, 8)}';
+      _instanceId ??= instId;
       _emit(const CoreStatus(CoreState.running));
       return true;
     } catch (e) {
       _proc?.kill();
       _proc = null;
       _instanceId = null;
+      _healthAddr = null;
       _emit(CoreStatus(CoreState.error, error: '$e'));
       return true;
     }
@@ -134,6 +158,7 @@ class DesktopCore extends CoreController {
     _proc = null;
     _endpoint = null;
     _instanceId = null;
+    _healthAddr = null;
     for (final c in _replies.values) {
       if (!c.isCompleted) c.complete('core stopped');
     }

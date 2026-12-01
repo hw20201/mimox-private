@@ -20,15 +20,20 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/sirupsen/logrus"
@@ -94,6 +99,8 @@ func cmdRun(args []string) error {
 	secret := fs.String("secret", "", "controller secret (required)")
 	tun := fs.Bool("tun", false, "keep the config's tun section (service mode)")
 	xray := fs.String("xray", "", "Xray plugin executable (default: xray.exe next to mimox-core)")
+	instID := fs.String("instance-id", "", "optional core instance identity for authenticated watchdog")
+	depID := fs.String("deployment-id", "", "optional active deployment id for authenticated watchdog")
 	_ = fs.Parse(args)
 	if *xray == "" {
 		*xray = defaultXray()
@@ -119,6 +126,48 @@ func cmdRun(args []string) error {
 	}, buf); err != nil {
 		return err
 	}
+
+	// P1-05: Start authenticated loopback health endpoint so mimox-svc watchdog
+	// verifies Bearer secret, instance_id, deployment_id, config_hash, and engine.Running().
+	var metaMu sync.RWMutex
+	curInstID := *instID
+	if curInstID == "" {
+		curInstID = fmt.Sprintf("core-%d", os.Getpid())
+	}
+	curDepID := *depID
+	sum := sha256.Sum256(buf)
+	curCfgHash := hex.EncodeToString(sum[:])
+
+	healthLn, healthErr := net.Listen("tcp", "127.0.0.1:0")
+	var healthSrv *http.Server
+	if healthErr == nil {
+		mux := http.NewServeMux()
+		expectedAuth := "Bearer " + *secret
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+			if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte(expectedAuth)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			metaMu.RLock()
+			payload := map[string]any{
+				"ok":            engine.Running(),
+				"app":           "mimox-core",
+				"running":       engine.Running(),
+				"instance_id":   curInstID,
+				"deployment_id": curDepID,
+				"config_hash":   curCfgHash,
+				"pid":           os.Getpid(),
+			}
+			metaMu.RUnlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(payload)
+		})
+		healthSrv = &http.Server{Handler: mux}
+		go func() { _ = healthSrv.Serve(healthLn) }()
+		if *instID != "" {
+			fmt.Printf("HEALTH %s %s\n", healthLn.Addr().String(), curInstID)
+		}
+	}
 	fmt.Println("READY", addr)
 
 	done := make(chan struct{})
@@ -133,21 +182,42 @@ func cmdRun(args []string) error {
 				fmt.Printf("PONG#%s %d\n", strings.TrimSpace(id), os.Getpid())
 				continue
 			}
+			// "META <deploymentId> <configHash>": update authenticated health metadata (P1-05).
+			if rest, ok := strings.CutPrefix(line, "META "); ok {
+				parts := strings.Fields(rest)
+				metaMu.Lock()
+				if len(parts) >= 1 {
+					curDepID = parts[0]
+				}
+				if len(parts) >= 2 {
+					curCfgHash = parts[1]
+				}
+				metaMu.Unlock()
+				continue
+			}
 			// "RELOAD#<id> <path>": the reply carries the id, so the app
 			// matches it to its request even after one timed out.
 			if rest, ok := strings.CutPrefix(line, "RELOAD#"); ok {
 				id, path, _ := strings.Cut(rest, " ")
-				if err := reload(path); err != nil {
+				newHash, err := reloadWithHash(path)
+				if err != nil {
 					fmt.Println("ERROR#"+id, strings.ReplaceAll(err.Error(), "\n", " "))
 				} else {
+					metaMu.Lock()
+					curCfgHash = newHash
+					metaMu.Unlock()
 					fmt.Println("RELOADED#" + id)
 				}
 				continue
 			}
 			if path, ok := strings.CutPrefix(line, "RELOAD "); ok {
-				if err := reload(path); err != nil {
+				newHash, err := reloadWithHash(path)
+				if err != nil {
 					fmt.Println("ERROR", strings.ReplaceAll(err.Error(), "\n", " "))
 				} else {
+					metaMu.Lock()
+					curCfgHash = newHash
+					metaMu.Unlock()
 					fmt.Println("RELOADED")
 				}
 			}
@@ -159,6 +229,9 @@ func cmdRun(args []string) error {
 	select {
 	case <-done:
 	case <-sig:
+	}
+	if healthSrv != nil {
+		_ = healthSrv.Close()
 	}
 	engine.Stop()
 	return nil
@@ -181,12 +254,16 @@ func defaultXray() string {
 	return p
 }
 
-func reload(path string) error {
+func reloadWithHash(path string) (string, error) {
 	buf, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return "", err
 	}
-	return engine.Reload(buf)
+	if err := engine.Reload(buf); err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(buf)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // resolveLoopback refuses non-loopback hosts and turns port 0 into a free port.

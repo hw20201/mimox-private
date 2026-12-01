@@ -217,6 +217,11 @@ class TunService {
     String? owner,
     String? leaseId,
     String? deploymentId,
+    String? healthAddr,
+    String? healthSecret,
+    String? coreInstanceId,
+    String? configHash,
+    int? leaseTtlSec,
   }) async =>
       _status(await _call({
         // M6a: the same parameters run the process proxy without TUN.
@@ -224,6 +229,11 @@ class TunService {
         'owner': ?owner,
         'lease_id': ?leaseId,
         'deployment_id': ?deploymentId,
+        'health_addr': ?healthAddr,
+        'health_secret': ?healthSecret,
+        'core_instance_id': ?coreInstanceId,
+        'config_hash': ?configHash,
+        'lease_ttl_sec': ?leaseTtlSec,
         'tun': {
           'core_port': corePort,
           'user': user,
@@ -234,6 +244,24 @@ class TunService {
           if (only) 'only': true,
           if (proxify) 'engine': 'ndis',
         },
+      }));
+
+  Future<TunStatus> renew({
+    String? owner,
+    String? leaseId,
+    String? deploymentId,
+    String? coreInstanceId,
+    String? configHash,
+    int leaseTtlSec = 60,
+  }) async =>
+      _status(await _call({
+        'cmd': 'renew',
+        'owner': ?owner,
+        'lease_id': ?leaseId,
+        'deployment_id': ?deploymentId,
+        'core_instance_id': ?coreInstanceId,
+        'config_hash': ?configHash,
+        'lease_ttl_sec': leaseTtlSec,
       }));
 
   Future<TunStatus> stop({String? owner, String? leaseId}) async => _status(await _call({

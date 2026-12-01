@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -25,6 +26,12 @@ type Request struct {
 	LeaseID      string `json:"lease_id,omitempty"`
 	DeploymentID string `json:"deployment_id,omitempty"`
 	Force        bool   `json:"force,omitempty"`
+	// P1-05: authenticated watchdog identity, config digest, and lease TTL.
+	HealthAddr     string `json:"health_addr,omitempty"`
+	HealthSecret   string `json:"health_secret,omitempty"`
+	CoreInstanceID string `json:"core_instance_id,omitempty"`
+	ConfigHash     string `json:"config_hash,omitempty"`
+	LeaseTTLSec    int    `json:"lease_ttl_sec,omitempty"`
 }
 
 // Response is one JSON line back.
@@ -82,7 +89,38 @@ type Engine interface {
 const Version = "6"
 
 // ServiceCapabilities advertised by v6+ services in hello/status responses.
-var ServiceCapabilities = []string{"lease", "conflict_arbitration", "mode_exclusion"}
+var ServiceCapabilities = []string{"lease", "conflict_arbitration", "mode_exclusion", "authenticated_watchdog", "lease_expiry"}
+
+// WatchdogTarget captures the authenticated identity and deployment lease
+// verified on every watchdog probe (P1-05).
+type WatchdogTarget struct {
+	CorePort             int
+	SocksUser            string
+	SocksPass            string
+	HealthAddr           string
+	HealthSecret         string
+	ExpectedInstanceID   string
+	ExpectedDeploymentID string
+	ExpectedConfigHash   string
+	LeaseID              string
+	LeaseExpiresAt       time.Time
+}
+
+// CoreHealthPayload is the authenticated JSON response expected from the core's
+// loopback `/health` endpoint (P1-05).
+type CoreHealthPayload struct {
+	OK           bool   `json:"ok"`
+	App          string `json:"app"`
+	Running      bool   `json:"running"`
+	InstanceID   string `json:"instance_id"`
+	DeploymentID string `json:"deployment_id"`
+	ConfigHash   string `json:"config_hash"`
+	PID          int    `json:"pid,omitempty"`
+	Error        string `json:"error,omitempty"`
+}
+
+// ErrLeaseExpired indicates the deployment lease was not renewed before expiry.
+var ErrLeaseExpired = errors.New("deployment lease expired")
 
 // BuildVersion is the MimoX release version this service binary was built with
 // (injected via -ldflags "-X github.com/seweratian/mimox/core/svc.BuildVersion=…").
@@ -93,9 +131,16 @@ type Handler struct {
 	Engine Engine
 	// Proxy is nil where the process proxy is not available.
 	Proxy Proxifier
-	// Dial checks that the user core still listens (watchdog). Tests
-	// replace it.
+	// Dial checks that the user core still listens (legacy fallback watchdog).
+	// Tests may replace it.
 	Dial func(port int) error
+	// HealthCheck verifies authenticated core identity, deployment ID, config
+	// digest, and health status (P1-05). Defaults to defaultWatchdogProbe.
+	HealthCheck func(target WatchdogTarget) error
+	// WatchdogInterval overrides the default 2s watchdog tick (for tests).
+	WatchdogInterval time.Duration
+	// Now overrides time.Now (for deterministic lease-expiry tests).
+	Now func() time.Time
 	// Snapshot lists running processes for rules with Children (nil: not
 	// available, those rules match only the program itself).
 	Snapshot func() ([]Proc, error)
@@ -107,15 +152,131 @@ type Handler struct {
 	// and answers (nil: never).
 	NdisReady func() bool
 
-	kids         *childWatcher
-	mu           sync.Mutex
-	req          *TunRequest
-	preq         *TunRequest // running process proxy
-	owner        string
-	leaseID      string
-	deploymentID string
-	stopped      string
-	stopDog      chan struct{}
+	kids           *childWatcher
+	mu             sync.Mutex
+	req            *TunRequest
+	preq           *TunRequest // running process proxy
+	owner          string
+	leaseID        string
+	deploymentID   string
+	healthAddr     string
+	healthSecret   string
+	coreInstanceID string
+	configHash     string
+	leaseExpiresAt time.Time
+	stopped        string
+	stopDog        chan struct{}
+}
+
+func (h *Handler) now() time.Time {
+	if h.Now != nil {
+		return h.Now()
+	}
+	return time.Now()
+}
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// verifySocks5Auth performs a real RFC 1928 / RFC 1929 SOCKS5 username/password
+// handshake against 127.0.0.1:<port> so an unrelated TCP service on that port
+// cannot impersonate the user's MimoX core (P1-05).
+func verifySocks5Auth(port int, user, pass string) error {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 2*time.Second)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+	if user == "" || pass == "" {
+		return nil
+	}
+	// Offer username/password authentication (0x02).
+	if _, err := c.Write([]byte{0x05, 0x01, 0x02}); err != nil {
+		return fmt.Errorf("socks5 greeting write: %w", err)
+	}
+	var methodResp [2]byte
+	if _, err := io.ReadFull(c, methodResp[:]); err != nil {
+		return fmt.Errorf("socks5 greeting read: %w", err)
+	}
+	if methodResp[0] != 0x05 || methodResp[1] != 0x02 {
+		return fmt.Errorf("socks5 auth method rejected: %x", methodResp)
+	}
+	if len(user) > 255 || len(pass) > 255 {
+		return errors.New("socks5 credentials too long")
+	}
+	authReq := make([]byte, 0, 3+len(user)+len(pass))
+	authReq = append(authReq, 0x01, byte(len(user)))
+	authReq = append(authReq, user...)
+	authReq = append(authReq, byte(len(pass)))
+	authReq = append(authReq, pass...)
+	if _, err := c.Write(authReq); err != nil {
+		return fmt.Errorf("socks5 auth write: %w", err)
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(c, authResp[:]); err != nil {
+		return fmt.Errorf("socks5 auth read: %w", err)
+	}
+	if authResp[0] != 0x01 || authResp[1] != 0x00 {
+		return errors.New("socks5 authentication failed: wrong core instance")
+	}
+	return nil
+}
+
+// VerifyCoreHealth performs authenticated HTTP health & identity verification
+// against the user core's loopback `/health` endpoint (P1-05).
+func VerifyCoreHealth(target WatchdogTarget) error {
+	if !isLoopbackAddr(target.HealthAddr) {
+		return fmt.Errorf("health_addr %q is not loopback", target.HealthAddr)
+	}
+	client := &http.Client{Timeout: 2 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, "http://"+target.HealthAddr+"/health", nil)
+	if err != nil {
+		return err
+	}
+	if target.HealthSecret != "" {
+		req.Header.Set("Authorization", "Bearer "+target.HealthSecret)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("core health unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return fmt.Errorf("core health authentication failed (HTTP %d)", resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("core health unhealthy (HTTP %d)", resp.StatusCode)
+	}
+	var payload CoreHealthPayload
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&payload); err != nil {
+		return fmt.Errorf("invalid core health payload: %w", err)
+	}
+	if payload.App != "mimox-core" {
+		return fmt.Errorf("unexpected service on health endpoint: %q", payload.App)
+	}
+	if !payload.OK || !payload.Running {
+		if payload.Error != "" {
+			return fmt.Errorf("core unhealthy: %s", payload.Error)
+		}
+		return errors.New("core reported unhealthy or not running")
+	}
+	if target.ExpectedInstanceID != "" && payload.InstanceID != target.ExpectedInstanceID {
+		return fmt.Errorf("core instance mismatch: expected %s, got %s", target.ExpectedInstanceID, payload.InstanceID)
+	}
+	if target.ExpectedDeploymentID != "" && payload.DeploymentID != target.ExpectedDeploymentID {
+		return fmt.Errorf("core deployment mismatch: expected %s, got %s", target.ExpectedDeploymentID, payload.DeploymentID)
+	}
+	if target.ExpectedConfigHash != "" && payload.ConfigHash != target.ExpectedConfigHash {
+		return fmt.Errorf("core config digest mismatch: expected %s, got %s", target.ExpectedConfigHash, payload.ConfigHash)
+	}
+	return nil
 }
 
 func defaultDial(port int) error {
@@ -211,6 +372,9 @@ func (h *Handler) Handle(r Request) Response {
 		if h.preq != nil {
 			return resp(errors.New("start: the process proxy is running (stop it first)"))
 		}
+		if r.HealthAddr != "" && !isLoopbackAddr(r.HealthAddr) {
+			return resp(fmt.Errorf("start: health_addr %q must be loopback", r.HealthAddr))
+		}
 		cfg, err := BuildTunConfig(*r.Tun)
 		if err != nil {
 			return resp(err)
@@ -228,9 +392,38 @@ func (h *Handler) Handle(r Request) Response {
 		h.owner = r.Owner
 		h.leaseID = r.LeaseID
 		h.deploymentID = r.DeploymentID
+		h.healthAddr = r.HealthAddr
+		h.healthSecret = r.HealthSecret
+		h.coreInstanceID = r.CoreInstanceID
+		h.configHash = r.ConfigHash
+		if r.LeaseTTLSec > 0 {
+			h.leaseExpiresAt = h.now().Add(time.Duration(r.LeaseTTLSec) * time.Second)
+		} else {
+			h.leaseExpiresAt = time.Time{}
+		}
 		h.stopped = ""
-		h.watch(t.CorePort)
+		h.watch(h.currentTargetLocked(t))
 		h.watchChildren()
+		return resp(nil)
+	case "renew":
+		if h.req == nil && h.preq == nil {
+			return resp(errors.New("renew: no active capture"))
+		}
+		if err := h.checkLease(r, false); err != nil {
+			return resp(err)
+		}
+		if h.deploymentID != "" && r.DeploymentID != "" && r.DeploymentID != h.deploymentID {
+			return resp(fmt.Errorf("renew: deployment mismatch (%s != %s)", r.DeploymentID, h.deploymentID))
+		}
+		if h.coreInstanceID != "" && r.CoreInstanceID != "" && r.CoreInstanceID != h.coreInstanceID {
+			return resp(fmt.Errorf("renew: core instance mismatch (%s != %s)", r.CoreInstanceID, h.coreInstanceID))
+		}
+		if r.ConfigHash != "" {
+			h.configHash = r.ConfigHash
+		}
+		if r.LeaseTTLSec > 0 {
+			h.leaseExpiresAt = h.now().Add(time.Duration(r.LeaseTTLSec) * time.Second)
+		}
 		return resp(nil)
 	case "rules":
 		if h.req == nil {
@@ -270,6 +463,9 @@ func (h *Handler) Handle(r Request) Response {
 		if r.Tun == nil {
 			return resp(errors.New("proxify: no parameters"))
 		}
+		if r.HealthAddr != "" && !isLoopbackAddr(r.HealthAddr) {
+			return resp(fmt.Errorf("proxify: health_addr %q must be loopback", r.HealthAddr))
+		}
 		if err := r.Tun.Validate(); err != nil {
 			return resp(err)
 		}
@@ -290,8 +486,17 @@ func (h *Handler) Handle(r Request) Response {
 		h.owner = r.Owner
 		h.leaseID = r.LeaseID
 		h.deploymentID = r.DeploymentID
+		h.healthAddr = r.HealthAddr
+		h.healthSecret = r.HealthSecret
+		h.coreInstanceID = r.CoreInstanceID
+		h.configHash = r.ConfigHash
+		if r.LeaseTTLSec > 0 {
+			h.leaseExpiresAt = h.now().Add(time.Duration(r.LeaseTTLSec) * time.Second)
+		} else {
+			h.leaseExpiresAt = time.Time{}
+		}
 		h.stopped = ""
-		h.watch(t.CorePort)
+		h.watch(h.currentTargetLocked(t))
 		h.watchChildren()
 		return resp(nil)
 	case "proxify_stop":
@@ -322,7 +527,27 @@ func (h *Handler) stopLocked(why string) {
 	h.owner = ""
 	h.leaseID = ""
 	h.deploymentID = ""
+	h.healthAddr = ""
+	h.healthSecret = ""
+	h.coreInstanceID = ""
+	h.configHash = ""
+	h.leaseExpiresAt = time.Time{}
 	h.stopped = why
+}
+
+func (h *Handler) currentTargetLocked(t TunRequest) WatchdogTarget {
+	return WatchdogTarget{
+		CorePort:             t.CorePort,
+		SocksUser:            t.User,
+		SocksPass:            t.Pass,
+		HealthAddr:           h.healthAddr,
+		HealthSecret:         h.healthSecret,
+		ExpectedInstanceID:   h.coreInstanceID,
+		ExpectedDeploymentID: h.deploymentID,
+		ExpectedConfigHash:   h.configHash,
+		LeaseID:              h.leaseID,
+		LeaseExpiresAt:       h.leaseExpiresAt,
+	}
 }
 
 // watchChildren follows the programs that rules with Children start
@@ -381,22 +606,42 @@ func WithKids(rules []Rule, kids map[int][]string) []Rule {
 	return out
 }
 
-// watch stops the TUN when the user core has not answered for a while:
-// without the core every program would lose the network, so the machine
-// falls back to its normal routing instead (fail open; SPEC §6.5.5 table).
-func (h *Handler) watch(port int) {
+// watch verifies authenticated core identity, deployment binding, config
+// digest, and lease validity on every tick. When the core stops answering,
+// fails authentication/identity verification, or its lease expires, the TUN
+// stops immediately (fail open; SPEC §6.5.5, P1-05).
+func (h *Handler) watch(initial WatchdogTarget) {
 	if h.stopDog != nil {
 		close(h.stopDog)
 	}
 	done := make(chan struct{})
 	h.stopDog = done
-	dial := h.Dial
-	if dial == nil {
-		dial = defaultDial
+	interval := h.WatchdogInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	probe := h.HealthCheck
+	if probe == nil {
+		dial := h.Dial
+		probe = func(target WatchdogTarget) error {
+			if target.HealthAddr != "" {
+				if err := VerifyCoreHealth(target); err != nil {
+					return err
+				}
+				if dial != nil {
+					return dial(target.CorePort)
+				}
+				return verifySocks5Auth(target.CorePort, target.SocksUser, target.SocksPass)
+			}
+			if dial != nil {
+				return dial(target.CorePort)
+			}
+			return verifySocks5Auth(target.CorePort, target.SocksUser, target.SocksPass)
+		}
 	}
 	go func() {
 		misses := 0
-		t := time.NewTicker(2 * time.Second)
+		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
 			select {
@@ -404,7 +649,28 @@ func (h *Handler) watch(port int) {
 				return
 			case <-t.C:
 			}
-			if dial(port) == nil {
+			h.mu.Lock()
+			if h.stopDog != done {
+				h.mu.Unlock()
+				return
+			}
+			target := initial
+			target.LeaseExpiresAt = h.leaseExpiresAt
+			target.ExpectedConfigHash = h.configHash
+			h.mu.Unlock()
+
+			// Lease expiration fails open immediately — never wait for 4 misses (P1-05).
+			if !target.LeaseExpiresAt.IsZero() && h.now().After(target.LeaseExpiresAt) {
+				h.mu.Lock()
+				if h.stopDog == done {
+					h.stopLocked(fmt.Sprintf("%v (deployment %s)", ErrLeaseExpired, target.ExpectedDeploymentID))
+				}
+				h.mu.Unlock()
+				return
+			}
+
+			err := probe(target)
+			if err == nil {
 				misses = 0
 				continue
 			}
@@ -412,7 +678,7 @@ func (h *Handler) watch(port int) {
 			if misses >= 4 {
 				h.mu.Lock()
 				if h.stopDog == done {
-					h.stopLocked(fmt.Sprintf("core on 127.0.0.1:%d stopped answering", port))
+					h.stopLocked(fmt.Sprintf("core on 127.0.0.1:%d failed verification: %v", target.CorePort, err))
 				}
 				h.mu.Unlock()
 				return

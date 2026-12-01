@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:drift/native.dart';
 
 import '../core_bridge/android_core.dart';
+import '../core_bridge/desktop_core.dart';
 import 'demo.dart';
 import '../core_bridge/core_controller.dart';
 import '../core_bridge/mihomo_api.dart';
@@ -1779,6 +1780,36 @@ class AppState extends ChangeNotifier {
   /// Starts, updates or stops the service's TUN to match the settings.
   /// Preserves partial availability (R2): if core is healthy while driver or
   /// service is missing, local proxy stays `on` and takeover reports `unavailable`.
+  Timer? _tunLeaseTimer;
+
+  void _startTunLeaseRenew() {
+    _tunLeaseTimer?.cancel();
+    if (!_tunSupported || demoMode) return;
+    _tunLeaseTimer = Timer.periodic(const Duration(seconds: 20), (_) async {
+      final dep = activeDeployment;
+      if (!core.isRunning || dep == null || !(tunStatus.running || tunStatus.proxify)) {
+        _tunLeaseTimer?.cancel();
+        _tunLeaseTimer = null;
+        return;
+      }
+      try {
+        await tunService.renew(
+          owner: session.scope,
+          leaseId: session.instanceId,
+          deploymentId: dep.deploymentId,
+          coreInstanceId: core.instanceId,
+          configHash: dep.contentHash,
+          leaseTtlSec: 60,
+        );
+      } catch (_) {}
+    });
+  }
+
+  void _stopTunLeaseRenew() {
+    _tunLeaseTimer?.cancel();
+    _tunLeaseTimer = null;
+  }
+
   Future<void> _syncTun(int profileId, TunPlan? plan, List<ProcessRule> rules) async {
     if (!_tunSupported || demoMode) return;
     if (plan == null) {
@@ -1830,6 +1861,11 @@ class AppState extends ChangeNotifier {
       return;
     }
     final svcRulesList = [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)];
+    final dep = activeDeployment;
+    final desktop = core is DesktopCore ? core as DesktopCore : null;
+    if (desktop != null && dep != null) {
+      desktop.updateHealthMetadata(deploymentId: dep.deploymentId, configHash: dep.contentHash);
+    }
     Future<TunStatus> startSvc() => tunService.start(
           corePort: plan.corePort,
           user: plan.user,
@@ -1840,7 +1876,12 @@ class AppState extends ChangeNotifier {
           proxify: wantProxify,
           owner: session.scope,
           leaseId: session.instanceId,
-          deploymentId: activeDeployment?.deploymentId,
+          deploymentId: dep?.deploymentId,
+          healthAddr: desktop?.healthAddr,
+          healthSecret: desktop?.healthSecret,
+          coreInstanceId: core.instanceId,
+          configHash: dep?.contentHash,
+          leaseTtlSec: 60,
         );
     try {
       tunStatus = await startSvc();
@@ -1957,6 +1998,7 @@ class AppState extends ChangeNotifier {
           ],
         );
       } else {
+        _startTunLeaseRenew();
         _updateRuntimeFacts(
           takeoverFact: const ResourceFact(
             resource: 'takeover',
@@ -1994,6 +2036,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _stopTun({bool force = false}) async {
+    _stopTunLeaseRenew();
     if (demoMode) return;
     if (!_tunSupported) return;
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
@@ -3752,6 +3795,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _stopTunLeaseRenew();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();

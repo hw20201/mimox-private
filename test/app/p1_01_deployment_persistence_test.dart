@@ -141,6 +141,11 @@ class _PersistentTunService extends TunService {
     String? owner,
     String? leaseId,
     String? deploymentId,
+    String? healthAddr,
+    String? healthSecret,
+    String? coreInstanceId,
+    String? configHash,
+    int? leaseTtlSec,
   }) async {
     current = TunStatus(
       installed: true,

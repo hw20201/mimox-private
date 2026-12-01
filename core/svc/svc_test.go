@@ -1,8 +1,11 @@
 package svc
 
 import (
+	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -393,4 +396,213 @@ func TestR7_LeaseOwnershipAndCrossUserConflictArbitration(t *testing.T) {
 		t.Fatalf("user B acquire after release failed: %+v", rB)
 	}
 	h.Handle(Request{Cmd: "proxify_stop", Owner: "S-1-5-21-USER-B", LeaseID: "lease-B2"})
+}
+
+// P1-05: Watchdog rejects open TCP ports whose authenticated identity,
+// deployment ID, config hash, or core health fails, and accepts valid cores.
+func TestP1_05_WatchdogAuthenticatedHealthAndIdentity(t *testing.T) {
+	// Start a mock loopback core TCP listener (always accepts TCP!).
+	tcpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tcpLn.Close()
+	go func() {
+		for {
+			c, err := tcpLn.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	tcpPort := tcpLn.Addr().(*net.TCPAddr).Port
+
+	var mu sync.Mutex
+	payload := CoreHealthPayload{
+		OK:           true,
+		App:          "mimox-core",
+		Running:      true,
+		InstanceID:   "inst-live-1",
+		DeploymentID: "dep-live-1",
+		ConfigHash:   "sha256-aaa",
+	}
+	wantSecret := "top-secret-token"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+wantSecret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		p := payload
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	defer srv.Close()
+	healthAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	waitStop := func(t *testing.T, h *Handler, expectSubstr string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			st := h.Handle(Request{Cmd: "status"})
+			if !st.Running {
+				if !strings.Contains(st.Stopped, expectSubstr) {
+					t.Fatalf("expected stopped reason containing %q, got %q", expectSubstr, st.Stopped)
+				}
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Fatalf("watchdog failed to stop TUN (expected %q)", expectSubstr)
+	}
+
+	makeHandler := func() *Handler {
+		return &Handler{
+			Engine:           &fakeEngine{},
+			Dial:             func(int) error { return nil }, // TCP port stays open!
+			WatchdogInterval: 30 * time.Millisecond,
+		}
+	}
+
+	// 1. Valid authenticated core passes verification and stays running.
+	hOK := makeHandler()
+	req := okReq()
+	req.CorePort = tcpPort
+	startReq := Request{
+		Cmd:            "start",
+		Tun:            &req,
+		Owner:          "user-A",
+		LeaseID:        "lease-1",
+		DeploymentID:   "dep-live-1",
+		HealthAddr:     healthAddr,
+		HealthSecret:   wantSecret,
+		CoreInstanceID: "inst-live-1",
+		ConfigHash:     "sha256-aaa",
+	}
+	if r := hOK.Handle(startReq); !r.OK || !r.Running {
+		t.Fatalf("valid start failed: %+v", r)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if st := hOK.Handle(Request{Cmd: "status"}); !st.Running {
+		t.Fatalf("healthy authenticated core was unexpectedly stopped: %+v", st)
+	}
+
+	// 2. TCP port stays open, but core reports unhealthy (ok: false) -> MUST stop!
+	mu.Lock()
+	payload.OK = false
+	payload.Error = "mihomo listener dead"
+	mu.Unlock()
+	waitStop(t, hOK, "core unhealthy")
+
+	// Reset healthy payload
+	mu.Lock()
+	payload.OK = true
+	payload.Error = ""
+	mu.Unlock()
+
+	// 3. Wrong Bearer secret -> authentication failure -> MUST stop!
+	hAuth := makeHandler()
+	badSecretReq := startReq
+	badSecretReq.HealthSecret = "wrong-secret"
+	hAuth.Handle(badSecretReq)
+	waitStop(t, hAuth, "authentication failed")
+
+	// 4. Impostor / old instance ID -> MUST stop!
+	hInst := makeHandler()
+	wrongInstReq := startReq
+	wrongInstReq.CoreInstanceID = "inst-expected-new"
+	hInst.Handle(wrongInstReq)
+	waitStop(t, hInst, "core instance mismatch")
+
+	// 5. Deployment ID mismatch -> MUST stop!
+	hDep := makeHandler()
+	wrongDepReq := startReq
+	wrongDepReq.DeploymentID = "dep-other"
+	hDep.Handle(wrongDepReq)
+	waitStop(t, hDep, "core deployment mismatch")
+
+	// 6. Config hash mismatch -> MUST stop!
+	hHash := makeHandler()
+	wrongHashReq := startReq
+	wrongHashReq.ConfigHash = "sha256-different"
+	hHash.Handle(wrongHashReq)
+	waitStop(t, hHash, "core config digest mismatch")
+
+	// 7. Raw TCP port with no SOCKS5 auth (impostor non-MimoX service) fails verifySocks5Auth!
+	if err := verifySocks5Auth(tcpPort, req.User, req.Pass); err == nil {
+		t.Fatal("verifySocks5Auth must reject raw TCP impostor that cannot authenticate SOCKS5")
+	}
+}
+
+// P1-05: Expired deployment lease immediately stops capture; timely renew keeps it alive.
+func TestP1_05_WatchdogLeaseExpiryAndRenew(t *testing.T) {
+	var clkMu sync.Mutex
+	curTime := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		curTime = curTime.Add(d)
+		clkMu.Unlock()
+	}
+
+	h := &Handler{
+		Engine:           &fakeEngine{},
+		HealthCheck:      func(WatchdogTarget) error { return nil },
+		WatchdogInterval: 25 * time.Millisecond,
+		Now:              now,
+	}
+	req := okReq()
+	r := h.Handle(Request{
+		Cmd:            "start",
+		Tun:            &req,
+		Owner:          "user-A",
+		LeaseID:        "lease-1",
+		DeploymentID:   "dep-1",
+		CoreInstanceID: "inst-1",
+		LeaseTTLSec:    10,
+	})
+	if !r.OK || !r.Running {
+		t.Fatalf("start failed: %+v", r)
+	}
+
+	// Renew at +8s extends lease to +18s
+	advance(8 * time.Second)
+	rn := h.Handle(Request{
+		Cmd:            "renew",
+		Owner:          "user-A",
+		LeaseID:        "lease-1",
+		DeploymentID:   "dep-1",
+		CoreInstanceID: "inst-1",
+		LeaseTTLSec:    10,
+	})
+	if !rn.OK || !rn.Running {
+		t.Fatalf("renew failed: %+v", rn)
+	}
+
+	// Still alive at +15s (3s before renewed expiry)
+	advance(7 * time.Second)
+	time.Sleep(80 * time.Millisecond)
+	if st := h.Handle(Request{Cmd: "status"}); !st.Running {
+		t.Fatalf("lease should still be valid after renew: %+v", st)
+	}
+
+	// Advance past renewed expiry (+20s > +18s): watchdog MUST stop immediately!
+	advance(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := h.Handle(Request{Cmd: "status"}); !st.Running {
+			if !strings.Contains(st.Stopped, "lease expired") {
+				t.Fatalf("expected lease expired stop reason, got %q", st.Stopped)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("TUN still running after deployment lease expired")
 }
