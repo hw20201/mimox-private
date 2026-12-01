@@ -114,12 +114,15 @@ func SnapshotFromSettings(st Settings) Snapshot {
 const ReceiptFormatVersion = 2
 
 // Receipt is persisted at backupPath before modifying OS proxy settings.
+// Records the pre-takeover Original snapshot, the target Desired snapshot,
+// and the most recently confirmed readback snapshot (LastConfirmed) (P1-02).
 type Receipt struct {
 	FormatVersion   int       `json:"format_version"`
 	Owner           string    `json:"owner,omitempty"`
 	Phase           string    `json:"phase"` // "applying" | "applied" | "restoring"
 	Original        Snapshot  `json:"original"`
 	Desired         Snapshot  `json:"desired"`
+	LastConfirmed   *Snapshot `json:"last_confirmed,omitempty"`
 	PreviousApplied *Snapshot `json:"previous_applied,omitempty"`
 	UpdatedAt       string    `json:"updated_at"`
 }
@@ -196,14 +199,39 @@ func snapshotField(s Snapshot, name string) FieldState {
 }
 
 // Set backs up the current settings to backupPath (preserving the earliest
-// external snapshot across port reloads) and applies server.
+// external snapshot across port reloads) and applies server without
+// overwriting third-party proxy modifications (P1-02).
 func Set(server, bypass, backupPath string) error {
 	return SetWithStore(defaultStore(), server, bypass, backupPath, "")
 }
 
+// SetWithReport applies system proxy settings and returns a structured report
+// detailing any external modification conflicts (P1-02).
+func SetWithReport(server, bypass, backupPath, owner string, force bool) (RestoreReport, error) {
+	return SetWithStoreReport(defaultStore(), server, bypass, backupPath, owner, force)
+}
+
 // SetWithStore applies system proxy settings using store and records a durable
-// v2 ownership receipt before mutating any OS field.
+// v2 ownership receipt before mutating any OS field. Refuses to overwrite
+// third-party modifications made while MimoX was managing the proxy (P1-02).
 func SetWithStore(store Store, server, bypass, backupPath, owner string) error {
+	rep, err := SetWithStoreReport(store, server, bypass, backupPath, owner, false)
+	if err != nil {
+		return err
+	}
+	if rep.Classification == ClassExternallyModified {
+		return ErrExternalModified
+	}
+	if rep.Classification == ClassUnknown {
+		return ErrOwnershipUnknown
+	}
+	return nil
+}
+
+// SetWithStoreReport compares the live OS snapshot against the existing receipt
+// before updating, preserving third-party edits and returning conflict details
+// unless force is explicitly set (P1-02).
+func SetWithStoreReport(store Store, server, bypass, backupPath, owner string, force bool) (RestoreReport, error) {
 	if bypass == "" {
 		bypass = DefaultBypass
 	}
@@ -214,57 +242,142 @@ func SetWithStore(store Store, server, bypass, backupPath, owner string) error {
 		PACURL:  "",
 	})
 
+	cur, err := store.ReadSnapshot()
+	if err != nil {
+		return RestoreReport{
+			Status:         "unknown",
+			Classification: ClassUnknown,
+			Error:          fmt.Errorf("read current system proxy: %w", err).Error(),
+		}, fmt.Errorf("read current system proxy: %w", err)
+	}
+
 	var original Snapshot
 	var prevApplied *Snapshot
 
 	existingReceipt, hasReceipt, isLegacy, err := loadReceipt(backupPath)
 	if err != nil {
-		return err
+		return RestoreReport{
+			Status:         "unknown",
+			Classification: ClassUnknown,
+			Current:        &cur,
+			Error:          err.Error(),
+		}, err
 	}
 	if hasReceipt {
+		orig := existingReceipt.Original
+		// P1-02: Before updating an active MimoX proxy receipt, verify the live
+		// OS snapshot is still within MimoX's managed ownership! Never silently
+		// clobber third-party proxy changes!
+		class, conflicts := classifyState(cur, existingReceipt, isLegacy)
+		if !force &&
+			class != ClassMatchesApplied &&
+			class != ClassProvableIntermediate &&
+			class != ClassMatchesOriginal {
+			status := "unknown"
+			if class == ClassExternallyModified {
+				status = "preserved_external"
+			}
+			errText := ErrOwnershipUnknown.Error()
+			if class == ClassExternallyModified {
+				errText = ErrExternalModified.Error()
+			}
+			return RestoreReport{
+				Status:            status,
+				Classification:    class,
+				Restored:          false,
+				PreservedExternal: class == ClassExternallyModified,
+				Conflicts:         conflicts,
+				Current:           &cur,
+				Original:          &orig,
+				Error:             errText,
+			}, nil
+		}
 		// Preserve the earliest external original snapshot across port reloads.
 		original = existingReceipt.Original
 		if !isLegacy {
 			p := existingReceipt.Desired
+			if existingReceipt.LastConfirmed != nil {
+				p = *existingReceipt.LastConfirmed
+			}
 			prevApplied = &p
 		}
 	} else {
-		cur, err := store.ReadSnapshot()
-		if err != nil {
-			return fmt.Errorf("read current system proxy: %w", err)
-		}
 		original = cur
 	}
 
+	origCopy := original
 	rec := Receipt{
 		FormatVersion:   ReceiptFormatVersion,
 		Owner:           owner,
 		Phase:           "applying",
 		Original:        original,
 		Desired:         desired,
+		LastConfirmed:   prevApplied,
 		PreviousApplied: prevApplied,
 		UpdatedAt:       time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	if err := saveReceipt(backupPath, rec); err != nil {
-		return fmt.Errorf("write sysproxy receipt: %w", err)
+		return RestoreReport{
+			Status:         "unknown",
+			Classification: ClassUnknown,
+			Current:        &cur,
+			Original:       &origCopy,
+			Error:          err.Error(),
+		}, fmt.Errorf("write sysproxy receipt: %w", err)
 	}
 
 	if err := applySnapshot(store, desired); err != nil {
-		return err
+		return RestoreReport{
+			Status:         "unknown",
+			Classification: ClassUnknown,
+			Current:        &cur,
+			Original:       &origCopy,
+			Error:          err.Error(),
+		}, err
 	}
 
-	// Best-effort readback verification immediately after writing.
+	// Readback verification immediately after writing to record LastConfirmed.
 	observed, readErr := store.ReadSnapshot()
-	if readErr == nil && !observed.Equal(desired) {
-		return fmt.Errorf("%w: observed state diverged immediately after apply", ErrExternalModified)
+	if readErr != nil {
+		return RestoreReport{
+			Status:         "unknown",
+			Classification: ClassUnknown,
+			Original:       &origCopy,
+			Error:          readErr.Error(),
+		}, readErr
+	}
+	if !observed.Equal(desired) {
+		conflicts := collectConflicts(observed, rec)
+		return RestoreReport{
+			Status:            "preserved_external",
+			Classification:    ClassExternallyModified,
+			PreservedExternal: true,
+			Conflicts:         conflicts,
+			Current:           &observed,
+			Original:          &origCopy,
+			Error:             "observed state diverged immediately after apply",
+		}, nil
 	}
 
+	confirmed := observed
 	rec.Phase = "applied"
+	rec.LastConfirmed = &confirmed
 	rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err := saveReceipt(backupPath, rec); err != nil {
-		return fmt.Errorf("commit sysproxy receipt: %w", err)
+		return RestoreReport{
+			Status:         "unknown",
+			Classification: ClassUnknown,
+			Current:        &observed,
+			Original:       &origCopy,
+			Error:          err.Error(),
+		}, fmt.Errorf("commit sysproxy receipt: %w", err)
 	}
-	return nil
+	return RestoreReport{
+		Status:         "ok",
+		Classification: ClassMatchesApplied,
+		Current:        &observed,
+		Original:       &origCopy,
+	}, nil
 }
 
 // Inspect classifies the current OS proxy state against backupPath without
@@ -504,10 +617,19 @@ func classifyState(cur Snapshot, rec Receipt, isLegacy bool) (ReconcileClass, []
 	if cur.Equal(rec.Desired) {
 		return ClassMatchesApplied, nil
 	}
+	if rec.LastConfirmed != nil && cur.Equal(*rec.LastConfirmed) {
+		return ClassMatchesApplied, nil
+	}
 	// Interrupted during initial apply (Original -> Desired), reload
 	// (PreviousApplied -> Desired), or restore (Desired -> Original).
 	if isPrefixTransition(cur, rec.Original, rec.Desired) {
 		return ClassProvableIntermediate, nil
+	}
+	if rec.LastConfirmed != nil {
+		if isPrefixTransition(cur, *rec.LastConfirmed, rec.Desired) ||
+			isPrefixTransition(cur, *rec.LastConfirmed, rec.Original) {
+			return ClassProvableIntermediate, nil
+		}
 	}
 	if rec.PreviousApplied != nil {
 		if cur.Equal(*rec.PreviousApplied) ||

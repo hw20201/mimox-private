@@ -247,8 +247,23 @@ func cmdSysproxy(args []string) error {
 		if *server == "" || *backup == "" {
 			return fmt.Errorf("-server and -backup are required")
 		}
-		if err := sysproxy.Set(*server, *bypass, *backup); err != nil {
+		rep, err := sysproxy.SetWithReport(*server, *bypass, *backup, "", *force)
+		if *jsonOut {
+			out, _ := json.Marshal(rep)
+			fmt.Println(string(out))
+			if err != nil {
+				return err
+			}
+			return nil
+		}
+		if err != nil {
 			return err
+		}
+		if rep.Classification == sysproxy.ClassExternallyModified {
+			return sysproxy.ErrExternalModified
+		}
+		if rep.Classification == sysproxy.ClassUnknown {
+			return sysproxy.ErrOwnershipUnknown
 		}
 	case "restore":
 		if *backup == "" {

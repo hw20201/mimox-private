@@ -229,12 +229,28 @@ class DesktopCore extends CoreController {
     final dir = await _dataDir();
     final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
     if (enabled) {
+      final args = [
+        'sysproxy',
+        'set',
+        '-json',
+        if (force) '-force',
+        '-server',
+        '127.0.0.1:$port',
+        '-backup',
+        backup,
+      ];
       final r = await Process.run(
         _coreExe(),
-        ['sysproxy', 'set', '-server', '127.0.0.1:$port', '-backup', backup],
+        args,
         stdoutEncoding: utf8,
         stderrEncoding: utf8,
       );
+      final out = '${r.stdout}'.trim().split('\n').where((l) => l.trim().startsWith('{')).lastOrNull;
+      if (out != null) {
+        try {
+          return SystemProxyResult.fromJson(Map<String, Object?>.from(jsonDecode(out) as Map));
+        } catch (_) {}
+      }
       if (r.exitCode != 0) {
         return SystemProxyResult(
           status: 'error',

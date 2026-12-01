@@ -225,3 +225,80 @@ func TestR3_LegacyBackupAndTypeAnomalyAndReadDeniedAreClassifiedUnknown(t *testi
 		t.Fatalf("read denied must return error & unknown, got %+v / %v", rep3, err)
 	}
 }
+
+func TestP1_02_UpdateDoesNotOverwriteThirdPartyModification(t *testing.T) {
+	dir := t.TempDir()
+	backup := filepath.Join(dir, "sysproxy.backup.json")
+
+	orig := Snapshot{
+		Enable:     FieldState{Exists: true, ValueType: "dword", DwordVal: 0},
+		AutoConfig: FieldState{Exists: true, ValueType: "sz", StringVal: "http://corp.local/orig.pac"},
+	}
+	st := &fakeStore{snap: orig}
+
+	// Step 1: MimoX takes over system proxy on port 7890
+	rep1, err := SetWithStoreReport(st, "127.0.0.1:7890", "", backup, "session-1", false)
+	if err != nil || rep1.Status != "ok" || rep1.Classification != ClassMatchesApplied {
+		t.Fatalf("initial takeover failed: rep=%+v err=%v", rep1, err)
+	}
+
+	// Verify receipt recorded Original, Desired, and LastConfirmed
+	rec, ok, isLegacy, err := loadReceipt(backup)
+	if err != nil || !ok || isLegacy {
+		t.Fatalf("loadReceipt failed: ok=%v legacy=%v err=%v", ok, isLegacy, err)
+	}
+	if !rec.Original.Equal(orig) || rec.LastConfirmed == nil || !rec.LastConfirmed.Equal(rec.Desired) {
+		t.Fatalf("receipt missing original/last_confirmed snapshots: %+v", rec)
+	}
+
+	// Step 2: Third-party tool modifies system proxy while MimoX is active
+	thirdParty := Snapshot{
+		Enable:     FieldState{Exists: true, ValueType: "dword", DwordVal: 1},
+		Server:     FieldState{Exists: true, ValueType: "sz", StringVal: "192.168.10.2:8080"},
+		Override:   FieldState{Exists: true, ValueType: "sz", StringVal: "localhost"},
+		AutoConfig: FieldState{Exists: true, ValueType: "sz", StringVal: "http://other.local/pac"},
+	}
+	st.snap = thirdParty
+	writesBefore := st.writeCount
+
+	// Step 3: MimoX attempts to update port to 7891 — MUST NOT overwrite third-party config!
+	updateRep, err := SetWithStoreReport(st, "127.0.0.1:7891", "", backup, "session-1", false)
+	if err != nil {
+		t.Fatalf("SetWithStoreReport should return structured conflict report, got err=%v", err)
+	}
+	if !updateRep.PreservedExternal || updateRep.Classification != ClassExternallyModified || updateRep.Status != "preserved_external" {
+		t.Fatalf("expected preserved_external conflict on update, got: %+v", updateRep)
+	}
+	if len(updateRep.Conflicts) == 0 {
+		t.Fatalf("expected diagnostic field conflicts on update, got none")
+	}
+	if st.writeCount != writesBefore {
+		t.Fatalf("MimoX wrote %d OS fields despite external modification", st.writeCount-writesBefore)
+	}
+	if !st.snap.Equal(thirdParty) {
+		t.Fatalf("third-party proxy config was overwritten: %+v", st.snap)
+	}
+
+	// SetWithStore convenience wrapper must return ErrExternalModified
+	if err := SetWithStore(st, "127.0.0.1:7891", "", backup, "session-1"); !errors.Is(err, ErrExternalModified) {
+		t.Fatalf("expected ErrExternalModified from SetWithStore, got: %v", err)
+	}
+
+	// Step 4: MimoX exits and calls Restore — MUST STILL preserve third-party config!
+	restoreRep, err := RestoreWithStore(st, backup, false)
+	if err != nil {
+		t.Fatalf("unexpected err on restore: %v", err)
+	}
+	if restoreRep.Restored || !restoreRep.PreservedExternal || restoreRep.Classification != ClassExternallyModified {
+		t.Fatalf("expected preserved_external on exit restore, got: %+v", restoreRep)
+	}
+	if !st.snap.Equal(thirdParty) {
+		t.Fatalf("third-party proxy config was overwritten on exit: %+v", st.snap)
+	}
+
+	// Step 5: Original pre-takeover snapshot is still preserved if user explicitly forces repair
+	forced, err := RestoreWithStore(st, backup, true)
+	if err != nil || !forced.Restored || !st.snap.Equal(orig) {
+		t.Fatalf("forced repair failed to restore earliest original: rep=%+v err=%v snap=%+v", forced, err, st.snap)
+	}
+}
