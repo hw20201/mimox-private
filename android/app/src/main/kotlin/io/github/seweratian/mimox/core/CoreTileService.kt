@@ -52,6 +52,10 @@ class CoreTileService : TileService() {
     }
 
     private fun connect() {
+        if (CoreProtocol.isRestoreInProgress(this)) {
+            openApp(connect = false)
+            return
+        }
         if (VpnService.prepare(this) != null || !CoreProtocol.configFile(this).exists()) {
             openApp(connect = CoreProtocol.configFile(this).exists())
             return

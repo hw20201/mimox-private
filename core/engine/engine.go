@@ -123,7 +123,39 @@ func Start(opts Options, configYAML []byte) error {
 	return nil
 }
 
+// PreflightReload validates configYAML against the active engine's managed
+// topology and Xray binary without mutating running mihomo or Xray state (R5).
+func PreflightReload(configYAML []byte) error {
+	mu.Lock()
+	defer mu.Unlock()
+
+	if !running {
+		return ErrNotRunning
+	}
+	cfg, err := parse(configYAML)
+	if err != nil {
+		return err
+	}
+	if _, err := extractSelections(configYAML); err != nil {
+		return err
+	}
+	applyManaged(cfg, current)
+	if current.TunFd > 0 && tunIPv6Changed(currentTun.Inet6Address, cfg.General.Tun.Inet6Address) {
+		return ErrTunRestartRequired
+	}
+	x, err := xrayplug.Extract(configYAML)
+	if err != nil {
+		return fmt.Errorf("xray plugin: %w", err)
+	}
+	if err := xrayplug.ValidateWithBinary(current.XrayBin, x); err != nil {
+		return fmt.Errorf("xray plugin: %w", err)
+	}
+	return nil
+}
+
 // Reload re-applies a new config with the options of the last Start.
+// Topology compatibility (such as Android VpnService IPv6 TUN changes) is
+// checked BEFORE mutating Xray so incompatible reloads have zero side effects (R5).
 func Reload(configYAML []byte) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -139,19 +171,19 @@ func Reload(configYAML []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := applyXray(current, configYAML); err != nil {
-		return err
-	}
 	applyManaged(cfg, current)
 	// On Android VpnService (TunFd > 0), changing any TUN field causes mihomo's
 	// ReCreateTun to close the existing TunFd and try to reopen that same closed
-	// fd. Reject IPv6 TUN topology mismatches explicitly so callers rebuild the
-	// VpnService instead of silently drifting out of sync (SPEC §6.1).
+	// fd. Reject IPv6 TUN topology mismatches BEFORE mutating Xray so callers
+	// rebuild the VpnService cleanly without partial plugin side effects (SPEC §6.1, R5).
 	if current.TunFd > 0 {
 		if tunIPv6Changed(currentTun.Inet6Address, cfg.General.Tun.Inet6Address) {
 			return ErrTunRestartRequired
 		}
 		cfg.General.Tun = currentTun
+	}
+	if err := applyXray(current, configYAML); err != nil {
+		return err
 	}
 	wgs := installWireGuardDualStack(cfg, configYAML)
 	applySelections(cfg, sel)

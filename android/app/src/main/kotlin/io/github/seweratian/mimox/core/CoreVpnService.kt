@@ -100,9 +100,10 @@ class CoreVpnService : VpnService() {
         }
     }
 
+    private val instanceId: String = randomSecret().take(16)
     private var mtu = MTU
     private var state = State.IDLE
-    private var runSeq = 0
+    @Volatile private var runSeq = 0
     private var lastError: String? = null
     private var secret: String = ""
 
@@ -181,7 +182,9 @@ class CoreVpnService : VpnService() {
             }
             CoreProtocol.ACTION_START_LAST -> {
                 enterForeground()
-                if (!CoreProtocol.configFile(this).exists()) {
+                if (CoreProtocol.isRestoreInProgress(this)) {
+                    stop("backup restore is in progress")
+                } else if (!CoreProtocol.configFile(this).exists()) {
                     stop("connect once in MimoX first")
                 } else {
                     start(Options.load(this))
@@ -307,11 +310,12 @@ class CoreVpnService : VpnService() {
         notifiedRunning = false
         setState(State.STARTING)
         worker.execute {
+            if (seq != runSeq) return@execute
             if (coreRunning) {
                 NativeCore.nativeStop()
                 coreRunning = false
             }
-            val err = runCatching { startCore(o) }.getOrElse { it.message ?: it.toString() }
+            val err = runCatching { startCore(o, seq) }.getOrElse { it.message ?: it.toString() }
             main.post {
                 if (seq != runSeq) return@post
                 if (err == null) {
@@ -329,8 +333,19 @@ class CoreVpnService : VpnService() {
 
     @Volatile private var coreRunning = false
 
-    /** Runs on [worker]. Returns null on success or an error message. */
-    private fun startCore(o: Options): String? {
+    /**
+     * Runs on [worker]. Returns null on success or an error message.
+     *
+     * Enforces single-close FD ownership & revoke priority (R6 / runtime-contract §4):
+     * - Before `detachFd()`, Kotlin owns `pfd` and closes it if revoked/superseded.
+     * - Once `detachFd()` is called, if `nativeStart` throws or returns an error
+     *   (native did not take ownership), Kotlin closes `fd` exactly once via `adoptFd`.
+     * - Once `nativeStart` returns null (native owns `fd`), a concurrent revoke
+     *   immediately calls `nativeStop()` so Go closes `fd` exactly once without
+     *   Kotlin double-closing or leaving a revoked VPN alive.
+     */
+    private fun startCore(o: Options, seq: Int): String? {
+        if (seq != runSeq) return "VPN start superseded or revoked"
         val mode = o.mode
         val apps = o.apps
         val config = CoreProtocol.configFile(this)
@@ -395,27 +410,47 @@ class CoreVpnService : VpnService() {
             return "none of the apps in the allow list is installed any more: choose the apps again"
         }
 
+        if (seq != runSeq) return "VPN start superseded or revoked"
         val pfd: ParcelFileDescriptor = builder.establish()
             ?: return "VPN permission was revoked or another VPN is always-on"
-        val fd = pfd.detachFd() // Go owns it from here on
+        if (seq != runSeq) {
+            // Revoked or stopped while establish() was running: close immediately before detach!
+            runCatching { pfd.close() }
+            return "VPN start superseded or revoked"
+        }
+        val fd = pfd.detachFd() // Single-close handoff begins here
 
         secret = randomSecret()
         activeSecret = secret
         val sock = CoreProtocol.controllerSocket(this)
         sock.delete()
         pushSystemDns(initialDns, force = true)
-        val err = NativeCore.nativeStart(
-            CoreProtocol.homeDir(this).absolutePath,
-            config.absolutePath,
-            fd,
-            sock.absolutePath,
-            secret,
-            xrayBinary(),
-        )
+        val err = try {
+            NativeCore.nativeStart(
+                CoreProtocol.homeDir(this).absolutePath,
+                config.absolutePath,
+                fd,
+                sock.absolutePath,
+                secret,
+                xrayBinary(),
+            )
+        } catch (t: Throwable) {
+            // JNI failed before or during nativeStart: close detached fd exactly once.
+            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+            return t.message ?: t.toString()
+        }
         if (err != null) {
-            // Start failed before mihomo took the fd: close it ourselves.
+            // Start failed before mihomo took the fd: close it ourselves exactly once.
             runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
             return err
+        }
+        // Native core now owns fd. If revoke/stop arrived concurrently while
+        // nativeStart was executing, tear down immediately via nativeStop()
+        // (which closes fd once) so a revoked VPN never stays active.
+        if (seq != runSeq) {
+            runCatching { NativeCore.nativeStop() }
+            coreRunning = false
+            return "VPN was revoked during start"
         }
         coreRunning = true
         return null
@@ -497,8 +532,9 @@ class CoreVpnService : VpnService() {
         }
     }
 
-    /** SPEC F-RUN-10: the user revoked the VPN or another VPN took over. */
+    /** SPEC F-RUN-10 / R6: system revocation takes immediate priority over any in-flight start. */
     override fun onRevoke() {
+        runSeq++
         stop("VPN was revoked by the system or another VPN app")
     }
 
@@ -647,6 +683,8 @@ class CoreVpnService : VpnService() {
             putString(CoreProtocol.KEY_STATE, state.name)
             putString(CoreProtocol.KEY_ERROR, lastError)
             putString(CoreProtocol.KEY_SECRET, secret)
+            putString(CoreProtocol.KEY_INSTANCE_ID, instanceId)
+            putInt(CoreProtocol.KEY_GENERATION, runSeq)
         }
         try {
             client.send(Message.obtain(null, CoreProtocol.MSG_STATE).apply { this.data = data })
@@ -707,6 +745,7 @@ class CoreVpnService : VpnService() {
     /** The card's 连接: the last profile and options, as the tile does. */
     private fun connectLast() {
         if (state == State.RUNNING || state == State.STARTING) return
+        if (CoreProtocol.isRestoreInProgress(this)) return
         if (VpnService.prepare(this) != null || !CoreProtocol.configFile(this).exists()) {
             runCatching {
                 startActivity(

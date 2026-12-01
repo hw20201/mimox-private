@@ -10,6 +10,10 @@ class AndroidCore extends CoreController {
   static const _method = MethodChannel('mimox/core');
   static const _events = EventChannel('mimox/core/state');
 
+  /// Latest `:core` instance id and generation observed over the state stream (R6).
+  String? hostInstanceId;
+  int hostGeneration = 0;
+
   late final Stream<CoreStatus> _status = _events.receiveBroadcastStream().map((e) {
     final m = Map<String, dynamic>.from(e as Map);
     final state = switch (m['state']) {
@@ -19,6 +23,8 @@ class AndroidCore extends CoreController {
       'ERROR' => CoreState.error,
       _ => CoreState.idle,
     };
+    hostInstanceId = m['instanceId'] as String?;
+    hostGeneration = (m['generation'] as num?)?.toInt() ?? hostGeneration;
     _running = state == CoreState.running;
     return CoreStatus(state, error: m['error'] as String?);
   }).asBroadcastStream();
@@ -80,6 +86,12 @@ class AndroidCore extends CoreController {
   /// Invalidates cached native VPN config/options so tile/boot never start a
   /// stale pre-restore snapshot.
   Future<void> clearSnapshot() => _method.invokeMethod('clearSnapshot').catchError((_) => null);
+
+  /// Activates or releases the cross-process restore barrier on Android so
+  /// BootReceiver, CoreTileService, and notification card Connect stay frozen
+  /// during backup restore (R6 / DATA-07).
+  Future<void> setRestoreBarrier(bool active) =>
+      _method.invokeMethod('setRestoreBarrier', {'active': active}).catchError((_) => null);
 
   /// The notification card's ◀ ▶ cycle through [nodes] of [group] (null:
   /// no buttons). Read by the VPN process, so it works with the app closed.

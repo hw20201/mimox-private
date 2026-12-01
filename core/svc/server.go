@@ -13,12 +13,18 @@ import (
 )
 
 // Request is one command on the pipe (one JSON line). The command set is a
-// whitelist: status, conns, start, rules, stop (TUN, M5); proxify, proxify_stop
-// (process proxy without TUN, M6a).
+// whitelist: hello, status, conns, start, rules, stop (TUN, M5); proxify,
+// proxify_stop (process proxy without TUN, M6a).
 type Request struct {
 	Cmd   string      `json:"cmd"`
 	Tun   *TunRequest `json:"tun,omitempty"`
 	Rules []Rule      `json:"rules,omitempty"`
+	// M4 / R7: optional session lease & ownership arbitration fields (backward
+	// compatible with v5 clients that omit them).
+	Owner        string `json:"owner,omitempty"`
+	LeaseID      string `json:"lease_id,omitempty"`
+	DeploymentID string `json:"deployment_id,omitempty"`
+	Force        bool   `json:"force,omitempty"`
 }
 
 // Response is one JSON line back.
@@ -43,6 +49,11 @@ type Response struct {
 	Engine string `json:"engine,omitempty"`
 	// Ndis: the Windows Packet Filter driver answers (status; version 4).
 	Ndis bool `json:"ndis,omitempty"`
+	// M4 / R7: confirmed lease, owner, deployment, and negotiated capabilities.
+	Owner        string   `json:"owner,omitempty"`
+	LeaseID      string   `json:"lease_id,omitempty"`
+	DeploymentID string   `json:"deployment_id,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 // Proxifier runs the process proxy without TUN (M6a, core/proxifier on
@@ -65,8 +76,13 @@ type Engine interface {
 	Stop()
 }
 
-// Version of the pipe protocol.
-const Version = "5"
+// Version of the pipe protocol (6 adds hello capability negotiation, session
+// leases, deployment binding, and cross-user conflict arbitration while staying
+// backward-compatible with v5 clients).
+const Version = "6"
+
+// ServiceCapabilities advertised by v6+ services in hello/status responses.
+var ServiceCapabilities = []string{"lease", "conflict_arbitration", "mode_exclusion"}
 
 // BuildVersion is the MimoX release version this service binary was built with
 // (injected via -ldflags "-X github.com/seweratian/mimox/core/svc.BuildVersion=…").
@@ -91,12 +107,15 @@ type Handler struct {
 	// and answers (nil: never).
 	NdisReady func() bool
 
-	kids    *childWatcher
-	mu      sync.Mutex
-	req     *TunRequest
-	preq    *TunRequest // running process proxy
-	stopped string
-	stopDog chan struct{}
+	kids         *childWatcher
+	mu           sync.Mutex
+	req          *TunRequest
+	preq         *TunRequest // running process proxy
+	owner        string
+	leaseID      string
+	deploymentID string
+	stopped      string
+	stopDog      chan struct{}
 }
 
 func defaultDial(port int) error {
@@ -107,12 +126,45 @@ func defaultDial(port int) error {
 	return err
 }
 
+// checkLease enforces R7 ownership & lease arbitration:
+// - Another logged-in user (different Owner) cannot silently steal or stop an active capture.
+// - A stale lease (non-empty LeaseID != active lease) cannot stop or mutate a newer session's capture.
+func (h *Handler) checkLease(r Request, allowRenewSameOwner bool) error {
+	active := h.req != nil || h.preq != nil
+	if !active || r.Force {
+		return nil
+	}
+	if h.owner != "" && r.Owner != "" && r.Owner != h.owner {
+		return fmt.Errorf("capture conflict: owned by another user session (%s)", h.owner)
+	}
+	if h.owner != "" && r.Owner == "" && !allowRenewSameOwner {
+		return errors.New("capture conflict: active capture is owned by a leased session")
+	}
+	if h.leaseID != "" && r.LeaseID != "" && r.LeaseID != h.leaseID {
+		if allowRenewSameOwner && h.owner != "" && r.Owner == h.owner {
+			return nil
+		}
+		return fmt.Errorf("stale lease: active capture belongs to lease %s", h.leaseID)
+	}
+	return nil
+}
+
 // Handle runs one command.
 func (h *Handler) Handle(r Request) Response {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	resp := func(err error) Response {
-		out := Response{OK: err == nil, Running: h.req != nil, Stopped: h.stopped, Version: Version, Build: BuildVersion, Proxify: h.preq != nil}
+		out := Response{
+			OK:           err == nil,
+			Running:      h.req != nil,
+			Stopped:      h.stopped,
+			Version:      Version,
+			Build:        BuildVersion,
+			Proxify:      h.preq != nil,
+			Owner:        h.owner,
+			LeaseID:      h.leaseID,
+			DeploymentID: h.deploymentID,
+		}
 		if h.req != nil {
 			out.Rules = len(h.req.Rules)
 			out.Only = h.req.Only
@@ -125,8 +177,11 @@ func (h *Handler) Handle(r Request) Response {
 				out.Engine = "ndis"
 			}
 		}
-		if r.Cmd == "status" && h.NdisReady != nil {
-			out.Ndis = h.NdisReady()
+		if r.Cmd == "status" || r.Cmd == "hello" {
+			out.Capabilities = slices.Clone(ServiceCapabilities)
+			if h.NdisReady != nil {
+				out.Ndis = h.NdisReady()
+			}
 		}
 		if err != nil {
 			out.Error = err.Error()
@@ -134,7 +189,7 @@ func (h *Handler) Handle(r Request) Response {
 		return out
 	}
 	switch r.Cmd {
-	case "status":
+	case "hello", "status":
 		return resp(nil)
 	case "conns":
 		out := resp(nil)
@@ -149,6 +204,9 @@ func (h *Handler) Handle(r Request) Response {
 	case "start":
 		if r.Tun == nil {
 			return resp(errors.New("start: no tun"))
+		}
+		if err := h.checkLease(r, true); err != nil {
+			return resp(err)
 		}
 		if h.preq != nil {
 			return resp(errors.New("start: the process proxy is running (stop it first)"))
@@ -167,6 +225,9 @@ func (h *Handler) Handle(r Request) Response {
 		}
 		t := *r.Tun
 		h.req = &t
+		h.owner = r.Owner
+		h.leaseID = r.LeaseID
+		h.deploymentID = r.DeploymentID
 		h.stopped = ""
 		h.watch(t.CorePort)
 		h.watchChildren()
@@ -174,6 +235,9 @@ func (h *Handler) Handle(r Request) Response {
 	case "rules":
 		if h.req == nil {
 			return resp(errors.New("rules: tun is not running"))
+		}
+		if err := h.checkLease(r, false); err != nil {
+			return resp(err)
 		}
 		next := *h.req
 		next.Rules = r.Rules
@@ -188,11 +252,17 @@ func (h *Handler) Handle(r Request) Response {
 		h.watchChildren()
 		return resp(nil)
 	case "stop":
+		if err := h.checkLease(r, false); err != nil {
+			return resp(err)
+		}
 		h.stopLocked("")
 		return resp(nil)
 	case "proxify":
 		if h.Proxy == nil {
 			return resp(errors.New("proxify: not available here"))
+		}
+		if err := h.checkLease(r, true); err != nil {
+			return resp(err)
 		}
 		if h.req != nil {
 			return resp(errors.New("proxify: the TUN is running (the process proxy is for when it is off)"))
@@ -217,11 +287,17 @@ func (h *Handler) Handle(r Request) Response {
 			}
 		}
 		h.preq = &t
+		h.owner = r.Owner
+		h.leaseID = r.LeaseID
+		h.deploymentID = r.DeploymentID
 		h.stopped = ""
 		h.watch(t.CorePort)
 		h.watchChildren()
 		return resp(nil)
 	case "proxify_stop":
+		if err := h.checkLease(r, false); err != nil {
+			return resp(err)
+		}
 		h.stopLocked("")
 		return resp(nil)
 	}
@@ -243,6 +319,9 @@ func (h *Handler) stopLocked(why string) {
 	}
 	h.req = nil
 	h.preq = nil
+	h.owner = ""
+	h.leaseID = ""
+	h.deploymentID = ""
 	h.stopped = why
 }
 

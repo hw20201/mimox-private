@@ -106,14 +106,19 @@ class _FakeTunService extends TunService {
     bool ipv6 = false,
     bool proxify = false,
     bool only = false,
+    String? owner,
+    String? leaseId,
+    String? deploymentId,
   }) async =>
       TunStatus.notInstalled;
 
   @override
-  Future<TunStatus> stop() async => const TunStatus(installed: true, version: 5, running: false);
+  Future<TunStatus> stop({String? owner, String? leaseId}) async =>
+      const TunStatus(installed: true, version: 5, running: false);
 
   @override
-  Future<TunStatus> stopProxify() async => const TunStatus(installed: true, version: 5, proxify: false);
+  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async =>
+      const TunStatus(installed: true, version: 5, proxify: false);
 }
 
 Future<({HttpServer ctl, ServerSocket mixed})> _startMockCoreServers() async {

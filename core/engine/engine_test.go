@@ -181,6 +181,53 @@ func TestReloadRejectsAndroidTunIPv6Change(t *testing.T) {
 	}
 }
 
+// R5: When an Xray candidate changes at the same time as an incompatible TUN
+// topology change, Reload and PreflightReload must reject with
+// ErrTunRestartRequired BEFORE touching Xray (zero side effects on Xray).
+func TestR5_ReloadRejectsTopologyChangeBeforeMutatingXray(t *testing.T) {
+	cfgV6On, err := parse([]byte("mixed-port: 0\nipv6: true\nmode: rule\nrules:\n  - MATCH,DIRECT\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyManaged(cfgV6On, Options{TunFd: 42})
+
+	mu.Lock()
+	prevRunning, prevCurrent, prevTun := running, current, currentTun
+	running = true
+	// Deliberately pass empty XrayBin: if applyXray ran before topology check,
+	// it would fail with an xray binary error instead of ErrTunRestartRequired!
+	current = Options{HomeDir: t.TempDir(), TunFd: 42, XrayBin: ""}
+	currentTun = cfgV6On.General.Tun
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		running, current, currentTun = prevRunning, prevCurrent, prevTun
+		mu.Unlock()
+	}()
+
+	changedBoth := []byte(`mixed-port: 0
+ipv6: false
+mode: rule
+rules:
+  - MATCH,DIRECT
+x-mimox-xray:
+  inbounds:
+    - tag: in-1
+      listen: 127.0.0.1
+      port: 20001
+      protocol: socks
+  outbounds:
+    - tag: out-1
+      protocol: freedom
+`)
+	if err := PreflightReload(changedBoth); err != ErrTunRestartRequired {
+		t.Fatalf("PreflightReload got err=%v, want ErrTunRestartRequired", err)
+	}
+	if err := Reload(changedBoth); err != ErrTunRestartRequired {
+		t.Fatalf("Reload got err=%v, want ErrTunRestartRequired (must not touch Xray before topology check)", err)
+	}
+}
+
 func TestValidateWithXrayExplicitBinary(t *testing.T) {
 	dir := t.TempDir()
 	var fakeBin string

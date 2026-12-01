@@ -51,6 +51,8 @@ object CoreProtocol {
     const val KEY_ERROR = "error"
     const val KEY_SECRET = "secret"
     const val KEY_VERSION = "version"
+    const val KEY_INSTANCE_ID = "instance_id"
+    const val KEY_GENERATION = "generation"
 
     enum class State { IDLE, STARTING, RUNNING, STOPPING, ERROR }
 
@@ -67,6 +69,24 @@ object CoreProtocol {
 
     /** Present when the user wants the VPN started at boot (written by the UI). */
     fun bootFlag(ctx: Context) = File(runDir(ctx), "boot-connect")
+
+    /**
+     * Cross-process restore barrier (M4/M5, R6, DATA-07): while present,
+     * BootReceiver, CoreTileService, and notification card Connect must NOT
+     * launch any cached pre-restore snapshot.
+     */
+    fun restoreBarrierFile(ctx: Context) = File(runDir(ctx), "restore-barrier")
+
+    fun isRestoreInProgress(ctx: Context): Boolean = restoreBarrierFile(ctx).exists()
+
+    fun setRestoreBarrier(ctx: Context, active: Boolean) {
+        val f = restoreBarrierFile(ctx)
+        if (active) {
+            runCatching { f.writeText(System.currentTimeMillis().toString()) }
+        } else {
+            runCatching { f.delete() }
+        }
+    }
 
     /** Notification channel IDs (shared with MainActivity for channel settings deep-link). */
     const val CHANNEL_CARD = "card"

@@ -336,3 +336,61 @@ func TestStatusReportsBuildVersion(t *testing.T) {
 		t.Fatalf("unexpected status response: %+v", r)
 	}
 }
+
+// R7: Multi-user conflict arbitration, stale lease rejection, and hello capabilities.
+func TestR7_LeaseOwnershipAndCrossUserConflictArbitration(t *testing.T) {
+	e := &fakeEngine{}
+	px := &fakeProxy{}
+	h := &Handler{Engine: e, Proxy: px, Dial: func(int) error { return nil }}
+
+	// Hello reports v6 capabilities
+	hello := h.Handle(Request{Cmd: "hello"})
+	if !hello.OK || hello.Version != "6" || len(hello.Capabilities) == 0 {
+		t.Fatalf("hello failed: %+v", hello)
+	}
+
+	req := okReq()
+	// User A acquires TUN with lease-A1 and dep-A1
+	r1 := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "S-1-5-21-USER-A", LeaseID: "lease-A1", DeploymentID: "dep-A1"})
+	if !r1.OK || !r1.Running || r1.Owner != "S-1-5-21-USER-A" || r1.LeaseID != "lease-A1" || r1.DeploymentID != "dep-A1" {
+		t.Fatalf("user A start failed: %+v", r1)
+	}
+
+	// User B attempts to steal capture with TUN or proxify or stop -> MUST be refused!
+	if r := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "S-1-5-21-USER-B", LeaseID: "lease-B1"}); r.OK || !strings.Contains(r.Error, "another user") {
+		t.Fatalf("user B start should be rejected: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "proxify", Tun: &req, Owner: "S-1-5-21-USER-B", LeaseID: "lease-B1"}); r.OK || !strings.Contains(r.Error, "another user") {
+		t.Fatalf("user B proxify should be rejected: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "stop", Owner: "S-1-5-21-USER-B", LeaseID: "lease-B1"}); r.OK || !r.Running {
+		t.Fatalf("user B stop must not stop user A capture: %+v", r)
+	}
+
+	// User A renews with a newer lease-A2 (same owner allowed on start)
+	r2 := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "S-1-5-21-USER-A", LeaseID: "lease-A2", DeploymentID: "dep-A2"})
+	if !r2.OK || r2.LeaseID != "lease-A2" || r2.DeploymentID != "dep-A2" {
+		t.Fatalf("same-owner lease renewal failed: %+v", r2)
+	}
+
+	// Stale lease-A1 tries to stop or update rules -> MUST be rejected!
+	if r := h.Handle(Request{Cmd: "stop", Owner: "S-1-5-21-USER-A", LeaseID: "lease-A1"}); r.OK || !r.Running || !strings.Contains(r.Error, "stale lease") {
+		t.Fatalf("stale lease stop must be rejected: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "rules", Rules: req.Rules, Owner: "S-1-5-21-USER-A", LeaseID: "lease-A1"}); r.OK || !strings.Contains(r.Error, "stale lease") {
+		t.Fatalf("stale lease rules update must be rejected: %+v", r)
+	}
+
+	// Active lease-A2 cleanly stops and releases ownership
+	rStop := h.Handle(Request{Cmd: "stop", Owner: "S-1-5-21-USER-A", LeaseID: "lease-A2"})
+	if !rStop.OK || rStop.Running || rStop.Owner != "" || rStop.LeaseID != "" {
+		t.Fatalf("active lease stop failed: %+v", rStop)
+	}
+
+	// After User A releases, User B can now acquire cleanly
+	rB := h.Handle(Request{Cmd: "proxify", Tun: &req, Owner: "S-1-5-21-USER-B", LeaseID: "lease-B2", DeploymentID: "dep-B2"})
+	if !rB.OK || !rB.Proxify || rB.Owner != "S-1-5-21-USER-B" || rB.LeaseID != "lease-B2" {
+		t.Fatalf("user B acquire after release failed: %+v", rB)
+	}
+	h.Handle(Request{Cmd: "proxify_stop", Owner: "S-1-5-21-USER-B", LeaseID: "lease-B2"})
+}

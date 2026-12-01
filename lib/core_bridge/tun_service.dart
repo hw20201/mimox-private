@@ -23,6 +23,10 @@ class TunStatus {
     this.stopped,
     this.engine,
     this.ndis = false,
+    this.owner,
+    this.leaseId,
+    this.deploymentId,
+    this.capabilities = const [],
   });
   final bool installed;
   final bool running;
@@ -33,9 +37,7 @@ class TunStatus {
   /// The TUN runs as the process proxy: programs without a rule go direct.
   final bool only;
 
-  /// The service's protocol version (2: [only]; 3: rules with children;
-  /// 4: the Windows Packet Filter engine; 5: process proxy connections,
-  /// new adapters taken over, a full NAT drops instead of passing).
+  /// The service's protocol version (5: baseline; 6: leases & conflict arbitration).
   final int version;
 
   /// The MimoX build version embedded in the installed service binary
@@ -47,6 +49,17 @@ class TunStatus {
 
   /// The Windows Packet Filter driver answers the service (version 4).
   final bool ndis;
+
+  /// M4 / R7: confirmed owner SID, session lease id, bound deployment id, and
+  /// service capabilities (only populated by v6+; never fabricated for v5!).
+  final String? owner;
+  final String? leaseId;
+  final String? deploymentId;
+  final List<String> capabilities;
+
+  /// Whether this service protocol can prove deployment/session lease ownership.
+  /// Legacy v5 services return false (R7 / runtime-contract §2 & §4).
+  bool get ownershipProvable => version >= 6 && capabilities.contains('lease');
 
   /// This app needs at least this service protocol version; older protocols
   /// or older service builds are reinstalled from the app's folder.
@@ -174,6 +187,10 @@ class TunService {
           stopped: j['stopped'] as String?,
           engine: j['engine'] as String?,
           ndis: j['ndis'] == true,
+          owner: (j['owner'] as String?)?.isEmpty ?? true ? null : j['owner'] as String,
+          leaseId: (j['lease_id'] as String?)?.isEmpty ?? true ? null : j['lease_id'] as String,
+          deploymentId: (j['deployment_id'] as String?)?.isEmpty ?? true ? null : j['deployment_id'] as String,
+          capabilities: [for (final c in (j['capabilities'] as List?) ?? const []) '$c'],
         );
 
   Future<TunStatus> status() async => _status(await _call({'cmd': 'status'}));
@@ -197,10 +214,16 @@ class TunService {
     bool ipv6 = false,
     bool proxify = false,
     bool only = false,
+    String? owner,
+    String? leaseId,
+    String? deploymentId,
   }) async =>
       _status(await _call({
         // M6a: the same parameters run the process proxy without TUN.
         'cmd': proxify ? 'proxify' : 'start',
+        'owner': ?owner,
+        'lease_id': ?leaseId,
+        'deployment_id': ?deploymentId,
         'tun': {
           'core_port': corePort,
           'user': user,
@@ -213,9 +236,17 @@ class TunService {
         },
       }));
 
-  Future<TunStatus> stop() async => _status(await _call({'cmd': 'stop'}));
+  Future<TunStatus> stop({String? owner, String? leaseId}) async => _status(await _call({
+        'cmd': 'stop',
+        'owner': ?owner,
+        'lease_id': ?leaseId,
+      }));
 
-  Future<TunStatus> stopProxify() async => _status(await _call({'cmd': 'proxify_stop'}));
+  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async => _status(await _call({
+        'cmd': 'proxify_stop',
+        'owner': ?owner,
+        'lease_id': ?leaseId,
+      }));
 
   /// Runs `mimox-svc install` elevated: Windows shows its UAC prompt and the
   /// user approves it. Returns an error text, or null when installed.
