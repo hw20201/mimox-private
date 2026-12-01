@@ -912,9 +912,102 @@ class AppState extends ChangeNotifier {
     if (api == null) unawaited(loadOfflineGroups());
   }
 
+  String? _lastHostInstanceId;
+  int _lastHostGeneration = 0;
+
   void _onStatus(CoreStatus s) {
+    // Drop out-of-order status events from an older generation of the same host instance (P1-03).
+    if (s.instanceId != null && s.generation != null) {
+      if (_lastHostInstanceId == s.instanceId && s.generation! < _lastHostGeneration) {
+        return;
+      }
+      _lastHostInstanceId = s.instanceId;
+      _lastHostGeneration = s.generation!;
+    }
     status = s;
     if (s.state == CoreState.error && s.error != null) lastError = s.error;
+
+    // P1-03: Android VpnService.onRevoke() or :core host death MUST immediately
+    // fence the SessionCoordinator generation so any in-flight deploy/switch
+    // task cannot apply stale system side effects or overwrite a newer session!
+    if (s.revoked) {
+      _detach();
+      activeDeployment = null;
+      final revokeReqId = 'platform-revoke-${++_cmdReqSeq}';
+      unawaited(session.revoke(
+        clientId: 'platform',
+        requestId: revokeReqId,
+        cleanup: (revCtx) async {
+          if (revCtx.isFenced()) {
+            return SessionExecResult(
+              state: ReceiptState.cancelled,
+              snapshot: runtimeFacts,
+              deploymentId: activeDeployment?.deploymentId,
+            );
+          }
+          if (_sysProxyPort != null) {
+            await _syncSystemProxy();
+          }
+          if (tunStatus.running || tunStatus.proxify) {
+            await _stopTun();
+          }
+          if (!revCtx.isFenced() && !core.isRunning) {
+            activeDeployment = null;
+            persistedDeployment = null;
+            await deploymentStore.clear();
+            _updateRuntimeFacts(
+              coreFact: ResourceFact(
+                resource: 'core',
+                requested: false,
+                observed: ResourceState.off,
+                source: 'vpn_revoked',
+                reason: s.error,
+              ),
+              xrayFact: const ResourceFact(
+                resource: 'xray',
+                requested: false,
+                observed: ResourceState.off,
+                source: 'vpn_revoked',
+              ),
+              localProxyFact: const ResourceFact(
+                resource: 'localProxy',
+                requested: false,
+                observed: ResourceState.off,
+                source: 'vpn_revoked',
+              ),
+              takeoverFact: const ResourceFact(
+                resource: 'takeover',
+                requested: false,
+                observed: ResourceState.off,
+                source: 'vpn_revoked',
+              ),
+              errors: s.error != null
+                  ? [
+                      StructuredRuntimeError(
+                        stage: 'revoke',
+                        resource: 'takeover',
+                        code: 'VPN_REVOKED',
+                        message: s.error!,
+                        retryable: true,
+                      ),
+                    ]
+                  : const [],
+              clearConfirmed: true,
+              clearOperation: true,
+            );
+            notifyListeners();
+          }
+          return SessionExecResult(
+            state: ReceiptState.succeeded,
+            snapshot: runtimeFacts,
+            deploymentId: activeDeployment?.deploymentId,
+          );
+        },
+      ));
+      notifyListeners();
+      return;
+    }
+
     if (s.state == CoreState.running && api == null && !busy) {
       // Started without this UI: the quick settings tile, at boot, or the
       // UI process was restarted after lightweight mode while `:core` kept
@@ -1232,7 +1325,13 @@ class AppState extends ChangeNotifier {
   /// Generates and runs the active profile. False when the core refused
   /// it (the previous config keeps running if rollback succeeded; [lastError]
   /// and [runtimeFacts] describe the verified state).
-  Future<bool> _apply({bool start = false, ActiveDeployment? previousDeploymentOverride}) async {
+  Future<bool> _apply({
+    bool start = false,
+    ActiveDeployment? previousDeploymentOverride,
+    SessionExecContext? ctx,
+  }) async {
+    // P1-03: Check generation fencing BEFORE any state mutation or OS side effect!
+    if (ctx?.isFenced() == true) return false;
     // P1-04: Never allow new deployments while an unverified recovery barrier is active!
     final barrier = activeRecoveryBarrier ?? await recoveryBarrier.read();
     if (barrier != null) {
@@ -1298,10 +1397,12 @@ class AppState extends ChangeNotifier {
     await deploymentStore.save(preparingRecord);
 
     if (start) await prefetchRuleSets(this);
+    if (ctx?.isFenced() == true) return false;
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
     // service. The program rules apply in both: the process proxy takes
     // over only their programs, the TUN routes their programs by them.
     final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
+    if (ctx?.isFenced() == true) return false;
 
     // Phase 2: Applying — persist Applying before mutating core/OS resources.
     final applyingRecord = preparingRecord.copyWith(phase: DeploymentPhase.applying);
@@ -1330,6 +1431,12 @@ class AppState extends ChangeNotifier {
       deploymentId: pendingDeployId,
       catalogEpoch: session.catalogEpoch,
     );
+    // P1-03: Check generation fencing AFTER async core start/reload returns!
+    // A fenced/revoked Session A MUST NEVER mutate activeDeployment, sysproxy, TUN, or DB!
+    if (ctx?.isFenced() == true) {
+      if (plan != null) _tunPorts.reset();
+      return false;
+    }
     _lastApplyOutcome = out;
     lastWarnings = out.warnings;
     if (!out.ok) {
@@ -1558,9 +1665,12 @@ class AppState extends ChangeNotifier {
       deploymentPhase: DeploymentPhase.verifying,
     );
     await _attach();
+    if (ctx?.isFenced() == true) return false;
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
+    if (ctx?.isFenced() == true) return false;
     await _syncTun(p.id, plan, tunRules);
+    if (ctx?.isFenced() == true) return false;
 
     // Phase 4: Commit Active ONLY if every requested resource verified healthy;
     // otherwise persist Degraded / RecoveryRequired truthfully (P1-01 / audit §6).
@@ -1601,7 +1711,14 @@ class AppState extends ChangeNotifier {
             payload: {'profileId': active?.id},
           ),
           (ctx) async {
-            final ok = await _apply(start: true);
+            final ok = await _apply(start: true, ctx: ctx);
+            if (ctx.isFenced()) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
             if (core.isRunning) {
               connectedSince = DateTime.now();
               // Through the core's own port: GitHub may not be reachable directly.
@@ -2014,7 +2131,14 @@ class AppState extends ChangeNotifier {
             payload: {'profileId': active?.id},
           ),
           (ctx) async {
-            final ok = await _apply();
+            final ok = await _apply(ctx: ctx);
+            if (ctx.isFenced()) {
+              return SessionExecResult(
+                state: ReceiptState.cancelled,
+                snapshot: runtimeFacts,
+                deploymentId: activeDeployment?.deploymentId,
+              );
+            }
             return SessionExecResult(
               state: !ok
                   ? ReceiptState.failed
@@ -2787,7 +2911,14 @@ class AppState extends ChangeNotifier {
                   switching = false;
                 }
               }
-              ok = await _apply(previousDeploymentOverride: prevDeployment);
+              ok = await _apply(previousDeploymentOverride: prevDeployment, ctx: ctx);
+              if (ctx.isFenced()) {
+                return SessionExecResult(
+                  state: ReceiptState.cancelled,
+                  snapshot: runtimeFacts,
+                  deploymentId: activeDeployment?.deploymentId,
+                );
+              }
             } catch (e) {
               if (wasRunning) {
                 if (!identical(gen, prevGen)) {

@@ -58,6 +58,8 @@ class MainActivity : FlutterActivity() {
                 "secret" to d.getString(CoreProtocol.KEY_SECRET),
                 "instanceId" to d.getString(CoreProtocol.KEY_INSTANCE_ID),
                 "generation" to d.getInt(CoreProtocol.KEY_GENERATION, 0),
+                "revoked" to d.getBoolean(CoreProtocol.KEY_REVOKED, false),
+                "event" to (d.getString(CoreProtocol.KEY_EVENT) ?: "normal"),
             )
             stateSink?.success(lastState)
         }
@@ -75,10 +77,16 @@ class MainActivity : FlutterActivity() {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            // The :core process died; fail in-flight requests, report idle and rebind when it comes back.
+            // The :core process died; fail in-flight requests, signal revocation so
+            // SessionCoordinator fences any in-flight UI deployment, and rebind later (P1-03).
             service = null
             failPending("core process exited")
-            lastState = mapOf("state" to CoreProtocol.State.IDLE.name, "error" to "core process exited")
+            lastState = mapOf(
+                "state" to CoreProtocol.State.IDLE.name,
+                "error" to "core process exited",
+                "revoked" to true,
+                "event" to "process_died",
+            )
             stateSink?.success(lastState)
         }
     }

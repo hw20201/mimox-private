@@ -25,8 +25,15 @@ class AndroidCore extends CoreController {
     };
     hostInstanceId = m['instanceId'] as String?;
     hostGeneration = (m['generation'] as num?)?.toInt() ?? hostGeneration;
-    _running = state == CoreState.running;
-    return CoreStatus(state, error: m['error'] as String?);
+    final revoked = m['revoked'] == true;
+    _running = state == CoreState.running && !revoked;
+    return CoreStatus(
+      state,
+      error: m['error'] as String?,
+      revoked: revoked,
+      instanceId: hostInstanceId,
+      generation: hostGeneration,
+    );
   }).asBroadcastStream();
 
   bool _running = false;

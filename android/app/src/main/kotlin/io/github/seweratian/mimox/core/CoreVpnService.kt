@@ -62,6 +62,7 @@ class CoreVpnService : VpnService() {
         val replyTo = msg.replyTo ?: return
         val callIn = msg.data.getString(CoreProtocol.KEY_IN)
         val callOut = msg.data.getString(CoreProtocol.KEY_OUT)
+        val expectedSeq = runSeq
         worker.execute {
             val candidate = if (callIn != null && what != CoreProtocol.MSG_CALL) java.io.File(callIn) else CoreProtocol.candidateFile(this)
             val error = try {
@@ -75,11 +76,23 @@ class CoreVpnService : VpnService() {
                                 candidate.absolutePath,
                                 xrayBinary(),
                             )
-                        else -> if (!coreRunning) {
-                            "core is not running"
+                        else -> if (expectedSeq != runSeq || !coreRunning) {
+                            "core is not running or session was revoked"
                         } else {
-                            NativeCore.nativeReload(candidate.absolutePath)
-                                ?: run { candidate.copyTo(CoreProtocol.configFile(this), overwrite = true); null }
+                            val reloadErr = NativeCore.nativeReload(candidate.absolutePath)
+                            if (expectedSeq != runSeq) {
+                                // Session revoked/superseded during reload: never commit candidate or keep core alive.
+                                if (coreRunning) {
+                                    runCatching { NativeCore.nativeStop() }
+                                    coreRunning = false
+                                }
+                                "session was revoked during reload"
+                            } else {
+                                reloadErr ?: run {
+                                    candidate.copyTo(CoreProtocol.configFile(this), overwrite = true)
+                                    null
+                                }
+                            }
                         }
                     }
                 }.getOrElse { it.message ?: it.toString() }
@@ -104,6 +117,8 @@ class CoreVpnService : VpnService() {
     private var mtu = MTU
     private var state = State.IDLE
     @Volatile private var runSeq = 0
+    @Volatile private var lastRevoked = false
+    @Volatile private var lastEvent = "normal"
     private var lastError: String? = null
     private var secret: String = ""
 
@@ -303,6 +318,8 @@ class CoreVpnService : VpnService() {
     /** Starting while running is a full restart: per-app changes need a new TUN. */
     private fun start(o: Options) {
         val seq = ++runSeq
+        lastRevoked = false
+        lastEvent = "normal"
         mtu = o.mtu
         cardNode = null
         activeNode = null
@@ -492,10 +509,12 @@ class CoreVpnService : VpnService() {
         false // uninstalled since the list was saved; skipped
     }
 
-    private fun stop(error: String?) {
-        if (state == State.STOPPING) return
-        if (state == State.IDLE && error == null) return
+    private fun stop(error: String?, revoked: Boolean = false) {
+        if (!revoked && state == State.STOPPING) return
+        if (!revoked && state == State.IDLE && error == null) return
         val seq = ++runSeq
+        lastRevoked = revoked
+        lastEvent = if (revoked) "revoked" else "stopped"
         cardNode = null
         activeNode = null
         activeSecret = ""
@@ -532,13 +551,25 @@ class CoreVpnService : VpnService() {
         }
     }
 
-    /** SPEC F-RUN-10 / R6: system revocation takes immediate priority over any in-flight start. */
+    /**
+     * SPEC F-RUN-10 / R6 / P1-03: system revocation immediately invalidates the
+     * active session generation and broadcasts `revoked = true` to the UI
+     * SessionCoordinator before asynchronous teardown finishes.
+     */
     override fun onRevoke() {
         runSeq++
-        stop("VPN was revoked by the system or another VPN app")
+        lastRevoked = true
+        lastEvent = "revoked"
+        lastError = "VPN was revoked by the system or another VPN app"
+        clients.toList().forEach { pushState(it) }
+        stop("VPN was revoked by the system or another VPN app", revoked = true)
     }
 
     override fun onDestroy() {
+        runSeq++
+        lastRevoked = true
+        lastEvent = "destroyed"
+        clients.toList().forEach { pushState(it) }
         showingNotification = false
         activeSecret = ""
         activeNode = null
@@ -685,6 +716,8 @@ class CoreVpnService : VpnService() {
             putString(CoreProtocol.KEY_SECRET, secret)
             putString(CoreProtocol.KEY_INSTANCE_ID, instanceId)
             putInt(CoreProtocol.KEY_GENERATION, runSeq)
+            putBoolean(CoreProtocol.KEY_REVOKED, lastRevoked)
+            putString(CoreProtocol.KEY_EVENT, lastEvent)
         }
         try {
             client.send(Message.obtain(null, CoreProtocol.MSG_STATE).apply { this.data = data })

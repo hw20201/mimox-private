@@ -9,9 +9,21 @@ import 'mihomo_api.dart';
 enum CoreState { idle, starting, running, stopping, error }
 
 class CoreStatus {
-  const CoreStatus(this.state, {this.error});
+  const CoreStatus(
+    this.state, {
+    this.error,
+    this.revoked = false,
+    this.instanceId,
+    this.generation,
+  });
   final CoreState state;
   final String? error;
+
+  /// True when the platform revoked VPN permission or the `:core` host died
+  /// unexpectedly, requiring immediate SessionCoordinator generation fencing (P1-03).
+  final bool revoked;
+  final String? instanceId;
+  final int? generation;
 
   static const idle = CoreStatus(CoreState.idle);
 }

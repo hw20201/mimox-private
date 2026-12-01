@@ -53,6 +53,8 @@ object CoreProtocol {
     const val KEY_VERSION = "version"
     const val KEY_INSTANCE_ID = "instance_id"
     const val KEY_GENERATION = "generation"
+    const val KEY_REVOKED = "revoked"
+    const val KEY_EVENT = "event"
 
     enum class State { IDLE, STARTING, RUNNING, STOPPING, ERROR }
 
