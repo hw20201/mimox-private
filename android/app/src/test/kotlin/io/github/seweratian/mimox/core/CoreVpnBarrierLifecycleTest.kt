@@ -233,7 +233,7 @@ class CoreVpnBarrierLifecycleTest {
             "CoreTileService must NOT start CoreVpnService while restore barrier is active",
             shadowOf(RuntimeEnvironment.getApplication()).nextStartedService,
         )
-        tileController.destroy()
+        tile.onDestroy()
 
         // 2. Notification card connectLast() must NOT start CoreVpnService while restore barrier is active
         val vpnController = Robolectric.buildService(CoreVpnService::class.java).create()
