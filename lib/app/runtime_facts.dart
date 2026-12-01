@@ -76,7 +76,72 @@ enum DeploymentPhase {
   }
 }
 
-/// Immutable audit entry recorded for every accepted [DeploymentStateMachine] transition (AUD-10).
+/// Structured evidence proving that a recovery barrier and all system resources
+/// were verified clean before leaving [DeploymentPhase.recoveryRequired] (F4-10).
+class RecoveryVerificationProof {
+  const RecoveryVerificationProof({
+    required this.generation,
+    required this.source,
+    required this.reason,
+    required this.verifiedAtMs,
+    required this.coreVerified,
+    required this.barrierCleared,
+    required this.resourcesClean,
+  });
+
+  final int generation;
+  final String source;
+  final String reason;
+  final int verifiedAtMs;
+  final bool coreVerified;
+  final bool barrierCleared;
+  final bool resourcesClean;
+
+  bool get isValid =>
+      generation >= 0 &&
+      source.isNotEmpty &&
+      reason.isNotEmpty &&
+      verifiedAtMs > 0 &&
+      coreVerified &&
+      barrierCleared &&
+      resourcesClean;
+}
+
+/// Structured evidence proving that a deployment's core process, identity,
+/// config digest, and all requested OS resources are verified healthy before
+/// entering [DeploymentPhase.active] (F4-10).
+class DeploymentActivationProof {
+  const DeploymentActivationProof({
+    required this.generation,
+    required this.deploymentId,
+    this.coreInstanceId,
+    required this.configHash,
+    required this.source,
+    required this.verifiedAtMs,
+    required this.coreOn,
+    required this.allRequestedResourcesOn,
+  });
+
+  final int generation;
+  final String deploymentId;
+  final String? coreInstanceId;
+  final String configHash;
+  final String source;
+  final int verifiedAtMs;
+  final bool coreOn;
+  final bool allRequestedResourcesOn;
+
+  bool get isValid =>
+      generation >= 0 &&
+      deploymentId.isNotEmpty &&
+      configHash.isNotEmpty &&
+      source.isNotEmpty &&
+      verifiedAtMs > 0 &&
+      coreOn &&
+      allRequestedResourcesOn;
+}
+
+/// Immutable audit entry recorded for every accepted [DeploymentStateMachine] transition (AUD-10 / F4-10).
 class DeploymentTransitionRecord {
   const DeploymentTransitionRecord({
     required this.from,
@@ -85,6 +150,8 @@ class DeploymentTransitionRecord {
     required this.reason,
     required this.generation,
     required this.timestampMs,
+    this.hasRecoveryProof = false,
+    this.hasActivationProof = false,
   });
 
   final DeploymentPhase from;
@@ -93,6 +160,8 @@ class DeploymentTransitionRecord {
   final String reason;
   final int generation;
   final int timestampMs;
+  final bool hasRecoveryProof;
+  final bool hasActivationProof;
 
   Map<String, Object?> toJson() => {
         'from': from.name,
@@ -101,6 +170,8 @@ class DeploymentTransitionRecord {
         'reason': reason,
         'generation': generation,
         'timestampMs': timestampMs,
+        'hasRecoveryProof': hasRecoveryProof,
+        'hasActivationProof': hasActivationProof,
       };
 }
 
@@ -117,24 +188,30 @@ class DeploymentTransitionResult {
   final String? rejectionReason;
 }
 
-/// Single authoritative enforcement point for [DeploymentPhase] transitions (AUD-10).
+/// Single authoritative enforcement point for [DeploymentPhase] transitions (AUD-10 / F4-10).
 ///
 /// Enforces:
 /// - Legal transition graph (`canTransitionTo`)
 /// - `recoveryRequired` cannot jump directly to `active` or `preparing`, and cannot
-///   return to `idle` without explicit `recoveryVerified: true`
-/// - Generation isolation: delayed callbacks carrying a stale generation are rejected
-/// - Bounded audit trail of every transition with explicit `source` and `reason`
+///   leave to `idle` OR `recovering -> active/idle` without a valid [RecoveryVerificationProof]
+/// - ANY transition into `active` (including `verifying -> active`, `recovering -> active`,
+///   and `degraded -> active`) requires a valid [DeploymentActivationProof]
+/// - Generation isolation: delayed callbacks or proofs carrying a stale generation are rejected
+/// - Bounded audit trail of every transition with explicit `source`, `reason`, and proof flags
 class DeploymentStateMachine {
-  DeploymentStateMachine({DeploymentPhase initial = DeploymentPhase.idle}) : _phase = initial;
+  DeploymentStateMachine({DeploymentPhase initial = DeploymentPhase.idle})
+      : _phase = initial,
+        _awaitingRecoveryVerification = initial == DeploymentPhase.recoveryRequired;
 
   DeploymentPhase _phase;
   int _generation = 0;
+  bool _awaitingRecoveryVerification;
   final _history = <DeploymentTransitionRecord>[];
   static const _maxHistory = 64;
 
   DeploymentPhase get phase => _phase;
   int get generation => _generation;
+  bool get awaitingRecoveryVerification => _awaitingRecoveryVerification;
   List<DeploymentTransitionRecord> get history => List<DeploymentTransitionRecord>.unmodifiable(_history);
 
   /// Advances the generation floor (e.g. immediately on platform `onRevoke`) so
@@ -147,13 +224,15 @@ class DeploymentStateMachine {
 
   /// Attempts to transition from [phase] to [next]. Returns `accepted: false`
   /// without mutating state whenever the transition violates FSM rules,
-  /// lacks verification out of `recoveryRequired`, or carries a stale [generation].
+  /// lacks valid [recoveryProof]/[activationProof], or carries a stale [generation].
   DeploymentTransitionResult transition(
     DeploymentPhase next, {
     required String source,
     required String reason,
     int? generation,
     bool recoveryVerified = false,
+    RecoveryVerificationProof? recoveryProof,
+    DeploymentActivationProof? activationProof,
   }) {
     if (generation != null && generation < _generation) {
       return DeploymentTransitionResult(
@@ -162,15 +241,57 @@ class DeploymentStateMachine {
         rejectionReason: 'stale generation $generation < $_generation (source=$source)',
       );
     }
-    if (_phase == DeploymentPhase.recoveryRequired &&
-        next == DeploymentPhase.idle &&
-        !recoveryVerified) {
+    if (recoveryProof != null && recoveryProof.generation < _generation) {
       return DeploymentTransitionResult(
         accepted: false,
         phase: _phase,
-        rejectionReason: 'cannot leave recoveryRequired to idle without verified recovery (source=$source)',
+        rejectionReason: 'stale recoveryProof generation ${recoveryProof.generation} < $_generation (source=$source)',
       );
     }
+    if (activationProof != null && activationProof.generation < _generation) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason: 'stale activationProof generation ${activationProof.generation} < $_generation (source=$source)',
+      );
+    }
+
+    final hasValidRecoveryProof = recoveryProof != null && recoveryProof.isValid;
+    final hasValidActivationProof = activationProof != null && activationProof.isValid;
+
+    // F4-10-A: Leaving recoveryRequired (either directly to idle OR via
+    // recoveryRequired -> recovering -> active/idle) MUST present valid RecoveryVerificationProof!
+    if (_phase == DeploymentPhase.recoveryRequired && next == DeploymentPhase.idle && !hasValidRecoveryProof) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason:
+            'cannot leave recoveryRequired to idle without valid RecoveryVerificationProof (source=$source)',
+      );
+    }
+    if (_awaitingRecoveryVerification &&
+        _phase == DeploymentPhase.recovering &&
+        (next == DeploymentPhase.active || next == DeploymentPhase.idle) &&
+        !hasValidRecoveryProof) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason:
+            'cannot bypass recoveryRequired via recovering -> ${next.name} without valid RecoveryVerificationProof (source=$source)',
+      );
+    }
+
+    // F4-10-B: ANY transition into Active (Verifying->Active, Recovering->Active,
+    // Degraded->Active) MUST present a valid DeploymentActivationProof!
+    if (next == DeploymentPhase.active && _phase != DeploymentPhase.active && !hasValidActivationProof) {
+      return DeploymentTransitionResult(
+        accepted: false,
+        phase: _phase,
+        rejectionReason:
+            'cannot transition ${_phase.name} -> active without valid DeploymentActivationProof (source=$source)',
+      );
+    }
+
     if (!_phase.canTransitionTo(next)) {
       return DeploymentTransitionResult(
         accepted: false,
@@ -182,7 +303,20 @@ class DeploymentStateMachine {
     if (generation != null && generation > _generation) {
       _generation = generation;
     }
+    if (recoveryProof != null && recoveryProof.generation > _generation) {
+      _generation = recoveryProof.generation;
+    }
+    if (activationProof != null && activationProof.generation > _generation) {
+      _generation = activationProof.generation;
+    }
     _phase = next;
+    if (next == DeploymentPhase.recoveryRequired) {
+      _awaitingRecoveryVerification = true;
+    } else if (_awaitingRecoveryVerification &&
+        (next == DeploymentPhase.idle || next == DeploymentPhase.active) &&
+        hasValidRecoveryProof) {
+      _awaitingRecoveryVerification = false;
+    }
     if (prev != next) {
       _history.add(DeploymentTransitionRecord(
         from: prev,
@@ -191,6 +325,8 @@ class DeploymentStateMachine {
         reason: reason,
         generation: _generation,
         timestampMs: DateTime.now().millisecondsSinceEpoch,
+        hasRecoveryProof: hasValidRecoveryProof,
+        hasActivationProof: hasValidActivationProof,
       ));
       while (_history.length > _maxHistory) {
         _history.removeAt(0);

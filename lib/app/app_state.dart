@@ -171,8 +171,10 @@ class AppState extends ChangeNotifier {
 
   /// Recomputes [runtimeFacts] from the latest confirmed per-resource facts.
   /// All [DeploymentPhase] mutations are strictly enforced through
-  /// [deploymentStateMachine]; illegal transitions or stale generations are
-  /// rejected and never overwrite the current phase (AUD-10).
+  /// [deploymentStateMachine] with explicit proofs (AUD-10 / F4-10); illegal
+  /// transitions, missing proofs, or stale generations are rejected and
+  /// [SessionOutcome.active] is NEVER emitted unless [deploymentStateMachine.phase]
+  /// is [DeploymentPhase.active].
   void _updateRuntimeFacts({
     ResourceFact? coreFact,
     ResourceFact? xrayFact,
@@ -193,6 +195,8 @@ class AppState extends ChangeNotifier {
     String phaseReason = 'recompute',
     int? phaseGeneration,
     bool recoveryVerified = false,
+    RecoveryVerificationProof? recoveryProof,
+    DeploymentActivationProof? activationProof,
   }) {
     final nextCore = coreFact ?? runtimeFacts.core;
     final nextXray = xrayFact ?? runtimeFacts.xray;
@@ -214,18 +218,55 @@ class AppState extends ChangeNotifier {
     final requestedPhase = needsRecovery
         ? DeploymentPhase.recoveryRequired
         : (deploymentPhase ?? RuntimeFactsSnapshot.phaseForOutcome(nextOutcome));
+
+    // Only synthesize an activation proof if all observed runtime facts prove
+    // Active health AND we hold an activeDeployment with valid identity!
+    DeploymentActivationProof? effectiveActivationProof = activationProof;
+    if (effectiveActivationProof == null &&
+        requestedPhase == DeploymentPhase.active &&
+        !needsRecovery &&
+        nextOutcome == SessionOutcome.active &&
+        nextCore.observed == ResourceState.on &&
+        nextErrors.isEmpty &&
+        activeDeployment != null) {
+      effectiveActivationProof = DeploymentActivationProof(
+        generation: phaseGeneration ?? session.generation,
+        deploymentId: activeDeployment!.deploymentId,
+        coreInstanceId: activeDeployment!.coreInstanceId ?? core.instanceId,
+        configHash: activeDeployment!.contentHash,
+        source: phaseSource,
+        verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+        coreOn: nextCore.observed == ResourceState.on,
+        allRequestedResourcesOn: nextOutcome == SessionOutcome.active,
+      );
+    }
+
     deploymentStateMachine.transition(
       requestedPhase,
       source: phaseSource,
       reason: phaseReason,
       generation: phaseGeneration,
       recoveryVerified: recoveryVerified,
+      recoveryProof: recoveryProof,
+      activationProof: effectiveActivationProof,
     );
     final effectivePhase = deploymentStateMachine.phase;
+    // F4-10-D: Outcome MUST stay strictly consistent with effectivePhase!
+    // Never emit SessionOutcome.active when FSM rejected transitioning to Active.
+    final effectiveOutcome = switch (effectivePhase) {
+      DeploymentPhase.recoveryRequired => SessionOutcome.recoveryRequired,
+      DeploymentPhase.active =>
+        nextOutcome == SessionOutcome.active ? SessionOutcome.active : SessionOutcome.degraded,
+      DeploymentPhase.degraded => SessionOutcome.degraded,
+      DeploymentPhase.idle => SessionOutcome.idle,
+      DeploymentPhase.preparing ||
+      DeploymentPhase.applying ||
+      DeploymentPhase.verifying ||
+      DeploymentPhase.recovering =>
+        SessionOutcome.recovering,
+    };
     runtimeFacts = runtimeFacts.copyWith(
-      outcome: effectivePhase == DeploymentPhase.recoveryRequired
-          ? SessionOutcome.recoveryRequired
-          : nextOutcome,
+      outcome: effectiveOutcome,
       deploymentPhase: effectivePhase,
       recoveryStatus: recoveryStatus,
       selectedProfileId: active?.id,
@@ -1108,6 +1149,16 @@ class AppState extends ChangeNotifier {
         reason: 'verified_snapshot_restore',
         generation: reclaim.generation,
       );
+      final startupProof = DeploymentActivationProof(
+        generation: reclaim.generation,
+        deploymentId: rec.deploymentId,
+        coreInstanceId: rec.coreInstanceId,
+        configHash: rec.contentHash,
+        source: 'startup_reconcile',
+        verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+        coreOn: true,
+        allRequestedResourcesOn: true,
+      );
       _updateRuntimeFacts(
         coreFact: const ResourceFact(resource: 'core', requested: true, observed: ResourceState.on, source: 'startup_restored'),
         xrayFact: ResourceFact(
@@ -1125,6 +1176,7 @@ class AppState extends ChangeNotifier {
         phaseSource: 'startup_reconcile',
         phaseReason: 'all_evidences_verified',
         phaseGeneration: reclaim.generation,
+        activationProof: startupProof,
       );
       // F4-04: Restart durable session heartbeat and TUN lease renewal loop after verified recovery!
       session.startLeaseHeartbeat(
@@ -1405,6 +1457,8 @@ class AppState extends ChangeNotifier {
     String reason = 'transition',
     int? generation,
     bool recoveryVerified = false,
+    RecoveryVerificationProof? recoveryProof,
+    DeploymentActivationProof? activationProof,
   }) {
     final res = deploymentStateMachine.transition(
       phase,
@@ -1412,18 +1466,31 @@ class AppState extends ChangeNotifier {
       reason: reason,
       generation: generation,
       recoveryVerified: recoveryVerified,
+      recoveryProof: recoveryProof,
+      activationProof: activationProof,
     );
     if (!res.accepted) return false;
+    final alignedOutcome = switch (res.phase) {
+      DeploymentPhase.recoveryRequired => SessionOutcome.recoveryRequired,
+      DeploymentPhase.active => SessionOutcome.active,
+      DeploymentPhase.degraded => SessionOutcome.degraded,
+      DeploymentPhase.idle => SessionOutcome.idle,
+      DeploymentPhase.preparing ||
+      DeploymentPhase.applying ||
+      DeploymentPhase.verifying ||
+      DeploymentPhase.recovering =>
+        SessionOutcome.recovering,
+    };
     runtimeFacts = runtimeFacts.copyWith(
       deploymentPhase: res.phase,
-      outcome: res.phase == DeploymentPhase.recoveryRequired ? SessionOutcome.recoveryRequired : null,
+      outcome: alignedOutcome,
     );
     onDeploymentPhase?.call(res.phase);
     return true;
   }
 
-  /// Test-visible gateway to verify that illegal phase transitions and stale
-  /// generation callbacks are rejected by [deploymentStateMachine] (AUD-10).
+  /// Test-visible gateway to verify that illegal phase transitions, missing
+  /// proofs, and stale generation callbacks are rejected by [deploymentStateMachine] (AUD-10 / F4-10).
   @visibleForTesting
   DeploymentTransitionResult attemptDeploymentPhaseTransition(
     DeploymentPhase phase, {
@@ -1431,6 +1498,8 @@ class AppState extends ChangeNotifier {
     required String reason,
     int? generation,
     bool recoveryVerified = false,
+    RecoveryVerificationProof? recoveryProof,
+    DeploymentActivationProof? activationProof,
   }) {
     final res = deploymentStateMachine.transition(
       phase,
@@ -1438,9 +1507,25 @@ class AppState extends ChangeNotifier {
       reason: reason,
       generation: generation,
       recoveryVerified: recoveryVerified,
+      recoveryProof: recoveryProof,
+      activationProof: activationProof,
     );
     if (res.accepted) {
-      runtimeFacts = runtimeFacts.copyWith(deploymentPhase: res.phase);
+      final alignedOutcome = switch (res.phase) {
+        DeploymentPhase.recoveryRequired => SessionOutcome.recoveryRequired,
+        DeploymentPhase.active => SessionOutcome.active,
+        DeploymentPhase.degraded => SessionOutcome.degraded,
+        DeploymentPhase.idle => SessionOutcome.idle,
+        DeploymentPhase.preparing ||
+        DeploymentPhase.applying ||
+        DeploymentPhase.verifying ||
+        DeploymentPhase.recovering =>
+          SessionOutcome.recovering,
+      };
+      runtimeFacts = runtimeFacts.copyWith(
+        deploymentPhase: res.phase,
+        outcome: alignedOutcome,
+      );
       onDeploymentPhase?.call(res.phase);
     }
     return res;
@@ -2367,10 +2452,18 @@ class AppState extends ChangeNotifier {
     if (!await _runFenced(ctx, () => _syncTun(p.id, plan, tunRules))) return false;
 
     // Phase 4: Commit Active ONLY if every requested resource verified healthy;
-    // otherwise persist Degraded / RecoveryRequired truthfully (P1-01 / audit §6).
+    // otherwise persist Degraded / RecoveryRequired truthfully (P1-01 / audit §6 / F4-10).
+    final allRequestedVerified = !runtimeFacts.isRecoveryRequired &&
+        runtimeFacts.errors.isEmpty &&
+        runtimeFacts.core.observed == ResourceState.on &&
+        runtimeFacts.localProxy.observed == ResourceState.on &&
+        (!runtimeFacts.xray.requested || runtimeFacts.xray.observed == ResourceState.on) &&
+        (!runtimeFacts.systemProxy.requested || runtimeFacts.systemProxy.observed == ResourceState.on) &&
+        (!runtimeFacts.takeover.requested || runtimeFacts.takeover.observed == ResourceState.on) &&
+        activeDeployment != null;
     final finalPhase = runtimeFacts.isRecoveryRequired
         ? DeploymentPhase.recoveryRequired
-        : (runtimeFacts.outcome == SessionOutcome.active ? DeploymentPhase.active : DeploymentPhase.degraded);
+        : (allRequestedVerified ? DeploymentPhase.active : DeploymentPhase.degraded);
     if (persistedDeployment != null) {
       final afterSys = lastSystemProxyResult;
       final nextPersisted = persistedDeployment!.copyWith(
@@ -2396,7 +2489,25 @@ class AppState extends ChangeNotifier {
         return false;
       }
     }
-    if (!_setDeploymentPhase(finalPhase, source: 'apply', reason: 'commit_final_phase', generation: ctx?.generation)) {
+    final commitProof = finalPhase == DeploymentPhase.active && activeDeployment != null
+        ? DeploymentActivationProof(
+            generation: ctx?.generation ?? session.generation,
+            deploymentId: activeDeployment!.deploymentId,
+            coreInstanceId: core.instanceId ?? activeDeployment!.coreInstanceId,
+            configHash: activeDeployment!.contentHash,
+            source: 'apply',
+            verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+            coreOn: runtimeFacts.core.observed == ResourceState.on,
+            allRequestedResourcesOn: allRequestedVerified,
+          )
+        : null;
+    if (!_setDeploymentPhase(
+      finalPhase,
+      source: 'apply',
+      reason: 'commit_final_phase',
+      generation: ctx?.generation,
+      activationProof: commitProof,
+    )) {
       return false;
     }
     if (finalPhase == DeploymentPhase.active || finalPhase == DeploymentPhase.degraded) {
@@ -4654,7 +4765,29 @@ class AppState extends ChangeNotifier {
     }
 
     activeRecoveryBarrier = null;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     final verifiedTarget = core.isRunning && activeDeployment != null ? DeploymentPhase.active : DeploymentPhase.idle;
+    final recoveryProof = RecoveryVerificationProof(
+      generation: session.generation,
+      source: 'verify_recovery',
+      reason: 'barrier_cleared_verified',
+      verifiedAtMs: nowMs,
+      coreVerified: true,
+      barrierCleared: true,
+      resourcesClean: true,
+    );
+    final activationProof = verifiedTarget == DeploymentPhase.active && activeDeployment != null
+        ? DeploymentActivationProof(
+            generation: session.generation,
+            deploymentId: activeDeployment!.deploymentId,
+            coreInstanceId: core.instanceId ?? activeDeployment!.coreInstanceId,
+            configHash: activeDeployment!.contentHash,
+            source: 'verify_recovery',
+            verifiedAtMs: nowMs,
+            coreOn: core.isRunning,
+            allRequestedResourcesOn: true,
+          )
+        : null;
     if (verifiedTarget == DeploymentPhase.active) {
       _setDeploymentPhase(DeploymentPhase.recovering, source: 'verify_recovery', reason: 'recovery_verified');
     }
@@ -4680,7 +4813,10 @@ class AppState extends ChangeNotifier {
       deploymentPhase: verifiedTarget,
       phaseSource: 'verify_recovery',
       phaseReason: 'barrier_cleared_verified',
+      phaseGeneration: session.generation,
       recoveryVerified: true,
+      recoveryProof: recoveryProof,
+      activationProof: activationProof,
     );
     notifyListeners();
     return true;

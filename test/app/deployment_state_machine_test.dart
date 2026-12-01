@@ -164,11 +164,47 @@ void main() {
       expect(fsm.phase, DeploymentPhase.idle);
     }
 
-    // Legal chain: Idle -> Preparing -> Applying -> Verifying -> Active
+    final validActivation = DeploymentActivationProof(
+      generation: 1,
+      deploymentId: 'dep-1',
+      coreInstanceId: 'inst-1',
+      configHash: 'sha256-1',
+      source: 'apply',
+      verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      coreOn: true,
+      allRequestedResourcesOn: true,
+    );
+    final validRecovery = RecoveryVerificationProof(
+      generation: 2,
+      source: 'verify',
+      reason: 'verified_clear',
+      verifiedAtMs: DateTime.now().millisecondsSinceEpoch,
+      coreVerified: true,
+      barrierCleared: true,
+      resourcesClean: true,
+    );
+
+    // Legal chain: Idle -> Preparing -> Applying -> Verifying -> Active (requires valid DeploymentActivationProof!)
     expect(fsm.transition(DeploymentPhase.preparing, source: 'apply', reason: 'prep', generation: 1).accepted, isTrue);
     expect(fsm.transition(DeploymentPhase.applying, source: 'apply', reason: 'core', generation: 1).accepted, isTrue);
     expect(fsm.transition(DeploymentPhase.verifying, source: 'apply', reason: 'verify', generation: 1).accepted, isTrue);
-    expect(fsm.transition(DeploymentPhase.active, source: 'apply', reason: 'commit', generation: 1).accepted, isTrue);
+    expect(
+      fsm.transition(DeploymentPhase.active, source: 'apply', reason: 'no_proof', generation: 1).accepted,
+      isFalse,
+      reason: 'Verifying -> Active without DeploymentActivationProof must fail closed',
+    );
+    expect(
+      fsm
+          .transition(
+            DeploymentPhase.active,
+            source: 'apply',
+            reason: 'commit',
+            generation: 1,
+            activationProof: validActivation,
+          )
+          .accepted,
+      isTrue,
+    );
     expect(fsm.phase, DeploymentPhase.active);
     expect(fsm.history.length, 4);
 
@@ -188,9 +224,18 @@ void main() {
     );
     expect(fsm.phase, DeploymentPhase.recoveryRequired);
 
-    // Only verified recovery can return RecoveryRequired -> Idle!
+    // Only valid RecoveryVerificationProof can return RecoveryRequired -> Idle!
     expect(
-      fsm.transition(DeploymentPhase.idle, source: 'verify', reason: 'verified_clear', generation: 2, recoveryVerified: true).accepted,
+      fsm
+          .transition(
+            DeploymentPhase.idle,
+            source: 'verify',
+            reason: 'verified_clear',
+            generation: 2,
+            recoveryVerified: true,
+            recoveryProof: validRecovery,
+          )
+          .accepted,
       isTrue,
     );
     expect(fsm.phase, DeploymentPhase.idle);
@@ -211,5 +256,206 @@ void main() {
     final lateComplete = fsm.transition(DeploymentPhase.active, source: 'delayed_cb', reason: 'late_active', generation: 3);
     expect(lateComplete.accepted, isFalse);
     expect(fsm.phase, DeploymentPhase.idle);
+  });
+
+  test('F4-10-A/B/C/D: blocks RecoveryRequired->Recovering->Active and Degraded->Active without explicit valid proofs', () {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final fsm = DeploymentStateMachine(initial: DeploymentPhase.recoveryRequired);
+
+    // Entering Recovering from RecoveryRequired is allowed to perform verification...
+    expect(fsm.transition(DeploymentPhase.recovering, source: 'recovery', reason: 'begin', generation: 1).accepted, isTrue);
+    expect(fsm.awaitingRecoveryVerification, isTrue);
+
+    final activationOnly = DeploymentActivationProof(
+      generation: 1,
+      deploymentId: 'dep-bypass',
+      coreInstanceId: 'inst-1',
+      configHash: 'hash-1',
+      source: 'test',
+      verifiedAtMs: now,
+      coreOn: true,
+      allRequestedResourcesOn: true,
+    );
+
+    // F4-10-A: RecoveryRequired -> Recovering -> Active WITHOUT RecoveryVerificationProof MUST fail!
+    final bypassActive = fsm.transition(
+      DeploymentPhase.active,
+      source: 'bypass',
+      reason: 'skip_recovery_proof',
+      generation: 1,
+      activationProof: activationOnly,
+    );
+    expect(bypassActive.accepted, isFalse);
+    expect(fsm.phase, DeploymentPhase.recovering);
+
+    // RecoveryRequired -> Recovering -> Idle WITHOUT RecoveryVerificationProof MUST ALSO fail!
+    final bypassIdle = fsm.transition(
+      DeploymentPhase.idle,
+      source: 'bypass',
+      reason: 'skip_recovery_proof',
+      generation: 1,
+      recoveryVerified: true, // boolean alone is NOT sufficient!
+    );
+    expect(bypassIdle.accepted, isFalse);
+    expect(fsm.phase, DeploymentPhase.recovering);
+
+    // Invalid RecoveryVerificationProof (barrierCleared: false) MUST fail!
+    final invalidRecovery = RecoveryVerificationProof(
+      generation: 1,
+      source: 'verify',
+      reason: 'incomplete',
+      verifiedAtMs: now,
+      coreVerified: true,
+      barrierCleared: false,
+      resourcesClean: true,
+    );
+    expect(
+      fsm
+          .transition(
+            DeploymentPhase.active,
+            source: 'verify',
+            reason: 'bad_recovery_proof',
+            generation: 1,
+            recoveryProof: invalidRecovery,
+            activationProof: activationOnly,
+          )
+          .accepted,
+      isFalse,
+    );
+
+    // Valid RecoveryVerificationProof + Valid DeploymentActivationProof succeeds!
+    final validRecovery = RecoveryVerificationProof(
+      generation: 1,
+      source: 'verify',
+      reason: 'all_checks_passed',
+      verifiedAtMs: now,
+      coreVerified: true,
+      barrierCleared: true,
+      resourcesClean: true,
+    );
+    final okRecover = fsm.transition(
+      DeploymentPhase.active,
+      source: 'verify',
+      reason: 'verified_active',
+      generation: 1,
+      recoveryProof: validRecovery,
+      activationProof: activationOnly,
+    );
+    expect(okRecover.accepted, isTrue);
+    expect(fsm.phase, DeploymentPhase.active);
+    expect(fsm.awaitingRecoveryVerification, isFalse);
+    expect(fsm.history.last.hasRecoveryProof, isTrue);
+    expect(fsm.history.last.hasActivationProof, isTrue);
+
+    // F4-10-B: Degraded -> Active WITHOUT valid DeploymentActivationProof MUST fail!
+    expect(fsm.transition(DeploymentPhase.degraded, source: 'drift', reason: 'tun_lost', generation: 2).accepted, isTrue);
+    expect(
+      fsm.transition(DeploymentPhase.active, source: 'guess', reason: 'no_proof', generation: 2).accepted,
+      isFalse,
+    );
+    // Incomplete activation proof (coreOn: false) MUST fail!
+    expect(
+      fsm
+          .transition(
+            DeploymentPhase.active,
+            source: 'guess',
+            reason: 'bad_proof',
+            generation: 2,
+            activationProof: DeploymentActivationProof(
+              generation: 2,
+              deploymentId: 'dep-1',
+              configHash: 'hash-1',
+              source: 'guess',
+              verifiedAtMs: now,
+              coreOn: false,
+              allRequestedResourcesOn: true,
+            ),
+          )
+          .accepted,
+      isFalse,
+    );
+    // Stale generation in activationProof MUST fail!
+    expect(
+      fsm
+          .transition(
+            DeploymentPhase.active,
+            source: 'stale',
+            reason: 'stale_proof',
+            generation: 2,
+            activationProof: DeploymentActivationProof(
+              generation: 1, // < current generation 2!
+              deploymentId: 'dep-1',
+              configHash: 'hash-1',
+              source: 'stale',
+              verifiedAtMs: now,
+              coreOn: true,
+              allRequestedResourcesOn: true,
+            ),
+          )
+          .accepted,
+      isFalse,
+    );
+    expect(fsm.phase, DeploymentPhase.degraded);
+
+    // Valid Degraded -> Active with fresh DeploymentActivationProof succeeds!
+    expect(
+      fsm
+          .transition(
+            DeploymentPhase.active,
+            source: 'reverify',
+            reason: 'reverified_active',
+            generation: 2,
+            activationProof: DeploymentActivationProof(
+              generation: 2,
+              deploymentId: 'dep-1',
+              coreInstanceId: 'inst-1',
+              configHash: 'hash-1',
+              source: 'reverify',
+              verifiedAtMs: now,
+              coreOn: true,
+              allRequestedResourcesOn: true,
+            ),
+          )
+          .accepted,
+      isTrue,
+    );
+    expect(fsm.phase, DeploymentPhase.active);
+  });
+
+  test('F4-10-E: AppState never sets SessionOutcome.active when FSM rejects Active transition', () async {
+    final dir = await Directory.systemTemp.createTemp('mimox-f410-e-');
+    addTearDown(() async {
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final state = await AppState.openForTest(
+      db: AppDb(NativeDatabase.memory()),
+      core: _LifecycleCore(0),
+      prefs: prefs,
+      dataDir: dir,
+      tunSupportedOverride: false,
+    );
+    addTearDown(() async {
+      await state.close();
+      state.dispose();
+    });
+
+    // Move to Degraded; attempt transitioning to Active without proof -> rejected AND outcome stays Degraded!
+    expect(
+      state.attemptDeploymentPhaseTransition(DeploymentPhase.degraded, source: 'test', reason: 'degrade').accepted,
+      isTrue,
+    );
+    expect(state.runtimeFacts.deploymentPhase, DeploymentPhase.degraded);
+    expect(state.runtimeFacts.outcome, SessionOutcome.degraded);
+
+    final rejected = state.attemptDeploymentPhaseTransition(
+      DeploymentPhase.active,
+      source: 'test',
+      reason: 'unproven_active',
+    );
+    expect(rejected.accepted, isFalse);
+    expect(state.runtimeFacts.deploymentPhase, DeploymentPhase.degraded);
+    expect(state.runtimeFacts.outcome, isNot(SessionOutcome.active));
   });
 }
