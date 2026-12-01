@@ -196,6 +196,11 @@ class PersistedDeploymentRecord {
     }
     final phase = DeploymentPhase.values.where((p) => p.name == phaseName).firstOrNull;
     if (phase == null) return null;
+    final rawSnap = m['deploymentSnapshot'];
+    final parsedSnap = rawSnap == null ? null : ImmutableDeploymentSnapshot.tryParse(rawSnap);
+    if (rawSnap != null && parsedSnap == null) {
+      return null;
+    }
     final rec = PersistedDeploymentRecord(
       version: ver,
       deploymentId: deploymentId,
@@ -227,7 +232,7 @@ class PersistedDeploymentRecord {
       recoveryEvidence: m['recoveryEvidence'] is Map
           ? Map<String, Object?>.from(m['recoveryEvidence'] as Map)
           : const {},
-      deploymentSnapshot: ImmutableDeploymentSnapshot.tryParse(m['deploymentSnapshot']),
+      deploymentSnapshot: parsedSnap,
     );
     final expected = sha256.convert(utf8.encode(jsonEncode(rec._canonicalBody()))).toString();
     if (expected != checksum) return null;

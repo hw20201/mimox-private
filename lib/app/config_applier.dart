@@ -354,6 +354,9 @@ class ConfigApplier {
     final snapshot = ImmutableDeploymentSnapshot.fromPlan(
       plan: plan,
       deployedConfigHash: hash,
+      managed: managed,
+      extraListeners: extraListeners,
+      selections: sels,
     );
     final deployment = ActiveDeployment(
       deploymentId: deployId,

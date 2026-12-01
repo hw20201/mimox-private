@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
+
 import '../domain/generator.dart';
 import '../domain/plan_compiler.dart';
 
@@ -298,8 +300,9 @@ class ResourceFact {
 }
 
 /// Immutable deployed semantic snapshot persisted alongside [PersistedDeploymentRecord]
-/// so startup reconciliation restores the EXACT deployed configuration A rather than
-/// recompiling editable DB profile B (AUD-09).
+/// so startup reconciliation restores the EXACT deployed configuration A (including
+/// ManagedSettings, extraListeners, policy selections, and binding metadata) rather
+/// than recompiling editable DB profile B or reading mutable SharedPreferences (AUD-09 / F4-09).
 class ImmutableDeploymentSnapshot {
   const ImmutableDeploymentSnapshot({
     this.snapshotVersion = currentVersion,
@@ -314,10 +317,14 @@ class ImmutableDeploymentSnapshot {
     this.nameByNodeId = const {},
     this.matchTarget,
     this.xrayNodeIds = const [],
+    this.managed = const ManagedSettings(),
+    this.extraListeners = const [],
+    this.selections = const {},
     required this.deployedConfigHash,
+    this.snapshotChecksum,
   });
 
-  static const currentVersion = 1;
+  static const currentVersion = 2;
 
   final int snapshotVersion;
   final String planId;
@@ -331,27 +338,57 @@ class ImmutableDeploymentSnapshot {
   final Map<int, String> nameByNodeId;
   final String? matchTarget;
   final List<int> xrayNodeIds;
+  final ManagedSettings managed;
+  final List<Map<String, Object?>> extraListeners;
+  final Map<String, String> selections;
   final String deployedConfigHash;
+  final String? snapshotChecksum;
 
   factory ImmutableDeploymentSnapshot.fromPlan({
     required SemanticPlan plan,
     required String deployedConfigHash,
-  }) =>
-      ImmutableDeploymentSnapshot(
-        snapshotVersion: currentVersion,
-        planId: plan.planId,
-        profileId: plan.profileId,
-        profileRevision: plan.catalogRevision,
-        catalogEpoch: plan.catalogEpoch,
-        generatorVersion: planGeneratorVersion,
-        canonicalConfig: _cloneJsonMap(plan.canonicalConfig),
-        bindingSlots: [for (final s in plan.bindingSlots) s.toJson()],
-        canonicalXrayPlugin: plan.canonicalXrayPlugin == null ? null : _cloneJsonMap(plan.canonicalXrayPlugin!),
-        nameByNodeId: Map<int, String>.from(plan.gen.nameByNodeId),
-        matchTarget: plan.gen.matchTarget,
-        xrayNodeIds: plan.gen.xrayNodeIds.toList()..sort(),
-        deployedConfigHash: deployedConfigHash,
-      );
+    ManagedSettings managed = const ManagedSettings(),
+    List<Map<String, Object?>> extraListeners = const [],
+    Map<String, String> selections = const {},
+  }) {
+    final snap = ImmutableDeploymentSnapshot(
+      snapshotVersion: currentVersion,
+      planId: plan.planId,
+      profileId: plan.profileId,
+      profileRevision: plan.catalogRevision,
+      catalogEpoch: plan.catalogEpoch,
+      generatorVersion: planGeneratorVersion,
+      canonicalConfig: _cloneJsonMap(plan.canonicalConfig),
+      bindingSlots: [for (final s in plan.bindingSlots) s.toJson()],
+      canonicalXrayPlugin: plan.canonicalXrayPlugin == null ? null : _cloneJsonMap(plan.canonicalXrayPlugin!),
+      nameByNodeId: Map<int, String>.from(plan.gen.nameByNodeId),
+      matchTarget: plan.gen.matchTarget,
+      xrayNodeIds: plan.gen.xrayNodeIds.toList()..sort(),
+      managed: managed,
+      extraListeners: [for (final l in extraListeners) _cloneJsonMap(l)],
+      selections: Map<String, String>.from(selections),
+      deployedConfigHash: deployedConfigHash,
+    );
+    return ImmutableDeploymentSnapshot(
+      snapshotVersion: snap.snapshotVersion,
+      planId: snap.planId,
+      profileId: snap.profileId,
+      profileRevision: snap.profileRevision,
+      catalogEpoch: snap.catalogEpoch,
+      generatorVersion: snap.generatorVersion,
+      canonicalConfig: snap.canonicalConfig,
+      bindingSlots: snap.bindingSlots,
+      canonicalXrayPlugin: snap.canonicalXrayPlugin,
+      nameByNodeId: snap.nameByNodeId,
+      matchTarget: snap.matchTarget,
+      xrayNodeIds: snap.xrayNodeIds,
+      managed: snap.managed,
+      extraListeners: snap.extraListeners,
+      selections: snap.selections,
+      deployedConfigHash: snap.deployedConfigHash,
+      snapshotChecksum: snap.computeChecksum(),
+    );
+  }
 
   /// Reconstructs an in-memory [GenResult] strictly from this immutable deployed
   /// snapshot and its hash-verified YAML — never reading mutable DB profile B!
@@ -369,7 +406,7 @@ class ImmutableDeploymentSnapshot {
     return g;
   }
 
-  Map<String, Object?> toJson() => {
+  Map<String, Object?> _canonicalBody() => _canonicalizeJson({
         'snapshotVersion': snapshotVersion,
         'planId': planId,
         'profileId': profileId,
@@ -382,9 +419,28 @@ class ImmutableDeploymentSnapshot {
         'nameByNodeId': {for (final e in nameByNodeId.entries) '${e.key}': e.value},
         if (matchTarget != null) 'matchTarget': matchTarget,
         'xrayNodeIds': xrayNodeIds,
+        'managed': managed.toJson(),
+        'extraListeners': extraListeners,
+        'selections': selections,
         'deployedConfigHash': deployedConfigHash,
-      };
+      }) as Map<String, Object?>;
 
+  String computeChecksum() => sha256.convert(utf8.encode(jsonEncode(_canonicalBody()))).toString();
+
+  Map<String, Object?> toJson() {
+    final body = _canonicalBody();
+    return {
+      ...body,
+      'snapshotChecksum': snapshotChecksum ?? computeChecksum(),
+    };
+  }
+
+  /// Strict fail-closed deserializer (F4-09):
+  /// - Rejects unmigrated/unknown snapshot versions (`!= currentVersion`)
+  /// - Rejects missing or malformed `managed` (`ManagedSettings`)
+  /// - Rejects corrupted elements in `bindingSlots`, `nameByNodeId`, `xrayNodeIds`,
+  ///   `extraListeners`, or `selections` (NEVER silently filters bad elements!)
+  /// - Rejects missing or mismatched SHA-256 `snapshotChecksum`
   static ImmutableDeploymentSnapshot? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final m = Map<String, Object?>.from(raw);
@@ -396,7 +452,9 @@ class ImmutableDeploymentSnapshot {
     final generatorVersion = m['generatorVersion'];
     final canonicalConfig = m['canonicalConfig'];
     final deployedConfigHash = m['deployedConfigHash'];
+    final storedChecksum = m['snapshotChecksum'];
     if (sv is! int ||
+        sv != currentVersion ||
         planId is! String ||
         planId.isEmpty ||
         profileId is! int ||
@@ -406,24 +464,63 @@ class ImmutableDeploymentSnapshot {
         generatorVersion is! int ||
         canonicalConfig is! Map ||
         deployedConfigHash is! String ||
-        deployedConfigHash.isEmpty) {
+        deployedConfigHash.isEmpty ||
+        storedChecksum is! String ||
+        storedChecksum.isEmpty) {
       return null;
     }
+
+    final parsedManaged = ManagedSettings.tryParse(m['managed']);
+    if (parsedManaged == null) return null;
+
     final rawSlots = m['bindingSlots'];
-    final slots = rawSlots is List
-        ? [for (final s in rawSlots) if (s is Map) Map<String, Object?>.from(s)]
-        : const <Map<String, Object?>>[];
-    final rawNames = m['nameByNodeId'];
-    final names = <int, String>{};
-    if (rawNames is Map) {
-      for (final e in rawNames.entries) {
-        final id = int.tryParse('${e.key}');
-        if (id != null && e.value is String) names[id] = e.value as String;
-      }
+    if (rawSlots is! List) return null;
+    final slots = <Map<String, Object?>>[];
+    for (final s in rawSlots) {
+      if (s is! Map) return null;
+      slots.add(Map<String, Object?>.from(s));
     }
+
+    final rawNames = m['nameByNodeId'];
+    if (rawNames is! Map) return null;
+    final names = <int, String>{};
+    for (final e in rawNames.entries) {
+      final id = int.tryParse('${e.key}');
+      if (id == null || e.value is! String) return null;
+      names[id] = e.value as String;
+    }
+
     final rawXrayIds = m['xrayNodeIds'];
-    final xrayIds = rawXrayIds is List ? [for (final x in rawXrayIds) if (x is int) x] : const <int>[];
-    return ImmutableDeploymentSnapshot(
+    if (rawXrayIds is! List) return null;
+    final xrayIds = <int>[];
+    for (final x in rawXrayIds) {
+      if (x is! int) return null;
+      xrayIds.add(x);
+    }
+
+    final rawListeners = m['extraListeners'];
+    if (rawListeners is! List) return null;
+    final listeners = <Map<String, Object?>>[];
+    for (final l in rawListeners) {
+      if (l is! Map) return null;
+      listeners.add(Map<String, Object?>.from(l));
+    }
+
+    final rawSelections = m['selections'];
+    if (rawSelections is! Map) return null;
+    final selections = <String, String>{};
+    for (final e in rawSelections.entries) {
+      if (e.key is! String || e.value is! String) return null;
+      selections[e.key as String] = e.value as String;
+    }
+
+    final rawXrayPlugin = m['canonicalXrayPlugin'];
+    if (rawXrayPlugin != null && rawXrayPlugin is! Map) return null;
+
+    final matchTarget = m['matchTarget'];
+    if (matchTarget != null && matchTarget is! String) return null;
+
+    final parsed = ImmutableDeploymentSnapshot(
       snapshotVersion: sv,
       planId: planId,
       profileId: profileId,
@@ -432,14 +529,29 @@ class ImmutableDeploymentSnapshot {
       generatorVersion: generatorVersion,
       canonicalConfig: Map<String, Object?>.from(canonicalConfig),
       bindingSlots: slots,
-      canonicalXrayPlugin: m['canonicalXrayPlugin'] is Map
-          ? Map<String, Object?>.from(m['canonicalXrayPlugin'] as Map)
-          : null,
+      canonicalXrayPlugin: rawXrayPlugin == null ? null : Map<String, Object?>.from(rawXrayPlugin as Map),
       nameByNodeId: names,
-      matchTarget: m['matchTarget'] as String?,
+      matchTarget: matchTarget as String?,
       xrayNodeIds: xrayIds,
+      managed: parsedManaged,
+      extraListeners: listeners,
+      selections: selections,
       deployedConfigHash: deployedConfigHash,
+      snapshotChecksum: storedChecksum,
     );
+    if (parsed.computeChecksum() != storedChecksum) return null;
+    return parsed;
+  }
+
+  static Object? _canonicalizeJson(Object? value) {
+    if (value is Map) {
+      final keys = value.keys.map((k) => '$k').toList()..sort();
+      return {for (final k in keys) k: _canonicalizeJson(value[k])};
+    }
+    if (value is List) {
+      return [for (final item in value) _canonicalizeJson(item)];
+    }
+    return value;
   }
 }
 

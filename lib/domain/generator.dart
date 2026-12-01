@@ -81,6 +81,71 @@ class ManagedSettings {
   final String? lanUser;
   final String? lanPassword;
   final bool ipv6;
+
+  Map<String, Object?> toJson() => {
+        'mixedPort': mixedPort,
+        'allowLan': allowLan,
+        if (lanUser != null) 'lanUser': lanUser,
+        if (lanPassword != null) 'lanPassword': lanPassword,
+        'ipv6': ipv6,
+        'mode': mode,
+        'tunStack': tunStack,
+        'tunMtu': tunMtu,
+        if (dns != null) 'dns': dns,
+        'dnsForce': dnsForce,
+        'sniffer': sniffer,
+        'advanced': advanced,
+      };
+
+  static ManagedSettings? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final m = Map<String, Object?>.from(raw);
+    final mixedPort = m['mixedPort'];
+    final allowLan = m['allowLan'];
+    final lanUser = m['lanUser'];
+    final lanPassword = m['lanPassword'];
+    final ipv6 = m['ipv6'];
+    final mode = m['mode'];
+    final tunStack = m['tunStack'];
+    final tunMtu = m['tunMtu'];
+    final dns = m['dns'];
+    final dnsForce = m['dnsForce'];
+    final sniffer = m['sniffer'];
+    final advanced = m['advanced'];
+    if (mixedPort is! int ||
+        mixedPort <= 0 ||
+        mixedPort > 65535 ||
+        allowLan is! bool ||
+        (lanUser != null && lanUser is! String) ||
+        (lanPassword != null && lanPassword is! String) ||
+        ipv6 is! bool ||
+        mode is! String ||
+        mode.isEmpty ||
+        tunStack is! String ||
+        tunStack.isEmpty ||
+        tunMtu is! int ||
+        tunMtu <= 0 ||
+        (dns != null && dns is! Map) ||
+        dnsForce is! bool ||
+        sniffer is! bool ||
+        advanced is! Map) {
+      return null;
+    }
+    return ManagedSettings(
+      mixedPort: mixedPort,
+      allowLan: allowLan,
+      lanUser: lanUser as String?,
+      lanPassword: lanPassword as String?,
+      ipv6: ipv6,
+      mode: mode,
+      tunStack: tunStack,
+      tunMtu: tunMtu,
+      dns: dns == null ? null : Map<String, Object?>.from(dns as Map),
+      dnsForce: dnsForce,
+      sniffer: sniffer,
+      advanced: Map<String, Object?>.from(advanced),
+    );
+  }
 }
 
 class GenInput {

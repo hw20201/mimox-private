@@ -928,6 +928,7 @@ class AppState extends ChangeNotifier {
     } else if (snap.profileId != rec.profileId ||
         snap.catalogEpoch != rec.catalogEpoch ||
         snap.deployedConfigHash != rec.contentHash ||
+        snap.managed.mixedPort != rec.mixedPort ||
         (rec.planId != null && snap.planId != rec.planId)) {
       identityFailed = true;
       mismatches.add('immutable deployment snapshot metadata mismatch');
@@ -1073,8 +1074,9 @@ class AppState extends ChangeNotifier {
         }
       }
 
-      // AUD-09: Reconstruct ActiveDeployment & GenResult strictly from the
-      // immutable deployed snapshot A — NEVER recompile current DB profile B!
+      // AUD-09 / F4-09: Reconstruct ActiveDeployment & GenResult strictly from the
+      // immutable deployed snapshot A (including ManagedSettings, extraListeners,
+      // and selections) — NEVER recompile DB profile B or read mutable settings.managed!
       final restoredGen = snap.toRestoredGenResult(verifiedYaml!);
       gen = restoredGen;
       activeDeployment = ActiveDeployment(
@@ -1088,7 +1090,9 @@ class AppState extends ChangeNotifier {
         configVersion: snap.profileRevision,
         coreInstanceId: rec.coreInstanceId,
         gen: restoredGen,
-        managed: settings.managed,
+        managed: snap.managed,
+        extraListeners: List<Map<String, Object?>>.unmodifiable(snap.extraListeners),
+        selections: Map<String, String>.unmodifiable(snap.selections),
         confirmedAt: DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs),
         catalogEpoch: snap.catalogEpoch,
         snapshot: snap,
