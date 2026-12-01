@@ -36,7 +36,12 @@ import java.util.concurrent.Executors
 class MainActivity : FlutterActivity() {
 
     private var stateSink: EventChannel.EventSink? = null
-    private var lastState: Map<String, Any?> = mapOf("state" to CoreProtocol.State.IDLE.name)
+    // F4-01 / F4-06: null until a real MSG_STATE / MSG_GET_STATE snapshot arrives
+    // from the bound CoreVpnService — NEVER default to fake IDLE before bind!
+    private var lastState: Map<String, Any?>? = null
+    private var stateInitialized = false
+    private val stateWaiters = mutableListOf<(Map<String, Any?>?) -> Unit>()
+    private val boundWaiters = mutableListOf<(Messenger?) -> Unit>()
 
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -44,24 +49,56 @@ class MainActivity : FlutterActivity() {
     private var nextReqId = 1
     private val pending = mutableMapOf<Int, MethodChannel.Result>()
 
+    private fun bundleToStateMap(d: Bundle): Map<String, Any?> = mapOf(
+        "state" to d.getString(CoreProtocol.KEY_STATE),
+        "error" to d.getString(CoreProtocol.KEY_ERROR),
+        "secret" to d.getString(CoreProtocol.KEY_SECRET),
+        "instanceId" to d.getString(CoreProtocol.KEY_INSTANCE_ID),
+        "generation" to d.getInt(CoreProtocol.KEY_GENERATION, 0),
+        "revoked" to d.getBoolean(CoreProtocol.KEY_REVOKED, false),
+        "event" to (d.getString(CoreProtocol.KEY_EVENT) ?: "normal"),
+        "deploymentId" to d.getString(CoreProtocol.KEY_DEPLOYMENT_ID),
+        "configHash" to d.getString(CoreProtocol.KEY_CONFIG_HASH),
+        "initialized" to d.getBoolean(CoreProtocol.KEY_INITIALIZED, true),
+    )
+
+    private fun updateLastState(next: Map<String, Any?>): Boolean {
+        val cur = lastState
+        if (cur != null && stateInitialized) {
+            val curInst = cur["instanceId"] as? String
+            val nextInst = next["instanceId"] as? String
+            val curGen = (cur["generation"] as? Int) ?: 0
+            val nextGen = (next["generation"] as? Int) ?: 0
+            if (curGen > 0 && nextGen > 0 && nextGen < curGen && (curInst == null || nextInst == null || curInst == nextInst)) {
+                return false
+            }
+        }
+        lastState = next
+        stateInitialized = true
+        val waiters = stateWaiters.toList()
+        stateWaiters.clear()
+        for (w in waiters) runCatching { w(next) }
+        return true
+    }
+
     private val incoming = Messenger(Handler(Looper.getMainLooper()) { msg ->
+        if (msg.what == CoreProtocol.MSG_GET_STATE + CoreProtocol.REPLY_OFFSET) {
+            val id = msg.data.getInt(CoreProtocol.KEY_REQ_ID)
+            val mapped = bundleToStateMap(msg.data)
+            updateLastState(mapped)
+            pending.remove(id)?.success(lastState ?: mapped)
+            return@Handler true
+        }
         if (msg.what >= CoreProtocol.REPLY_OFFSET) {
             val id = msg.data.getInt(CoreProtocol.KEY_REQ_ID)
             pending.remove(id)?.success(msg.data.getString(CoreProtocol.KEY_ERROR))
             return@Handler true
         }
         if (msg.what == CoreProtocol.MSG_STATE) {
-            val d = msg.data
-            lastState = mapOf(
-                "state" to d.getString(CoreProtocol.KEY_STATE),
-                "error" to d.getString(CoreProtocol.KEY_ERROR),
-                "secret" to d.getString(CoreProtocol.KEY_SECRET),
-                "instanceId" to d.getString(CoreProtocol.KEY_INSTANCE_ID),
-                "generation" to d.getInt(CoreProtocol.KEY_GENERATION, 0),
-                "revoked" to d.getBoolean(CoreProtocol.KEY_REVOKED, false),
-                "event" to (d.getString(CoreProtocol.KEY_EVENT) ?: "normal"),
-            )
-            stateSink?.success(lastState)
+            val mapped = bundleToStateMap(msg.data)
+            if (updateLastState(mapped)) {
+                stateSink?.success(mapped)
+            }
         }
         true
     })
@@ -70,9 +107,13 @@ class MainActivity : FlutterActivity() {
     private var inForeground = false
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            service = Messenger(binder)
+            val m = Messenger(binder)
+            service = m
+            val waiters = boundWaiters.toList()
+            boundWaiters.clear()
+            for (w in waiters) runCatching { w(m) }
             runCatching {
-                service?.send(Message.obtain(null, CoreProtocol.MSG_REGISTER).apply { replyTo = incoming })
+                m.send(Message.obtain(null, CoreProtocol.MSG_REGISTER).apply { replyTo = incoming })
             }
         }
 
@@ -81,13 +122,16 @@ class MainActivity : FlutterActivity() {
             // SessionCoordinator fences any in-flight UI deployment, and rebind later (P1-03).
             service = null
             failPending("core process exited")
-            lastState = mapOf(
+            val died = mapOf(
                 "state" to CoreProtocol.State.IDLE.name,
                 "error" to "core process exited",
                 "revoked" to true,
                 "event" to "process_died",
+                "initialized" to true,
             )
-            stateSink?.success(lastState)
+            lastState = died
+            stateInitialized = true
+            stateSink?.success(died)
         }
     }
 
@@ -157,7 +201,7 @@ class MainActivity : FlutterActivity() {
         i.action = Intent.ACTION_MAIN
         if (CoreProtocol.isRestoreInProgress(this)) return
         if (!CoreProtocol.configFile(this).exists()) return
-        if (lastState["state"] == CoreProtocol.State.RUNNING.name) return
+        if (lastState?.get("state") == CoreProtocol.State.RUNNING.name) return
         val start = Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST)
         val consent = VpnService.prepare(this)
         if (consent == null) {
@@ -192,7 +236,11 @@ class MainActivity : FlutterActivity() {
         EventChannel(messenger, "mimox/core/state").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 stateSink = events
-                events?.success(lastState)
+                // F4-01: ONLY emit lastState after real initial state has been observed
+                // from the bound CoreVpnService; never emit a fabricated IDLE!
+                if (stateInitialized && lastState != null) {
+                    events?.success(lastState)
+                }
             }
 
             override fun onCancel(arguments: Any?) {
@@ -225,7 +273,7 @@ class MainActivity : FlutterActivity() {
      */
     private fun exitUiKeepCore(): Boolean {
         if (inForeground || pendingStart != null) return false
-        if (lastState["state"] != CoreProtocol.State.RUNNING.name) return false
+        if (lastState?.get("state") != CoreProtocol.State.RUNNING.name) return false
         unbindCore()
         runCatching { finishAndRemoveTask() }.onFailure { finish() }
         main.postDelayed({
@@ -240,6 +288,12 @@ class MainActivity : FlutterActivity() {
         appChannel = null
         dartLinkReady = false
         failPending("activity destroyed")
+        val sw = stateWaiters.toList()
+        stateWaiters.clear()
+        for (w in sw) runCatching { w(null) }
+        val bw = boundWaiters.toList()
+        boundWaiters.clear()
+        for (w in bw) runCatching { w(null) }
         pendingResult?.let { runCatching { it.success(false) } }
         pendingResult = null
         pendingStart = null
@@ -250,12 +304,13 @@ class MainActivity : FlutterActivity() {
 
     private fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
+            "getInitialState" -> getInitialState(call, result)
             "start" -> start(call, result)
             "stop" -> stopCoreAndWait(result)
             "controller" -> result.success(
                 mapOf(
                     "unixSocket" to CoreProtocol.controllerSocket(this).absolutePath,
-                    "secret" to lastState["secret"],
+                    "secret" to lastState?.get("secret"),
                 )
             )
             // Both write the YAML to run/candidate.yaml and return the core's error, or null.
@@ -634,20 +689,146 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * AUD-03: waits for real `:core` stop acknowledgement (NativeCore.nativeStop
+     * F4-01: actively queries the `:core` service for an authoritative initial
+     * state snapshot (waiting for bindService if not yet bound). Timeouts or
+     * unreachable service return `UNKNOWN` (`initialized=false`), NEVER `IDLE`.
+     */
+    private fun getInitialState(call: MethodCall, result: MethodChannel.Result) {
+        val timeoutMs = (call.argument<Number>("timeoutMs")?.toLong() ?: 5_000L).coerceIn(200L, 30_000L)
+        val svc = service
+        if (svc != null) {
+            queryServiceState(svc, timeoutMs, result)
+            return
+        }
+        if (!coreBound) {
+            bindCore()
+        }
+        var settled = false
+        lateinit var waiter: (Map<String, Any?>?) -> Unit
+        val timeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            stateWaiters.remove(waiter)
+            result.success(
+                mapOf(
+                    "state" to "UNKNOWN",
+                    "initialized" to false,
+                    "error" to "core service bind/state query timed out",
+                )
+            )
+        }
+        waiter = { state ->
+            if (!settled) {
+                settled = true
+                main.removeCallbacks(timeout)
+                result.success(
+                    state ?: mapOf(
+                        "state" to "UNKNOWN",
+                        "initialized" to false,
+                        "error" to "core state unavailable",
+                    )
+                )
+            }
+        }
+        stateWaiters.add(waiter)
+        main.postDelayed(timeout, timeoutMs)
+    }
+
+    private fun queryServiceState(svc: Messenger, timeoutMs: Long, result: MethodChannel.Result) {
+        val id = nextReqId++
+        var settled = false
+        val timeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            pending.remove(id)
+            result.success(
+                mapOf(
+                    "state" to "UNKNOWN",
+                    "initialized" to false,
+                    "error" to "core state query timed out",
+                )
+            )
+        }
+        pending[id] = object : MethodChannel.Result {
+            override fun success(value: Any?) {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.success(value)
+            }
+            override fun error(code: String, message: String?, details: Any?) {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.error(code, message, details)
+            }
+            override fun notImplemented() {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.notImplemented()
+            }
+        }
+        val msg = Message.obtain(null, CoreProtocol.MSG_GET_STATE).apply {
+            data = Bundle().apply { putInt(CoreProtocol.KEY_REQ_ID, id) }
+            replyTo = incoming
+        }
+        try {
+            svc.send(msg)
+            main.postDelayed(timeout, timeoutMs)
+        } catch (e: android.os.RemoteException) {
+            settled = true
+            pending.remove(id)
+            result.success(
+                mapOf(
+                    "state" to "UNKNOWN",
+                    "initialized" to false,
+                    "error" to "core process is not reachable: ${e.message}",
+                )
+            )
+        }
+    }
+
+    /**
+     * AUD-03 / F4-06: waits for real `:core` stop acknowledgement (NativeCore.nativeStop
      * + VpnService cleanup) before returning success to Flutter.
+     * NEVER treats an unbound service (`svc == null`) as confirmed IDLE!
      */
     private fun stopCoreAndWait(result: MethodChannel.Result) {
         val svc = service
-        if (svc == null) {
-            if (lastState["state"] == CoreProtocol.State.IDLE.name) {
-                result.success(null)
-            } else {
-                runCatching { startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_STOP)) }
-                result.error("stop_unconfirmed", "core service not bound; stop cannot be confirmed", null)
-            }
+        if (svc != null) {
+            sendStopToBoundService(svc, result)
             return
         }
+        if (!coreBound) {
+            bindCore()
+        }
+        var settled = false
+        lateinit var waiter: (Messenger?) -> Unit
+        val bindTimeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            boundWaiters.remove(waiter)
+            // Best-effort stop intent, but fail closed: stop is NOT confirmed!
+            runCatching { startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_STOP)) }
+            result.error("stop_unconfirmed", "core service not bound; stop cannot be confirmed", null)
+        }
+        waiter = { boundSvc ->
+            if (!settled) {
+                settled = true
+                main.removeCallbacks(bindTimeout)
+                if (boundSvc != null) {
+                    sendStopToBoundService(boundSvc, result)
+                } else {
+                    result.error("stop_unconfirmed", "core service unavailable; stop cannot be confirmed", null)
+                }
+            }
+        }
+        boundWaiters.add(waiter)
+        main.postDelayed(bindTimeout, 5_000)
+    }
+
+    private fun sendStopToBoundService(svc: Messenger, result: MethodChannel.Result) {
         val id = nextReqId++
         var settled = false
         val timeout = Runnable {
@@ -772,6 +953,8 @@ class MainActivity : FlutterActivity() {
             .putExtra(CoreProtocol.EXTRA_ALLOW_BYPASS, call.argument<Boolean>("allowBypass") ?: false)
             .putExtra(CoreProtocol.EXTRA_BYPASS_LAN, call.argument<Boolean>("bypassLan") ?: false)
             .putExtra(CoreProtocol.EXTRA_HTTP_PORT, call.argument<Int>("httpPort") ?: 0)
+            .putExtra(CoreProtocol.EXTRA_DEPLOYMENT_ID, call.argument<String>("deploymentId"))
+            .putExtra(CoreProtocol.EXTRA_CONFIG_HASH, call.argument<String>("configHash"))
 
         requestNotificationPermission()
         val consent = VpnService.prepare(this)

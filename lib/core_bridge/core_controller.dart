@@ -6,7 +6,18 @@ import 'android_core.dart';
 import 'desktop_core.dart';
 import 'mihomo_api.dart';
 
-enum CoreState { idle, starting, running, stopping, error }
+enum CoreState { idle, starting, running, stopping, error, unknown }
+
+/// Explicit core lifecycle classification separating uninitialized/unknown from
+/// confirmed stopped (F4-01).
+enum CoreLifecycleState {
+  uninitialized,
+  confirmedStopped,
+  starting,
+  running,
+  revoked,
+  unknown,
+}
 
 class CoreStatus {
   const CoreStatus(
@@ -15,6 +26,9 @@ class CoreStatus {
     this.revoked = false,
     this.instanceId,
     this.generation,
+    this.deploymentId,
+    this.configHash,
+    this.initialized = true,
   });
   final CoreState state;
   final String? error;
@@ -24,8 +38,12 @@ class CoreStatus {
   final bool revoked;
   final String? instanceId;
   final int? generation;
+  final String? deploymentId;
+  final String? configHash;
+  final bool initialized;
 
   static const idle = CoreStatus(CoreState.idle);
+  static const unknown = CoreStatus(CoreState.unknown, initialized: false);
 }
 
 /// Per-app routing (SPEC §6.1). Android only.
@@ -41,6 +59,8 @@ class StartRequest {
     this.allowBypass = false,
     this.bypassLan = false,
     this.httpProxyPort = 0,
+    this.deploymentId,
+    this.configHash,
   });
   final int mtu;
   final bool ipv6;
@@ -52,6 +72,8 @@ class StartRequest {
   final String configYaml;
   final AppMode appMode;
   final List<String> apps;
+  final String? deploymentId;
+  final String? configHash;
 }
 
 class InstalledApp {
@@ -86,9 +108,38 @@ abstract class CoreController {
 
   bool get isRunning;
 
+  /// Explicit lifecycle state distinguishing uninitialized/unknown from
+  /// confirmed stopped (F4-01).
+  CoreLifecycleState get lifecycleState =>
+      isRunning ? CoreLifecycleState.running : CoreLifecycleState.confirmedStopped;
+
   /// Unique identity of the currently running core process/service instance,
   /// or null when idle or unavailable (P1-01 / P1-03 / P1-05).
   String? get instanceId => null;
+
+  /// Authoritative host generation observed from the core service (F4-01).
+  int get hostGeneration => 0;
+
+  /// Active deployment identity reported by the running core (F4-01 / F4-07).
+  String? get activeDeploymentId => null;
+
+  /// Active config SHA-256 reported by the running core (F4-01 / F4-07).
+  String? get activeConfigHash => null;
+
+  /// Actively queries and initializes the core's authoritative runtime state
+  /// BEFORE startup recovery makes any decision (F4-01).
+  /// Never returns [CoreState.idle] when the core state is unknown or unbound.
+  Future<CoreStatus> initializeState({Duration timeout = const Duration(seconds: 5)}) async {
+    return isRunning
+        ? CoreStatus(
+            CoreState.running,
+            instanceId: instanceId,
+            generation: hostGeneration,
+            deploymentId: activeDeploymentId,
+            configHash: activeConfigHash,
+          )
+        : CoreStatus.idle;
+  }
 
   /// Verifies that the currently running core instance is healthy and matches
   /// the expected identity, deployment ID, and config digest (AUD-01 / AUD-06).

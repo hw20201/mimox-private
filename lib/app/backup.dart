@@ -690,7 +690,7 @@ Future<void> restoreBackup(
       'files': fileManifest,
       'removedRawFiles': removedRawFiles,
       'createdDirs': createdDirs,
-      if (settingsUndo != null) 'settingsUndo': settingsUndo,
+      'settingsUndo': ?settingsUndo,
       'settingsRedo': c.settings,
       'settingsApplied': false,
       'createdAtMs': nowMs,

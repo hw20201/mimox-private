@@ -277,6 +277,9 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
         channel,
         (call) async {
+          if (call.method == 'getInitialState') {
+            return {'state': 'IDLE', 'initialized': true, 'instanceId': 'android-d', 'generation': 1};
+          }
           if (call.method == 'setRestoreBarrier') {
             androidBarrierActive = call.arguments['active'] == true;
             return true;

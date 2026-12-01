@@ -31,6 +31,8 @@ object CoreProtocol {
     const val EXTRA_ALLOW_BYPASS = "allow_bypass" // Boolean: apps may bind around the VPN
     const val EXTRA_BYPASS_LAN = "bypass_lan"     // Boolean: private ranges stay outside the TUN
     const val EXTRA_HTTP_PORT = "http_port"       // Int: append an HTTP proxy to the VPN (0 = off)
+    const val EXTRA_DEPLOYMENT_ID = "deployment_id" // String?: active deployment identity (F4-01 / F4-07)
+    const val EXTRA_CONFIG_HASH = "config_hash"     // String?: deployed config SHA-256 (F4-01 / F4-07)
 
     // Messenger messages
     const val MSG_REGISTER = 1     // client -> service, replyTo = client messenger
@@ -44,6 +46,8 @@ object CoreProtocol {
     // AUD-03: synchronous stop & snapshot clear acknowledgements over Messenger.
     const val MSG_STOP = 23
     const val MSG_CLEAR_SNAPSHOT = 24
+    // F4-01: explicit synchronous initial state / health identity query.
+    const val MSG_GET_STATE = 25
     const val KEY_IN = "in"
     const val KEY_OUT = "out"
     const val REPLY_OFFSET = 100
@@ -58,6 +62,9 @@ object CoreProtocol {
     const val KEY_GENERATION = "generation"
     const val KEY_REVOKED = "revoked"
     const val KEY_EVENT = "event"
+    const val KEY_DEPLOYMENT_ID = "deployment_id"
+    const val KEY_CONFIG_HASH = "config_hash"
+    const val KEY_INITIALIZED = "initialized"
 
     enum class State { IDLE, STARTING, RUNNING, STOPPING, ERROR }
 
@@ -133,6 +140,15 @@ object CoreProtocol {
         if (!committed) {
             throw java.io.IOException("Failed to commit cleared last-start preferences")
         }
+    }
+
+    /** Computes lowercase hex SHA-256 of [file], or null if missing/unreadable (F4-01 / F4-07). */
+    fun sha256File(file: File): String? {
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            val md = java.security.MessageDigest.getInstance("SHA-256")
+            md.digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+        }.getOrNull()
     }
 
     /** Notification channel IDs (shared with MainActivity for channel settings deep-link). */

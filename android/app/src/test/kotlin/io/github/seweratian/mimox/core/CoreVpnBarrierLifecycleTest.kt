@@ -249,4 +249,55 @@ class CoreVpnBarrierLifecycleTest {
         assertNotEquals(CoreProtocol.State.RUNNING, CoreVpnService.current)
         vpnController.destroy()
     }
+
+    @Test
+    fun msgGetState_returnsAuthoritativeIdentityAndInitializedFlag() {
+        val controller = Robolectric.buildService(CoreVpnService::class.java).create()
+        val svc = controller.get()
+
+        // Seed running identity fields to simulate a live `:core` VPN process across Activity restart
+        CoreVpnService::class.java.getDeclaredField("state").apply {
+            isAccessible = true
+            set(svc, CoreProtocol.State.RUNNING)
+        }
+        CoreVpnService::class.java.getDeclaredField("runSeq").apply {
+            isAccessible = true
+            setInt(svc, 10)
+        }
+        CoreVpnService::class.java.getDeclaredField("deploymentId").apply {
+            isAccessible = true
+            set(svc, "dep-android-f4")
+        }
+        CoreVpnService::class.java.getDeclaredField("configHash").apply {
+            isAccessible = true
+            set(svc, "sha256-cfg-f4")
+        }
+
+        val replyBundle = AtomicReference<Bundle?>()
+        val clientMessenger = Messenger(Handler(Looper.getMainLooper()) { msg ->
+            if (msg.what == CoreProtocol.MSG_GET_STATE + CoreProtocol.REPLY_OFFSET) {
+                replyBundle.set(Bundle(msg.data))
+            }
+            true
+        })
+
+        val binder = svc.onBind(Intent(CoreProtocol.ACTION_BIND_STATE))!!
+        val svcMessenger = Messenger(binder)
+        svcMessenger.send(Message.obtain(null, CoreProtocol.MSG_GET_STATE).apply {
+            data = Bundle().apply { putInt(CoreProtocol.KEY_REQ_ID, 77) }
+            replyTo = clientMessenger
+        })
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val b = replyBundle.get()
+        assertNotNull("MSG_GET_STATE must return authoritative state bundle", b)
+        assertEquals(77, b!!.getInt(CoreProtocol.KEY_REQ_ID))
+        assertEquals(CoreProtocol.State.RUNNING.name, b.getString(CoreProtocol.KEY_STATE))
+        assertEquals(10, b.getInt(CoreProtocol.KEY_GENERATION))
+        assertEquals("dep-android-f4", b.getString(CoreProtocol.KEY_DEPLOYMENT_ID))
+        assertEquals("sha256-cfg-f4", b.getString(CoreProtocol.KEY_CONFIG_HASH))
+        assertTrue(b.getBoolean(CoreProtocol.KEY_INITIALIZED, false))
+        assertFalse(b.getString(CoreProtocol.KEY_INSTANCE_ID).isNullOrEmpty())
+        controller.destroy()
+    }
 }

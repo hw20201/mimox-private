@@ -61,6 +61,9 @@ void main() {
         methodChannel,
         (call) async {
           calls.add(call.method);
+          if (call.method == 'getInitialState') {
+            return {'state': 'IDLE', 'initialized': true, 'instanceId': 'a1', 'generation': 1};
+          }
           if (call.method == 'setRestoreBarrier') {
             throw PlatformException(code: 'barrier_failed', message: 'disk read-only');
           }
@@ -119,6 +122,9 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
         methodChannel,
         (call) async {
+          if (call.method == 'getInitialState') {
+            return {'state': 'IDLE', 'initialized': true, 'instanceId': 'a2', 'generation': 1};
+          }
           if (call.method == 'setRestoreBarrier') {
             barrierEvents.add(call.arguments['active'] == true);
             return true;
@@ -162,6 +168,9 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
         methodChannel,
         (call) async {
+          if (call.method == 'getInitialState') {
+            return {'state': 'IDLE', 'initialized': true, 'instanceId': 'a3', 'generation': 1};
+          }
           if (call.method == 'setRestoreBarrier') {
             final active = call.arguments['active'] == true;
             barrierEvents.add(active);

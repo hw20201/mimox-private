@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -10,36 +11,182 @@ class AndroidCore extends CoreController {
   static const _method = MethodChannel('mimox/core');
   static const _events = EventChannel('mimox/core/state');
 
-  /// Latest `:core` instance id and generation observed over the state stream (R6).
+  /// Latest `:core` instance id, generation, and deployment identity observed
+  /// from an authoritative initial snapshot or state stream (R6 / F4-01).
   String? hostInstanceId;
-  int hostGeneration = 0;
+  int _hostGeneration = 0;
+  String? hostDeploymentId;
+  String? hostConfigHash;
+  CoreLifecycleState _lifecycleState = CoreLifecycleState.uninitialized;
+  CoreStatus _latestStatus = CoreStatus.unknown;
+  bool _running = false;
 
-  late final Stream<CoreStatus> _status = _events.receiveBroadcastStream().map((e) {
-    final m = Map<String, dynamic>.from(e as Map);
-    final state = switch (m['state']) {
+  /// Applies an incoming native state map while enforcing monotonic generation
+  /// ordering so out-of-order EventChannel packets never clobber a newer state
+  /// or initial snapshot (F4-01-C). Returns null when an obsolete event is dropped.
+  CoreStatus? _applyStateMap(Map<String, dynamic> m, {required bool isSnapshot}) {
+    final rawState = m['state'] as String?;
+    final initialized = m['initialized'] != false;
+    final incomingInstance = m['instanceId'] as String?;
+    final incomingGen = (m['generation'] as num?)?.toInt();
+    final revoked = m['revoked'] == true;
+    final error = m['error'] as String?;
+    final depId = m['deploymentId'] as String?;
+    final cfgHash = m['configHash'] as String?;
+
+    if (!initialized || rawState == null || rawState == 'UNKNOWN') {
+      if (isSnapshot || _lifecycleState == CoreLifecycleState.uninitialized) {
+        _lifecycleState = CoreLifecycleState.unknown;
+        _running = false;
+        _latestStatus = CoreStatus(
+          CoreState.unknown,
+          error: error ?? 'core state unknown',
+          initialized: false,
+        );
+        return _latestStatus;
+      }
+      return null;
+    }
+
+    // F4-01-C: Out-of-order generation guard.
+    if (incomingGen != null && _hostGeneration > 0) {
+      final sameInstance = incomingInstance == null ||
+          hostInstanceId == null ||
+          incomingInstance == hostInstanceId;
+      if (sameInstance && incomingGen < _hostGeneration) {
+        return null;
+      }
+    }
+
+    final state = switch (rawState) {
       'STARTING' => CoreState.starting,
       'RUNNING' => CoreState.running,
       'STOPPING' => CoreState.stopping,
       'ERROR' => CoreState.error,
-      _ => CoreState.idle,
+      'IDLE' => CoreState.idle,
+      _ => CoreState.unknown,
     };
-    hostInstanceId = m['instanceId'] as String?;
-    hostGeneration = (m['generation'] as num?)?.toInt() ?? hostGeneration;
-    final revoked = m['revoked'] == true;
+    if (state == CoreState.unknown) {
+      _lifecycleState = CoreLifecycleState.unknown;
+      _running = false;
+      _latestStatus = CoreStatus(CoreState.unknown, error: error ?? 'unrecognized state: $rawState', initialized: false);
+      return _latestStatus;
+    }
+
+    if (incomingInstance != null && incomingInstance.isNotEmpty) {
+      hostInstanceId = incomingInstance;
+    }
+    if (incomingGen != null) {
+      _hostGeneration = incomingGen;
+    }
+    if (state == CoreState.running && !revoked) {
+      hostDeploymentId = depId ?? hostDeploymentId;
+      hostConfigHash = cfgHash ?? hostConfigHash;
+    } else if (state == CoreState.idle || revoked) {
+      hostDeploymentId = null;
+      hostConfigHash = null;
+    }
+
     _running = state == CoreState.running && !revoked;
-    return CoreStatus(
+    _lifecycleState = revoked
+        ? CoreLifecycleState.revoked
+        : switch (state) {
+            CoreState.running => CoreLifecycleState.running,
+            CoreState.starting => CoreLifecycleState.starting,
+            CoreState.idle => CoreLifecycleState.confirmedStopped,
+            CoreState.stopping => CoreLifecycleState.unknown,
+            CoreState.error => CoreLifecycleState.confirmedStopped,
+            CoreState.unknown => CoreLifecycleState.unknown,
+          };
+
+    _latestStatus = CoreStatus(
       state,
-      error: m['error'] as String?,
+      error: error,
       revoked: revoked,
       instanceId: hostInstanceId,
-      generation: hostGeneration,
+      generation: _hostGeneration,
+      deploymentId: hostDeploymentId,
+      configHash: hostConfigHash,
+      initialized: true,
     );
-  }).asBroadcastStream();
+    return _latestStatus;
+  }
 
-  bool _running = false;
+  late final Stream<CoreStatus> _status = _events
+      .receiveBroadcastStream()
+      .map((e) => _applyStateMap(Map<String, dynamic>.from(e as Map), isSnapshot: false))
+      .where((s) => s != null)
+      .cast<CoreStatus>()
+      .asBroadcastStream();
 
   @override
   Stream<CoreStatus> get status => _status;
+
+  @override
+  CoreLifecycleState get lifecycleState => _lifecycleState;
+
+  @override
+  int get hostGeneration => _hostGeneration;
+
+  @override
+  String? get activeDeploymentId => hostDeploymentId;
+
+  @override
+  String? get activeConfigHash => hostConfigHash;
+
+  CoreStatus get latestStatus => _latestStatus;
+
+  /// Explicitly queries the native `:core` service for an authoritative initial
+  /// state snapshot before startup recovery makes any decision (F4-01).
+  /// Timeouts, unbound services, or channel failures return [CoreState.unknown]
+  /// and are NEVER interpreted as confirmed [CoreState.idle].
+  @override
+  Future<CoreStatus> initializeState({Duration timeout = const Duration(seconds: 5)}) async {
+    try {
+      final raw = await _method
+          .invokeMapMethod<String, dynamic>('getInitialState', {'timeoutMs': timeout.inMilliseconds})
+          .timeout(timeout);
+      if (raw == null) {
+        _lifecycleState = CoreLifecycleState.unknown;
+        _running = false;
+        _latestStatus = const CoreStatus(
+          CoreState.unknown,
+          error: 'native initial core state returned null',
+          initialized: false,
+        );
+        return _latestStatus;
+      }
+      final applied = _applyStateMap(Map<String, dynamic>.from(raw), isSnapshot: true);
+      return applied ?? _latestStatus;
+    } on TimeoutException {
+      _lifecycleState = CoreLifecycleState.unknown;
+      _running = false;
+      _latestStatus = const CoreStatus(
+        CoreState.unknown,
+        error: 'initial core state query timed out',
+        initialized: false,
+      );
+      return _latestStatus;
+    } on PlatformException catch (e) {
+      _lifecycleState = CoreLifecycleState.unknown;
+      _running = false;
+      _latestStatus = CoreStatus(
+        CoreState.unknown,
+        error: 'initial core state query failed: ${e.message ?? e.code}',
+        initialized: false,
+      );
+      return _latestStatus;
+    } on MissingPluginException catch (e) {
+      _lifecycleState = CoreLifecycleState.unknown;
+      _running = false;
+      _latestStatus = CoreStatus(
+        CoreState.unknown,
+        error: 'initial core state channel unavailable: $e',
+        initialized: false,
+      );
+      return _latestStatus;
+    }
+  }
 
   @override
   Future<bool> start(StartRequest req) async {
@@ -52,6 +199,8 @@ class AndroidCore extends CoreController {
       'allowBypass': req.allowBypass,
       'bypassLan': req.bypassLan,
       'httpPort': req.httpProxyPort,
+      if (req.deploymentId != null) 'deploymentId': req.deploymentId,
+      if (req.configHash != null) 'configHash': req.configHash,
     });
     return ok ?? false;
   }
@@ -63,6 +212,9 @@ class AndroidCore extends CoreController {
       throw StateError('Android core stop failed: $err');
     }
     _running = false;
+    _lifecycleState = CoreLifecycleState.confirmedStopped;
+    hostDeploymentId = null;
+    hostConfigHash = null;
   }
 
   @override

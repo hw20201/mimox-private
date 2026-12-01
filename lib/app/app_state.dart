@@ -299,11 +299,55 @@ class AppState extends ChangeNotifier {
 
   bool get running => status.state == CoreState.running;
 
+  Future<void> _activateAndroidRestoreBarrier(List<StructuredRuntimeError> errors) async {
+    if (core is! AndroidCore) return;
+    try {
+      await (core as AndroidCore).setRestoreBarrier(true);
+    } catch (e) {
+      errors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'restore',
+        code: 'ANDROID_BARRIER_FAILED',
+        message: 'Failed to activate Android native restore barrier: $e',
+        userAction: 'verify_recovery',
+      ));
+    }
+  }
+
   Future<void> _init({bool checkUpdateNotice = true}) async {
+    final recoveryErrors = <StructuredRuntimeError>[];
+
+    // F4-01: Establish core status subscription AND actively query an
+    // authoritative initial core state snapshot BEFORE any startup recovery
+    // decision runs! Never treat uninitialized/unknown/unbound state as IDLE.
+    _statusSub = core.status.listen(_onStatus);
+    final initialCore = await core.initializeState();
+    if (initialCore.instanceId != null && initialCore.generation != null) {
+      _lastHostInstanceId = initialCore.instanceId;
+      _lastHostGeneration = initialCore.generation!;
+    }
+    status = initialCore;
+    if (initialCore.state == CoreState.unknown || !initialCore.initialized) {
+      final msg = initialCore.error ?? 'initial core state is unknown';
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'CORE_STATE_UNKNOWN',
+        message: msg,
+        source: 'startup_recovery',
+      );
+      lastError = msg;
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'core',
+        code: 'CORE_STATE_UNKNOWN',
+        message: msg,
+        userAction: 'verify_recovery',
+      ));
+      await _activateAndroidRestoreBarrier(recoveryErrors);
+    }
+
     // M5 / P1-04: complete or roll back any backup restore interrupted by a crash
     // before reading profiles or starting background tasks. Never drop a recovery
     // barrier when journal integrity or verification fails!
-    final recoveryErrors = <StructuredRuntimeError>[];
     try {
       final report = await recoverInterruptedRestoreDetailed(
         db: db,
@@ -322,9 +366,7 @@ class AppState extends ChangeNotifier {
           message: lastError!,
           userAction: 'verify_recovery',
         ));
-        if (core is AndroidCore) {
-          await (core as AndroidCore).setRestoreBarrier(true);
-        }
+        await _activateAndroidRestoreBarrier(recoveryErrors);
       }
     } catch (e) {
       activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -340,9 +382,7 @@ class AppState extends ChangeNotifier {
         message: lastError!,
         userAction: 'verify_recovery',
       ));
-      if (core is AndroidCore) {
-        await (core as AndroidCore).setRestoreBarrier(true);
-      }
+      await _activateAndroidRestoreBarrier(recoveryErrors);
     }
     await session.open();
     if (session.journalCorrupt) {
@@ -361,6 +401,8 @@ class AppState extends ChangeNotifier {
         message: msg,
         userAction: 'verify_recovery',
       ));
+      // F4-06 Root Cause B: immediately lock Android native restore barrier on corrupt journal!
+      await _activateAndroidRestoreBarrier(recoveryErrors);
     }
     final meta = await repo.catalogMeta();
     if (!session.journalCorrupt && session.catalogEpoch != meta.catalogEpoch) {
@@ -391,7 +433,6 @@ class AppState extends ChangeNotifier {
         confirmedDeploymentId: activeDeployment?.deploymentId,
       );
     }
-    _statusSub = core.status.listen(_onStatus);
     // Windows: say so when the last in-app update did not go through (the
     // old version is running again).
     if (checkUpdateNotice && Platform.isWindows && !demoMode) {
@@ -424,6 +465,38 @@ class AppState extends ChangeNotifier {
   Future<void> _reconcilePersistedDeploymentOnStartup(List<StructuredRuntimeError> recoveryErrors) async {
     final loaded = await deploymentStore.read();
 
+    // F4-01: If initial core state could not be confirmed (unknown / unbound /
+    // query timeout), NEVER treat core as stopped, NEVER clear DeploymentStore,
+    // and NEVER enter Active or Idle!
+    if (status.state == CoreState.unknown ||
+        core.lifecycleState == CoreLifecycleState.unknown ||
+        core.lifecycleState == CoreLifecycleState.uninitialized) {
+      if (loaded.status == DeploymentLoadStatus.valid) {
+        persistedDeployment = loaded.record;
+      }
+      final msg = status.error ?? 'initial core state is unknown';
+      activeRecoveryBarrier ??= await recoveryBarrier.activate(
+        reason: 'CORE_STATE_UNKNOWN',
+        message: msg,
+        source: 'startup_recovery',
+      );
+      await _activateAndroidRestoreBarrier(recoveryErrors);
+      _updateRuntimeFacts(
+        coreFact: ResourceFact(
+          resource: 'core',
+          requested: loaded.status == DeploymentLoadStatus.valid,
+          observed: ResourceState.unknown,
+          source: 'startup_state_unknown',
+          reason: msg,
+        ),
+        errors: recoveryErrors,
+        recoveryRequired: true,
+        deploymentPhase: DeploymentPhase.recoveryRequired,
+        recoveryStatus: RecoveryVerificationStatus.recoveryRequired,
+      );
+      return;
+    }
+
     if (loaded.status == DeploymentLoadStatus.corrupt) {
       lastError = tr('持久化部署记录已损坏，需要恢复验证');
       activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -432,6 +505,7 @@ class AppState extends ChangeNotifier {
         source: 'startup_recovery',
         journalPath: loaded.filePath,
       );
+      await _activateAndroidRestoreBarrier(recoveryErrors);
       recoveryErrors.add(StructuredRuntimeError(
         stage: 'recovery',
         resource: 'deployment',
@@ -502,6 +576,7 @@ class AppState extends ChangeNotifier {
           source: 'startup_recovery',
           details: {'deploymentId': rec.deploymentId, 'phase': rec.phase.name},
         );
+        await _activateAndroidRestoreBarrier(recoveryErrors);
         recoveryErrors.add(StructuredRuntimeError(
           stage: 'recovery',
           resource: 'deployment',
@@ -878,6 +953,7 @@ class AppState extends ChangeNotifier {
         source: 'startup_recovery',
         details: {'deploymentId': rec.deploymentId, 'mismatches': mismatches},
       );
+      await _activateAndroidRestoreBarrier(recoveryErrors);
       recoveryErrors.add(StructuredRuntimeError(
         stage: 'recovery',
         resource: 'deployment',
@@ -1730,6 +1806,8 @@ class AppState extends ChangeNotifier {
                 allowBypass: settings.vpnAllowBypass,
                 bypassLan: settings.vpnBypassLan,
                 httpProxyPort: settings.vpnHttpProxy ? settings.mixedPort : 0,
+                deploymentId: pendingDeployId,
+                configHash: sha256.convert(utf8.encode(yaml)).toString(),
               )
           : null,
       extraListeners: plan?.listeners ?? const [],
@@ -3861,10 +3939,14 @@ class AppState extends ChangeNotifier {
               throw BackupException(tr('TUN 停止失败：{0}', [why]));
             }
           }
-          if (core.isRunning) {
+          if (core.isRunning ||
+              core.lifecycleState == CoreLifecycleState.unknown ||
+              core.lifecycleState == CoreLifecycleState.uninitialized) {
             await core.stop();
-            if (core.isRunning) {
-              throw BackupException('core is still running after stop acknowledgement');
+            if (core.isRunning ||
+                core.lifecycleState == CoreLifecycleState.unknown ||
+                core.lifecycleState == CoreLifecycleState.uninitialized) {
+              throw BackupException('core is still running or unconfirmed after stop acknowledgement');
             }
             _detach();
           }
@@ -3967,6 +4049,10 @@ class AppState extends ChangeNotifier {
   Future<String?> _verifyRuntimeCleanForRestore({
     Future<String?> Function()? extraVerify,
   }) async {
+    if (core.lifecycleState == CoreLifecycleState.unknown ||
+        core.lifecycleState == CoreLifecycleState.uninitialized) {
+      return 'core state is unknown; cannot confirm core is stopped';
+    }
     if (core.isRunning) {
       return 'core is still running; cannot verify clean restore state';
     }
@@ -4009,10 +4095,75 @@ class AppState extends ChangeNotifier {
     );
 
     if (report.needsRecovery) {
-      // If there was no restore journal, still run direct system verification before clearing.
+      // If there was no restore journal, still run full core, session journal,
+      // deploymentStore, sysproxy, and TUN verification before clearing (F4-06).
       final jf = File('${dataDir.path}${Platform.pathSeparator}restore-journal.json');
       if (await jf.exists() || report.barrier?.corrupt == true) {
         activeRecoveryBarrier = report.barrier ?? await recoveryBarrier.read();
+        _updateRuntimeFacts(recoveryRequired: true);
+        notifyListeners();
+        return false;
+      }
+      if (core.lifecycleState == CoreLifecycleState.unknown ||
+          core.lifecycleState == CoreLifecycleState.uninitialized) {
+        final refreshed = await core.initializeState();
+        status = refreshed;
+        if (refreshed.state == CoreState.unknown || !refreshed.initialized) {
+          activeRecoveryBarrier = await recoveryBarrier.activate(
+            reason: 'CORE_STATE_UNKNOWN',
+            message: refreshed.error ?? 'core state unknown; cannot clear recovery barrier',
+            source: 'verify_recovery',
+          );
+          _updateRuntimeFacts(recoveryRequired: true);
+          notifyListeners();
+          return false;
+        }
+      }
+      if (session.journalCorrupt) {
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'SESSION_JOURNAL_CORRUPT',
+          message: session.journalCorruptionReason ?? 'session journal is corrupt',
+          source: 'verify_recovery',
+          journalPath: session.journalFilePath,
+        );
+        _updateRuntimeFacts(recoveryRequired: true);
+        notifyListeners();
+        return false;
+      }
+      final depLoaded = await deploymentStore.read();
+      if (depLoaded.status == DeploymentLoadStatus.corrupt) {
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'DEPLOYMENT_RECORD_CORRUPT',
+          message: depLoaded.error ?? 'persisted deployment record is corrupt',
+          source: 'verify_recovery',
+          journalPath: depLoaded.filePath,
+        );
+        _updateRuntimeFacts(recoveryRequired: true);
+        notifyListeners();
+        return false;
+      }
+      if (depLoaded.status == DeploymentLoadStatus.valid) {
+        final rec = depLoaded.record!;
+        final matchesVerifiedActive = core.isRunning &&
+            activeDeployment != null &&
+            activeDeployment!.deploymentId == rec.deploymentId &&
+            rec.phase == DeploymentPhase.active;
+        if (!matchesVerifiedActive) {
+          activeRecoveryBarrier = await recoveryBarrier.activate(
+            reason: 'DEPLOYMENT_INCONSISTENT',
+            message: 'deployment store record ${rec.deploymentId} (${rec.phase.name}) is inconsistent with live core',
+            source: 'verify_recovery',
+          );
+          _updateRuntimeFacts(recoveryRequired: true);
+          notifyListeners();
+          return false;
+        }
+      } else if (core.isRunning && activeDeployment == null) {
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'UNTRACKED_CORE_RUNNING',
+          message: 'core is running without a verified deployment record',
+          source: 'verify_recovery',
+        );
         _updateRuntimeFacts(recoveryRequired: true);
         notifyListeners();
         return false;
@@ -4036,8 +4187,8 @@ class AppState extends ChangeNotifier {
         tunStatus = st;
         if (st.running || st.proxify) {
           final stopped = st.proxify
-              ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
-              : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+              ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId, generation: session.generation)
+              : await tunService.stop(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
           tunStatus = stopped;
           if (stopped.running || stopped.proxify || stopped.error != null) {
             activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -4064,13 +4215,37 @@ class AppState extends ChangeNotifier {
           return false;
         }
       }
+      if (core is AndroidCore) {
+        try {
+          await (core as AndroidCore).setRestoreBarrier(false);
+        } catch (e) {
+          activeRecoveryBarrier = await recoveryBarrier.activate(
+            reason: 'ANDROID_BARRIER_CLEAR_FAILED',
+            message: 'Failed to clear Android native restore barrier: $e',
+            source: 'verify_recovery',
+          );
+          _updateRuntimeFacts(recoveryRequired: true);
+          notifyListeners();
+          return false;
+        }
+      }
       await recoveryBarrier.clear(verified: true);
+    } else if (core is AndroidCore) {
+      try {
+        await (core as AndroidCore).setRestoreBarrier(false);
+      } catch (e) {
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'ANDROID_BARRIER_CLEAR_FAILED',
+          message: 'Failed to clear Android native restore barrier: $e',
+          source: 'verify_recovery',
+        );
+        _updateRuntimeFacts(recoveryRequired: true);
+        notifyListeners();
+        return false;
+      }
     }
 
     activeRecoveryBarrier = null;
-    if (core is AndroidCore) {
-      await (core as AndroidCore).setRestoreBarrier(false);
-    }
     final verifiedTarget = core.isRunning && activeDeployment != null ? DeploymentPhase.active : DeploymentPhase.idle;
     if (verifiedTarget == DeploymentPhase.active) {
       _setDeploymentPhase(DeploymentPhase.recovering, source: 'verify_recovery', reason: 'recovery_verified');

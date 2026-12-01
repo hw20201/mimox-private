@@ -53,9 +53,29 @@ class CoreVpnService : VpnService() {
             CoreProtocol.MSG_VALIDATE, CoreProtocol.MSG_RELOAD, CoreProtocol.MSG_CALL -> handleRequest(msg)
             CoreProtocol.MSG_STOP -> handleStopRequest(msg)
             CoreProtocol.MSG_CLEAR_SNAPSHOT -> handleClearSnapshotRequest(msg)
+            CoreProtocol.MSG_GET_STATE -> handleGetStateRequest(msg)
         }
         true
     })
+
+    /**
+     * F4-01 / F4-07: replies with a full authoritative state & identity snapshot
+     * directly over Messenger without relying on EventChannel delivery timing.
+     */
+    private fun handleGetStateRequest(msg: Message) {
+        val replyTo = msg.replyTo ?: return
+        val reqId = msg.data.getInt(CoreProtocol.KEY_REQ_ID)
+        val bundle = buildStateBundle().apply {
+            putInt(CoreProtocol.KEY_REQ_ID, reqId)
+        }
+        try {
+            replyTo.send(Message.obtain(null, CoreProtocol.MSG_GET_STATE + CoreProtocol.REPLY_OFFSET).apply {
+                data = bundle
+            })
+        } catch (_: RemoteException) {
+            // client went away
+        }
+    }
 
     private fun sendReply(replyTo: Messenger?, what: Int, reqId: Int, error: String?) {
         if (replyTo == null) return
@@ -142,6 +162,8 @@ class CoreVpnService : VpnService() {
                             } else {
                                 reloadErr ?: run {
                                     candidate.copyTo(CoreProtocol.configFile(this), overwrite = true)
+                                    configHash = CoreProtocol.sha256File(CoreProtocol.configFile(this))
+                                    main.post { clients.toList().forEach { pushState(it) } }
                                     null
                                 }
                             }
@@ -171,6 +193,8 @@ class CoreVpnService : VpnService() {
     @Volatile private var runSeq = 0
     @Volatile private var lastRevoked = false
     @Volatile private var lastEvent = "normal"
+    @Volatile private var deploymentId: String? = null
+    @Volatile private var configHash: String? = null
     private var lastError: String? = null
     private var secret: String = ""
 
@@ -332,9 +356,11 @@ class CoreVpnService : VpnService() {
         val allowBypass: Boolean,
         val bypassLan: Boolean,
         val httpPort: Int,
+        val deploymentId: String? = null,
+        val configHash: String? = null,
     ) {
         fun save(ctx: android.content.Context) {
-            CoreProtocol.lastStart(ctx).edit()
+            val ed = CoreProtocol.lastStart(ctx).edit()
                 .putString("mode", mode.name)
                 .putStringSet("apps", apps.toSet())
                 .putInt("mtu", mtu)
@@ -342,7 +368,9 @@ class CoreVpnService : VpnService() {
                 .putBoolean("allowBypass", allowBypass)
                 .putBoolean("bypassLan", bypassLan)
                 .putInt("httpPort", httpPort)
-                .apply()
+            if (deploymentId != null) ed.putString("deploymentId", deploymentId) else ed.remove("deploymentId")
+            if (configHash != null) ed.putString("configHash", configHash) else ed.remove("configHash")
+            ed.apply()
         }
 
         companion object {
@@ -354,6 +382,8 @@ class CoreVpnService : VpnService() {
                 allowBypass = i.getBooleanExtra(CoreProtocol.EXTRA_ALLOW_BYPASS, false),
                 bypassLan = i.getBooleanExtra(CoreProtocol.EXTRA_BYPASS_LAN, false),
                 httpPort = i.getIntExtra(CoreProtocol.EXTRA_HTTP_PORT, 0),
+                deploymentId = i.getStringExtra(CoreProtocol.EXTRA_DEPLOYMENT_ID),
+                configHash = i.getStringExtra(CoreProtocol.EXTRA_CONFIG_HASH),
             )
 
             fun load(ctx: android.content.Context): Options {
@@ -366,6 +396,8 @@ class CoreVpnService : VpnService() {
                     allowBypass = p.getBoolean("allowBypass", false),
                     bypassLan = p.getBoolean("bypassLan", false),
                     httpPort = p.getInt("httpPort", 0),
+                    deploymentId = p.getString("deploymentId", null),
+                    configHash = p.getString("configHash", null),
                 )
             }
         }
@@ -380,6 +412,8 @@ class CoreVpnService : VpnService() {
         val seq = ++runSeq
         lastRevoked = false
         lastEvent = "normal"
+        deploymentId = o.deploymentId
+        configHash = o.configHash ?: CoreProtocol.sha256File(CoreProtocol.configFile(this))
         mtu = o.mtu
         cardNode = null
         activeNode = null
@@ -594,6 +628,8 @@ class CoreVpnService : VpnService() {
         cardNode = null
         activeNode = null
         activeSecret = ""
+        deploymentId = null
+        configHash = null
         notifiedRunning = false
         setState(State.STOPPING)
         main.removeCallbacks(trafficTick)
@@ -793,16 +829,21 @@ class CoreVpnService : VpnService() {
         clients.toList().forEach { pushState(it) }
     }
 
+    private fun buildStateBundle(): Bundle = Bundle().apply {
+        putString(CoreProtocol.KEY_STATE, state.name)
+        putString(CoreProtocol.KEY_ERROR, lastError)
+        putString(CoreProtocol.KEY_SECRET, secret)
+        putString(CoreProtocol.KEY_INSTANCE_ID, instanceId)
+        putInt(CoreProtocol.KEY_GENERATION, runSeq)
+        putBoolean(CoreProtocol.KEY_REVOKED, lastRevoked)
+        putString(CoreProtocol.KEY_EVENT, lastEvent)
+        putString(CoreProtocol.KEY_DEPLOYMENT_ID, deploymentId)
+        putString(CoreProtocol.KEY_CONFIG_HASH, configHash)
+        putBoolean(CoreProtocol.KEY_INITIALIZED, true)
+    }
+
     private fun pushState(client: Messenger) {
-        val data = Bundle().apply {
-            putString(CoreProtocol.KEY_STATE, state.name)
-            putString(CoreProtocol.KEY_ERROR, lastError)
-            putString(CoreProtocol.KEY_SECRET, secret)
-            putString(CoreProtocol.KEY_INSTANCE_ID, instanceId)
-            putInt(CoreProtocol.KEY_GENERATION, runSeq)
-            putBoolean(CoreProtocol.KEY_REVOKED, lastRevoked)
-            putString(CoreProtocol.KEY_EVENT, lastEvent)
-        }
+        val data = buildStateBundle()
         try {
             client.send(Message.obtain(null, CoreProtocol.MSG_STATE).apply { this.data = data })
         } catch (e: RemoteException) {
