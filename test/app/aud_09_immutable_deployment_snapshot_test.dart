@@ -29,22 +29,6 @@ rules:
   - MATCH,PROXY
 ''';
 
-const _yamlB = '''
-proxies:
-  - name: NodeB_Edited
-    type: ss
-    server: 10.20.20.2
-    port: 8443
-    cipher: aes-128-gcm
-    password: pass-b
-proxy-groups:
-  - name: PROXY
-    type: select
-    proxies: [NodeB_Edited]
-rules:
-  - MATCH,PROXY
-''';
-
 Future<({HttpServer ctl, ServerSocket mixed})> _mockServers() async {
   final ctl = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   ctl.listen((req) async {

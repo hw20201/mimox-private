@@ -780,7 +780,7 @@ String _computePlanId({
     'managed': semanticManaged,
     'planFormatVersion': planFormatVersion,
     'requiredCapabilities': requiredCapabilities.toList()..sort(),
-    if (canonicalXrayPlugin != null) 'xrayPlugin': canonicalXrayPlugin,
+    'xrayPlugin': ?canonicalXrayPlugin,
   };
   return 'plan-${sha256.convert(utf8.encode(jsonEncode(payload))).toString()}';
 }

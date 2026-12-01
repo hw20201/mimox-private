@@ -1436,4 +1436,5 @@ const en = <String, String>{
   '上次部署在完成前中断，需要恢复验证': 'Previous deployment was interrupted before completion; recovery verification required',
   '运行中的内核与持久化部署记录不一致：{0}': 'Running core does not match persisted deployment record: {0}',
   '检测到未登记的运行中内核，请先重新连接或停止': 'Detected an untracked running core; reconnect or stop first',
+  '会话租约已失效：{0}': 'Session lease lost: {0}',
 };

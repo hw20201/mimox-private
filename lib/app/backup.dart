@@ -515,7 +515,6 @@ Future<void> restoreBackup(
   final undo = <Future<void> Function()>[];
   var dbCommitted = false;
   var keepRecoveryFiles = false;
-  var keepBarrierActive = true;
   final nextEpoch = targetEpoch ?? 'epoch-${DateTime.now().millisecondsSinceEpoch}';
 
   // Record only directories that this restore created. Never follow a link
@@ -701,7 +700,6 @@ Future<void> restoreBackup(
     final extraErr = sysErr ?? (postVerify != null ? await postVerify() : null);
     if (extraErr != null) {
       keepRecoveryFiles = true;
-      keepBarrierActive = true;
       await barrier.activate(
         reason: 'RESTORE_VERIFICATION_FAILED',
         message: extraErr,
@@ -727,14 +725,12 @@ Future<void> restoreBackup(
     injectCrashAt?.call('before_barrier_clear');
     await injectFaultAt?.call('before_barrier_clear');
     await barrier.clear(verified: true);
-    keepBarrierActive = false;
   } catch (e) {
     // Phase B guard (AUD-02): once SQLite has committed, pre-commit undo is
     // STRICTLY FORBIDDEN! Preserve journal, staging files, and active barrier
     // so recovery deterministically rolls forward without DB/file/settings split.
     if (dbCommitted) {
       keepRecoveryFiles = true;
-      keepBarrierActive = true;
       if (e is! _SimulatedCrash) {
         final existing = await barrier.read();
         if (existing == null || existing.reason == 'RESTORE_IN_PROGRESS') {
@@ -753,7 +749,6 @@ Future<void> restoreBackup(
     // Phase A simulated crash: preserve journal + staging + barrier for startup rollback.
     if (injectCrashAt != null && e is _SimulatedCrash) {
       keepRecoveryFiles = true;
-      keepBarrierActive = true;
       rethrow;
     }
 
@@ -768,7 +763,6 @@ Future<void> restoreBackup(
     }
     if (rollbackError != null) {
       keepRecoveryFiles = true;
-      keepBarrierActive = true;
       await barrier.activate(
         reason: 'RESTORE_ROLLBACK_FAILED',
         message: 'Restore rollback failed: $rollbackError',
@@ -795,7 +789,6 @@ Future<void> restoreBackup(
         'preStateVerified': preVerifyErr == null,
       },
     );
-    keepBarrierActive = true;
     if (preVerifyErr == null && await jf.exists()) {
       try {
         await jf.delete();
