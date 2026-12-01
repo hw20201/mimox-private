@@ -2373,7 +2373,7 @@ class AppState extends ChangeNotifier {
             ),
           ],
         );
-      } else if (tunStatus.outdated) {
+      } else if (tunStatus.outdated || !tunStatus.ownershipProvable) {
         lastError = tr('MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务');
         _takeoverNeeds.add('service');
         _updateRuntimeFacts(

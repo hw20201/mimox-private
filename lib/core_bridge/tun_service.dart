@@ -74,9 +74,10 @@ class TunStatus {
   /// Legacy v5 services return false (R7 / runtime-contract §2 & §4).
   bool get ownershipProvable => version >= 6 && capabilities.contains('lease');
 
-  /// This app needs at least this service protocol version; older protocols
-  /// or older service builds are reinstalled from the app's folder.
-  static const wantVersion = 5;
+  /// This app needs at least this service protocol version (v6 strict lease &
+  /// authenticated health); older protocols (v5) cannot prove ownership and
+  /// must be upgraded (F4-05).
+  static const wantVersion = 6;
 
   /// True when the installed service has an older protocol version or was
   /// built from an older MimoX release than [expectedBuild].
@@ -260,7 +261,7 @@ class TunService {
       _status(await _call({
         // M6a: the same parameters run the process proxy without TUN.
         'cmd': proxify ? 'proxify' : 'start',
-        if (healthAddr != null || coreInstanceId != null) 'protocol_version': 6,
+        'protocol_version': 6,
         'owner': ?owner,
         'lease_id': ?leaseId,
         'deployment_id': ?deploymentId,

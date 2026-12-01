@@ -429,6 +429,7 @@ func TestP1_05_WatchdogAuthenticatedHealthAndIdentity(t *testing.T) {
 		Running:      true,
 		InstanceID:   "inst-live-1",
 		DeploymentID: "dep-live-1",
+		LeaseID:      "lease-1",
 		ConfigHash:   "sha256-aaa",
 	}
 	wantSecret := "top-secret-token"
@@ -826,6 +827,7 @@ func TestAUD_06_WatchdogNoSilentDowngradeAndProtocolNegotiation(t *testing.T) {
 		HealthSecret:    secret,
 		CoreInstanceID:  "inst-v6-1",
 		ConfigHash:      "sha256-v6",
+		LeaseTTLSec:     60,
 	}
 
 	// 1. v6 protocol missing ANY required auth health field MUST be rejected (no silent downgrade!).
@@ -960,6 +962,7 @@ func TestScenarioB_WindowsCoreCrashWatchdogCleanup(t *testing.T) {
 		HealthSecret:    "sec-A",
 		CoreInstanceID:  "inst-A",
 		ConfigHash:      "hash-A",
+		LeaseTTLSec:     60,
 	})
 	resB := hB.Handle(Request{
 		Cmd:             "start",
@@ -973,6 +976,7 @@ func TestScenarioB_WindowsCoreCrashWatchdogCleanup(t *testing.T) {
 		HealthSecret:    "sec-B",
 		CoreInstanceID:  "inst-B",
 		ConfigHash:      "hash-B",
+		LeaseTTLSec:     60,
 	})
 	if !resA.OK || !resA.Running || resA.RulesHash == "" || !resB.OK || !resB.Running {
 		t.Fatalf("start failed: A=%+v B=%+v", resA, resB)
@@ -1000,4 +1004,135 @@ func TestScenarioB_WindowsCoreCrashWatchdogCleanup(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("Watchdog failed to clean up TUN after Core A crashed")
+}
+
+// F4-05: Strict v6 first-start lease requirements, non-empty watchdog LeaseID
+// enforcement, stale generation renew rejection, and expired lease status fencing.
+func TestF4_05_StrictV6LeaseAndWatchdog(t *testing.T) {
+	var payloadMu sync.Mutex
+	payload := CoreHealthPayload{
+		OK:           true,
+		App:          "mimox-core",
+		Running:      true,
+		InstanceID:   "inst-f405",
+		DeploymentID: "dep-f405",
+		LeaseID:      "lease-f405",
+		ConfigHash:   "hash-f405",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sec-f405" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		payloadMu.Lock()
+		p := payload
+		payloadMu.Unlock()
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	defer srv.Close()
+	healthAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	var clkMu sync.Mutex
+	curTime := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		curTime = curTime.Add(d)
+		clkMu.Unlock()
+	}
+
+	req := okReq()
+	valid := Request{
+		Cmd:             "start",
+		ProtocolVersion: 6,
+		Tun:             &req,
+		Owner:           "user-f405",
+		LeaseID:         "lease-f405",
+		DeploymentID:    "dep-f405",
+		Generation:      3,
+		HealthAddr:      healthAddr,
+		HealthSecret:    "sec-f405",
+		CoreInstanceID:  "inst-f405",
+		ConfigHash:      "hash-f405",
+		LeaseTTLSec:     60,
+	}
+
+	// F4-05-B, C, D + TTL bounds: first v6 start missing ANY lease field MUST fail!
+	hNeg := &Handler{Engine: &fakeEngine{}, WatchdogInterval: time.Hour, Now: now}
+	for name, mutate := range map[string]func(*Request){
+		"missing_owner":      func(r *Request) { r.Owner = "" },
+		"missing_lease_id":   func(r *Request) { r.LeaseID = "" },
+		"missing_generation": func(r *Request) { r.Generation = 0 },
+		"zero_lease_ttl":     func(r *Request) { r.LeaseTTLSec = 0 },
+		"too_small_ttl":      func(r *Request) { r.LeaseTTLSec = 2 },
+		"too_large_ttl":      func(r *Request) { r.LeaseTTLSec = 999 },
+	} {
+		bad := valid
+		mutate(&bad)
+		if res := hNeg.Handle(bad); res.OK || res.Running {
+			t.Fatalf("F4-05 v6 first start %s MUST be rejected: %+v", name, res)
+		}
+	}
+
+	// F4-05-E: Target LeaseID non-empty, health payload LeaseID EMPTY -> Watchdog MUST reject!
+	payloadMu.Lock()
+	payload.LeaseID = ""
+	payloadMu.Unlock()
+	if err := VerifyCoreHealth(WatchdogTarget{
+		HealthAddr:           healthAddr,
+		HealthSecret:         "sec-f405",
+		ExpectedInstanceID:   "inst-f405",
+		ExpectedDeploymentID: "dep-f405",
+		ExpectedConfigHash:   "hash-f405",
+		LeaseID:              "lease-f405",
+		RequireAuthHealth:    true,
+	}); err == nil || !strings.Contains(err.Error(), "session lease mismatch") {
+		t.Fatalf("F4-05-E: empty payload LeaseID MUST be rejected by VerifyCoreHealth, got err=%v", err)
+	}
+	payloadMu.Lock()
+	payload.LeaseID = "lease-f405"
+	payloadMu.Unlock()
+
+	// Valid v6 start succeeds
+	h := &Handler{Engine: &fakeEngine{}, WatchdogInterval: time.Hour, Now: now}
+	if res := h.Handle(valid); !res.OK || !res.Running || res.Generation != 3 {
+		t.Fatalf("valid v6 start failed: %+v", res)
+	}
+
+	// F4-05-F: Stale generation renew MUST be rejected!
+	if res := h.Handle(Request{
+		Cmd:            "renew",
+		Owner:          "user-f405",
+		LeaseID:        "lease-f405",
+		DeploymentID:   "dep-f405",
+		CoreInstanceID: "inst-f405",
+		Generation:     2,
+		LeaseTTLSec:    60,
+	}); res.OK || !strings.Contains(res.Error, "stale generation") {
+		t.Fatalf("F4-05-F: stale generation renew MUST be rejected: %+v", res)
+	}
+
+	// Empty deployment_id or out-of-range TTL on v6 renew MUST be rejected!
+	if res := h.Handle(Request{
+		Cmd:            "renew",
+		Owner:          "user-f405",
+		LeaseID:        "lease-f405",
+		DeploymentID:   "",
+		CoreInstanceID: "inst-f405",
+		Generation:     3,
+		LeaseTTLSec:    60,
+	}); res.OK {
+		t.Fatalf("v6 renew with empty deployment_id MUST be rejected: %+v", res)
+	}
+
+	// F4-05-G: Once lease expires, status MUST NOT keep reporting Active/Running!
+	advance(65 * time.Second)
+	st := h.Handle(Request{Cmd: "status"})
+	if st.Running || !strings.Contains(st.Stopped, "lease expired") {
+		t.Fatalf("F4-05-G: expired lease status MUST stop and report lease expired: %+v", st)
+	}
 }

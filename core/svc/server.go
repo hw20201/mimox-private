@@ -326,15 +326,21 @@ func VerifyCoreHealth(target WatchdogTarget) error {
 	if target.ExpectedConfigHash != "" && payload.ConfigHash != target.ExpectedConfigHash {
 		return fmt.Errorf("core config digest mismatch: expected %s, got %s", target.ExpectedConfigHash, payload.ConfigHash)
 	}
-	if target.LeaseID != "" && payload.LeaseID != "" && payload.LeaseID != target.LeaseID {
-		return fmt.Errorf("core session lease mismatch: expected %s, got %s", target.LeaseID, payload.LeaseID)
+	if target.LeaseID != "" && payload.LeaseID != target.LeaseID {
+		return fmt.Errorf("core session lease mismatch: expected %s, got %q", target.LeaseID, payload.LeaseID)
 	}
 	return nil
 }
 
-// validateAuthHealthRequirement enforces AUD-06: v6 protocol deployments MUST
-// provide full authenticated health endpoint parameters and never silently
-// downgrade to SOCKS5-only probing.
+const (
+	// MinLeaseTTLSec and MaxLeaseTTLSec bound v6 deployment lease lifetimes (F4-05).
+	MinLeaseTTLSec = 5
+	MaxLeaseTTLSec = 300
+)
+
+// validateAuthHealthRequirement enforces AUD-06 & F4-05: v6 protocol deployments
+// MUST provide complete authenticated health AND lease identity parameters on
+// first start (never silently downgrading to SOCKS5-only or unleased capture).
 func validateAuthHealthRequirement(cmd string, r Request) (bool, error) {
 	if r.ProtocolVersion >= 6 {
 		if r.HealthAddr == "" || !isLoopbackAddr(r.HealthAddr) {
@@ -351,6 +357,18 @@ func validateAuthHealthRequirement(cmd string, r Request) (bool, error) {
 		}
 		if r.ConfigHash == "" {
 			return false, fmt.Errorf("%s: v6 protocol requires config_hash", cmd)
+		}
+		if r.Owner == "" {
+			return false, fmt.Errorf("%s: v6 protocol requires owner", cmd)
+		}
+		if r.LeaseID == "" {
+			return false, fmt.Errorf("%s: v6 protocol requires lease_id", cmd)
+		}
+		if r.Generation <= 0 {
+			return false, fmt.Errorf("%s: v6 protocol requires generation > 0", cmd)
+		}
+		if r.LeaseTTLSec < MinLeaseTTLSec || r.LeaseTTLSec > MaxLeaseTTLSec {
+			return false, fmt.Errorf("%s: v6 protocol requires lease_ttl_sec in [%d, %d] (got %d)", cmd, MinLeaseTTLSec, MaxLeaseTTLSec, r.LeaseTTLSec)
 		}
 		return true, nil
 	}
@@ -498,6 +516,10 @@ func (h *Handler) Handle(r Request) Response {
 	}
 	switch r.Cmd {
 	case "hello", "status":
+		// F4-05-G: never continue reporting Active/Running once the lease has expired.
+		if (h.req != nil || h.preq != nil) && !h.leaseExpiresAt.IsZero() && h.now().After(h.leaseExpiresAt) {
+			h.stopLocked(ErrLeaseExpired.Error())
+		}
 		return resp(nil)
 	case "conns":
 		out := resp(nil)
@@ -564,11 +586,14 @@ func (h *Handler) Handle(r Request) Response {
 		if err := h.checkLease(r, false); err != nil {
 			return resp(err)
 		}
-		if h.deploymentID != "" && r.DeploymentID != "" && r.DeploymentID != h.deploymentID {
-			return resp(fmt.Errorf("renew: deployment mismatch (%s != %s)", r.DeploymentID, h.deploymentID))
+		if h.deploymentID != "" && r.DeploymentID != h.deploymentID {
+			return resp(fmt.Errorf("renew: deployment mismatch (%q != %q)", r.DeploymentID, h.deploymentID))
 		}
-		if h.coreInstanceID != "" && r.CoreInstanceID != "" && r.CoreInstanceID != h.coreInstanceID {
-			return resp(fmt.Errorf("renew: core instance mismatch (%s != %s)", r.CoreInstanceID, h.coreInstanceID))
+		if h.coreInstanceID != "" && r.CoreInstanceID != h.coreInstanceID {
+			return resp(fmt.Errorf("renew: core instance mismatch (%q != %q)", r.CoreInstanceID, h.coreInstanceID))
+		}
+		if h.requireAuthHealth && (r.LeaseTTLSec < MinLeaseTTLSec || r.LeaseTTLSec > MaxLeaseTTLSec) {
+			return resp(fmt.Errorf("renew: lease_ttl_sec must be in [%d, %d] (got %d)", MinLeaseTTLSec, MaxLeaseTTLSec, r.LeaseTTLSec))
 		}
 		if r.ConfigHash != "" {
 			h.configHash = r.ConfigHash
