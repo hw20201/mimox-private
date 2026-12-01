@@ -1437,4 +1437,9 @@ const en = <String, String>{
   '运行中的内核与持久化部署记录不一致：{0}': 'Running core does not match persisted deployment record: {0}',
   '检测到未登记的运行中内核，请先重新连接或停止': 'Detected an untracked running core; reconnect or stop first',
   '会话租约已失效：{0}': 'Session lease lost: {0}',
+  // ---- Phase 4 runtime integrity & ownership remediation
+  '无法重新获取会话所有权：{0}': 'Unable to reacquire session ownership: {0}',
+  '恢复时 TUN 租约续约失败：{0}': 'TUN lease renewal failed during recovery: {0}',
+  '会话所有权已变更，无法修改系统代理': 'Session ownership changed; cannot modify system proxy',
+  'TUN 租约续约失败：{0}': 'TUN lease renewal failed: {0}',
 };

@@ -30,11 +30,12 @@ void main() {
   test('TunStatus.isOutdated compares both protocol version and build version', () {
     expect(const TunStatus(installed: false, version: 0).isOutdated(expectedBuild: '0.7.8'), isFalse);
     expect(const TunStatus(installed: true, version: 4, build: '0.7.8').isOutdated(expectedBuild: '0.7.8'), isTrue);
-    // Pre-0.7.8 service reporting protocol 5 without a build version is outdated.
-    expect(const TunStatus(installed: true, version: 5).isOutdated(expectedBuild: '0.7.8'), isTrue);
-    expect(const TunStatus(installed: true, version: 5, build: '0.7.7').isOutdated(expectedBuild: '0.7.8'), isTrue);
-    expect(const TunStatus(installed: true, version: 5, build: '0.7.8').isOutdated(expectedBuild: '0.7.8'), isFalse);
-    expect(const TunStatus(installed: true, version: 5, build: '0.8.0').isOutdated(expectedBuild: '0.7.8'), isFalse);
+    // Legacy v5 service (below wantVersion=6) is always outdated regardless of build version (F4-05).
+    expect(const TunStatus(installed: true, version: 5, build: '0.7.8').isOutdated(expectedBuild: '0.7.8'), isTrue);
+    expect(const TunStatus(installed: true, version: 6).isOutdated(expectedBuild: '0.7.8'), isTrue);
+    expect(const TunStatus(installed: true, version: 6, build: '0.7.7').isOutdated(expectedBuild: '0.7.8'), isTrue);
+    expect(const TunStatus(installed: true, version: 6, build: '0.7.8').isOutdated(expectedBuild: '0.7.8'), isFalse);
+    expect(const TunStatus(installed: true, version: 6, build: '0.8.0').isOutdated(expectedBuild: '0.7.8'), isFalse);
   });
 
   test('in-flight subscription write is rejected after generation bump or URL change', () async {

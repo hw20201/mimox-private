@@ -30,6 +30,15 @@ jobs:
         run: go vet ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./wgcore ./wgbridge ./cmd/mimox-core
       - name: Go test
         run: go test -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./wgcore ./wgbridge ./cmd/mimox-core
+      - name: Go test with race detector (Linux)
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./wgcore ./wgbridge ./cmd/mimox-core
+      - name: Go cross-platform builds (Linux & Windows amd64)
+        if: runner.os == 'Linux'
+        run: |
+          GOOS=linux GOARCH=amd64 go build ./cmd/mimox-core
+          GOOS=windows GOARCH=amd64 go build ./cmd/mimox-core
+          GOOS=windows GOARCH=amd64 go build ./cmd/mimox-svc
       - name: Go test (Windows proxifier)
         if: runner.os == 'Windows'
         run: go test -count=1 ./proxifier
