@@ -905,3 +905,99 @@ func TestAUD_06_WatchdogNoSilentDowngradeAndProtocolNegotiation(t *testing.T) {
 	srv.Close()
 	waitStopped(t, hClose, "core health unreachable")
 }
+
+// Scenario B (Third Stage): Windows Core crash -> Watchdog detects crash, cleans up
+// TUN & process filter rules, and NEVER kills or interferes with another session's instance.
+func TestScenarioB_WindowsCoreCrashWatchdogCleanup(t *testing.T) {
+	healthA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sec-A" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(CoreHealthPayload{
+			OK:           true,
+			App:          "mimox-core",
+			Running:      true,
+			InstanceID:   "inst-A",
+			DeploymentID: "dep-A",
+			LeaseID:      "lease-A",
+			ConfigHash:   "hash-A",
+		})
+	}))
+	healthB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sec-B" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(CoreHealthPayload{
+			OK:           true,
+			App:          "mimox-core",
+			Running:      true,
+			InstanceID:   "inst-B",
+			DeploymentID: "dep-B",
+			LeaseID:      "lease-B",
+			ConfigHash:   "hash-B",
+		})
+	}))
+	defer healthB.Close()
+
+	engA := &fakeEngine{}
+	engB := &fakeEngine{}
+	hA := &Handler{Engine: engA, Dial: func(int) error { return nil }, WatchdogInterval: 25 * time.Millisecond}
+	hB := &Handler{Engine: engB, Dial: func(int) error { return nil }, WatchdogInterval: 25 * time.Millisecond}
+
+	reqA := okReq()
+	reqB := okReq()
+	resA := hA.Handle(Request{
+		Cmd:             "start",
+		ProtocolVersion: 6,
+		Tun:             &reqA,
+		Owner:           "userA",
+		LeaseID:         "lease-A",
+		DeploymentID:    "dep-A",
+		Generation:      1,
+		HealthAddr:      strings.TrimPrefix(healthA.URL, "http://"),
+		HealthSecret:    "sec-A",
+		CoreInstanceID:  "inst-A",
+		ConfigHash:      "hash-A",
+	})
+	resB := hB.Handle(Request{
+		Cmd:             "start",
+		ProtocolVersion: 6,
+		Tun:             &reqB,
+		Owner:           "userB",
+		LeaseID:         "lease-B",
+		DeploymentID:    "dep-B",
+		Generation:      1,
+		HealthAddr:      strings.TrimPrefix(healthB.URL, "http://"),
+		HealthSecret:    "sec-B",
+		CoreInstanceID:  "inst-B",
+		ConfigHash:      "hash-B",
+	})
+	if !resA.OK || !resA.Running || resA.RulesHash == "" || !resB.OK || !resB.Running {
+		t.Fatalf("start failed: A=%+v B=%+v", resA, resB)
+	}
+
+	// Simulate Core A abnormal crash (health endpoint vanishes).
+	healthA.Close()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		stA := hA.Handle(Request{Cmd: "status"})
+		if !stA.Running {
+			// Core A's TUN, rules, and lease MUST be cleaned up.
+			if stA.Rules != 0 || stA.RulesHash != "" || stA.LeaseID != "" || engA.stop != 1 {
+				t.Fatalf("Core A cleanup incomplete: status=%+v engA=%+v", stA, engA)
+			}
+			// Core B MUST remain completely untouched and running!
+			stB := hB.Handle(Request{Cmd: "status"})
+			if !stB.Running || stB.LeaseID != "lease-B" || engB.stop != 0 {
+				t.Fatalf("Core B was unexpectedly affected by Core A crash: status=%+v engB=%+v", stB, engB)
+			}
+			hB.Handle(Request{Cmd: "stop", Owner: "userB", LeaseID: "lease-B", Generation: 1})
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("Watchdog failed to clean up TUN after Core A crashed")
+}

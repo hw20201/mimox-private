@@ -29,7 +29,7 @@ jobs:
       - name: Go vet
         run: go vet ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./wgcore ./wgbridge ./cmd/mimox-core
       - name: Go test
-        run: go test -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./wgcore ./wgbridge
+        run: go test -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./wgcore ./wgbridge ./cmd/mimox-core
       - name: Go test (Windows proxifier)
         if: runner.os == 'Windows'
         run: go test -count=1 ./proxifier
@@ -67,6 +67,6 @@ jobs:
         with:
           gradle-version: '9.5.0'
       - run: flutter pub get
-      - name: Compile Android Kotlin
+      - name: Compile Android Kotlin, Unit Tests & Debug APK
         working-directory: android
-        run: gradle :app:compileDebugKotlin --no-daemon
+        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest :app:assembleDebug --no-daemon
