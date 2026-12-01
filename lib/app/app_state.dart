@@ -40,12 +40,23 @@ import 'update_controller.dart';
 import 'config_applier.dart';
 import 'geodata.dart';
 import 'rule_prefetch.dart';
+import 'runtime_facts.dart';
 import 'settings.dart';
 import '../l10n/l10n.dart';
 
 /// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
 class AppState extends ChangeNotifier {
-  AppState._(this.db, this.repo, this.core, this.applier, this.settings, this.dataDir);
+  AppState._(
+    this.db,
+    this.repo,
+    this.core,
+    this.applier,
+    this.settings,
+    this.dataDir, [
+    TunService? tunService,
+    this._ndisInstalledCheck,
+    this._tunSupportedOverride,
+  ]) : tunService = tunService ?? const TunService();
 
   static Future<AppState> open() async {
     // --demo (app/demo.dart): a temporary folder and an in-memory database,
@@ -67,10 +78,23 @@ class AppState extends ChangeNotifier {
     required CoreController core,
     required SharedPreferences prefs,
     required Directory dataDir,
+    TunService? tunService,
+    Future<bool> Function()? ndisInstalledCheck,
+    bool? tunSupportedOverride,
   }) async {
     final repo = ProfileRepo(db, dataDir, validator: core.validate);
     final settings = AppSettings(prefs);
-    final s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
+    final s = AppState._(
+      db,
+      repo,
+      core,
+      ConfigApplier(repo, core, dataDir),
+      settings,
+      dataDir,
+      tunService,
+      ndisInstalledCheck,
+      tunSupportedOverride,
+    );
     await s._init(checkUpdateNotice: false);
     return s;
   }
@@ -91,6 +115,71 @@ class AppState extends ChangeNotifier {
   /// Last failure, with the SPEC §3.9 layer it came from.
   String? lastError;
   List<String> lastWarnings = const [];
+
+  /// Exact deployment currently confirmed serving in the core (R1 / runtime-contract §4).
+  ActiveDeployment? activeDeployment;
+
+  /// Last system proxy reconciliation/mutation report (R3).
+  SystemProxyResult? lastSystemProxyResult;
+
+  /// Unified read-only projection of observed runtime facts (runtime-contract §3).
+  RuntimeFactsSnapshot runtimeFacts = RuntimeFactsSnapshot.initial();
+
+  int _sessionGeneration = 0;
+  int _opSeq = 0;
+
+  String _nextOpId() => 'op-${++_opSeq}';
+
+  /// Recomputes [runtimeFacts] from the latest confirmed per-resource facts.
+  void _updateRuntimeFacts({
+    ResourceFact? coreFact,
+    ResourceFact? xrayFact,
+    ResourceFact? localProxyFact,
+    ResourceFact? systemProxyFact,
+    ResourceFact? takeoverFact,
+    List<StructuredRuntimeError>? errors,
+    RollbackEvidence? lastRollback,
+    bool clearRollback = false,
+    bool clearConfirmed = false,
+    bool recovering = false,
+    String? activeOperationId,
+    bool clearOperation = false,
+  }) {
+    final nextCore = coreFact ?? runtimeFacts.core;
+    final nextXray = xrayFact ?? runtimeFacts.xray;
+    final nextLocal = localProxyFact ?? runtimeFacts.localProxy;
+    final nextSys = systemProxyFact ?? runtimeFacts.systemProxy;
+    final nextTakeover = takeoverFact ?? runtimeFacts.takeover;
+    final nextErrors = errors ?? runtimeFacts.errors;
+    final nextOutcome = RuntimeFactsSnapshot.deriveOutcome(
+      core: nextCore,
+      xray: nextXray,
+      localProxy: nextLocal,
+      systemProxy: nextSys,
+      takeover: nextTakeover,
+      recovering: recovering,
+      hasError: nextErrors.isNotEmpty,
+    );
+    runtimeFacts = runtimeFacts.copyWith(
+      outcome: nextOutcome,
+      selectedProfileId: active?.id,
+      confirmedProfileId: clearConfirmed ? null : activeDeployment?.profileId,
+      confirmedDeploymentId: clearConfirmed ? null : activeDeployment?.deploymentId,
+      confirmedPlanId: clearConfirmed ? null : activeDeployment?.planId,
+      generation: _sessionGeneration,
+      activeOperationId: activeOperationId,
+      clearOperation: clearOperation,
+      core: nextCore,
+      xray: nextXray,
+      localProxy: nextLocal,
+      systemProxy: nextSys,
+      takeover: nextTakeover,
+      errors: nextErrors,
+      lastRollback: lastRollback,
+      clearRollback: clearRollback,
+      clearConfirmed: clearConfirmed,
+    );
+  }
 
   /// Result of the last successful generation (name ↔ node id mapping).
   GenResult? gen;
@@ -137,9 +226,44 @@ class AppState extends ChangeNotifier {
   bool get running => status.state == CoreState.running;
 
   Future<void> _init({bool checkUpdateNotice = true}) async {
-    // A backup left behind means the last run crashed with the proxy set.
+    // A receipt left behind means the last run crashed with the proxy set.
+    // Reconcile ownership before touching OS settings (R3).
     try {
-      await core.restoreStaleSystemProxy();
+      final res = await core.restoreStaleSystemProxyDetailed();
+      lastSystemProxyResult = res;
+      if (res.preservedExternal) {
+        lastError = tr('系统代理已被其他程序修改，已保留当前设置');
+        _updateRuntimeFacts(
+          systemProxyFact: ResourceFact(
+            resource: 'systemProxy',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'sysproxy_startup_reconcile',
+            reason: lastError,
+            userAction: 'repair_sysproxy',
+          ),
+          errors: [
+            StructuredRuntimeError(
+              stage: 'systemProxy',
+              resource: 'systemProxy',
+              code: 'SYSPROXY_EXTERNAL_MODIFIED',
+              message: lastError!,
+              userAction: 'repair_sysproxy',
+            ),
+          ],
+        );
+      } else if (!res.ok) {
+        lastError = tr('系统代理：{0}', [res.error ?? res.classification]);
+        _updateRuntimeFacts(
+          systemProxyFact: ResourceFact(
+            resource: 'systemProxy',
+            requested: false,
+            observed: ResourceState.unknown,
+            source: 'sysproxy_startup_reconcile',
+            reason: lastError,
+          ),
+        );
+      }
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
     }
@@ -149,6 +273,7 @@ class AppState extends ChangeNotifier {
       await repo.setActive(libraryId!);
       await refreshProfiles();
     }
+    _updateRuntimeFacts();
     _statusSub = core.status.listen(_onStatus);
     // Windows: say so when the last in-app update did not go through (the
     // old version is running again).
@@ -189,12 +314,53 @@ class AppState extends ChangeNotifier {
       // running. Rebuild the in-memory node map and attach without reloading
       // mihomo so active connections and tile/card picks stay intact.
       connectedSince ??= DateTime.now();
+      _updateRuntimeFacts(
+        coreFact: const ResourceFact(
+          resource: 'core',
+          requested: true,
+          observed: ResourceState.on,
+          source: 'core_status_attached',
+        ),
+        localProxyFact: const ResourceFact(
+          resource: 'localProxy',
+          requested: true,
+          observed: ResourceState.on,
+          source: 'core_status_attached',
+        ),
+      );
       unawaited(_attachRunning());
     }
     if (s.state != CoreState.running) {
       _detach();
       // The core died or stopped: never leave the system proxy or TUN pointing at it.
       if (!core.isRunning) {
+        activeDeployment = null;
+        _updateRuntimeFacts(
+          coreFact: ResourceFact(
+            resource: 'core',
+            requested: false,
+            observed: s.state == CoreState.starting
+                ? ResourceState.starting
+                : s.state == CoreState.stopping
+                    ? ResourceState.stopping
+                    : ResourceState.off,
+            source: 'core_status',
+            reason: s.error,
+          ),
+          xrayFact: const ResourceFact(
+            resource: 'xray',
+            requested: false,
+            observed: ResourceState.off,
+            source: 'core_status',
+          ),
+          localProxyFact: const ResourceFact(
+            resource: 'localProxy',
+            requested: false,
+            observed: ResourceState.off,
+            source: 'core_status',
+          ),
+          clearConfirmed: true,
+        );
         if (_sysProxyPort != null) unawaited(_syncSystemProxy());
         if (tunStatus.running || tunStatus.proxify) unawaited(_stopTun());
       }
@@ -275,23 +441,129 @@ class AppState extends ChangeNotifier {
   bool get systemProxyActive => _sysProxyPort != null;
   bool get supportsSystemProxy => core.supportsSystemProxy;
 
-  /// Makes the OS setting match "connected and the switch is on" (F-RUN-3).
+  /// Makes the OS setting match "connected and the switch is on" (F-RUN-3, R3).
   Future<void> _syncSystemProxy() async {
     if (!core.supportsSystemProxy) return;
     final want = core.isRunning && settings.systemProxy ? settings.mixedPort : null;
-    if (want == _sysProxyPort) return;
+    if (want == _sysProxyPort) {
+      _updateRuntimeFacts(
+        systemProxyFact: ResourceFact(
+          resource: 'systemProxy',
+          requested: settings.systemProxy && core.isRunning,
+          observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
+          source: 'sysproxy_cached',
+        ),
+      );
+      return;
+    }
     try {
-      if (want == null) {
-        await core.setSystemProxy(false);
+      final res = want == null
+          ? await core.setSystemProxyDetailed(false)
+          : await core.setSystemProxyDetailed(true, port: want);
+      lastSystemProxyResult = res;
+      if (res.preservedExternal) {
+        _sysProxyPort = null;
+        lastError = tr('系统代理已被其他程序修改，已保留当前设置');
+        _notices.add(lastError!);
+        _updateRuntimeFacts(
+          systemProxyFact: ResourceFact(
+            resource: 'systemProxy',
+            requested: want != null,
+            observed: ResourceState.unknown,
+            source: 'sysproxy_readback',
+            reason: lastError,
+            userAction: 'repair_sysproxy',
+          ),
+          errors: [
+            ...runtimeFacts.errors.where((e) => e.resource != 'systemProxy'),
+            StructuredRuntimeError(
+              stage: 'systemProxy',
+              resource: 'systemProxy',
+              code: 'SYSPROXY_EXTERNAL_MODIFIED',
+              message: lastError!,
+              userAction: 'repair_sysproxy',
+            ),
+          ],
+        );
+      } else if (!res.ok) {
+        lastError = tr('系统代理：{0}', [res.error ?? res.classification]);
+        _notices.add(lastError!);
+        _updateRuntimeFacts(
+          systemProxyFact: ResourceFact(
+            resource: 'systemProxy',
+            requested: want != null,
+            observed: ResourceState.unknown,
+            source: 'sysproxy_readback',
+            reason: lastError,
+          ),
+          errors: [
+            ...runtimeFacts.errors.where((e) => e.resource != 'systemProxy'),
+            StructuredRuntimeError(
+              stage: 'systemProxy',
+              resource: 'systemProxy',
+              code: 'SYSPROXY_FAILED',
+              message: lastError!,
+              retryable: true,
+            ),
+          ],
+        );
       } else {
-        await core.setSystemProxy(true, port: want);
+        _sysProxyPort = want;
+        _updateRuntimeFacts(
+          systemProxyFact: ResourceFact(
+            resource: 'systemProxy',
+            requested: want != null,
+            observed: want != null ? ResourceState.on : ResourceState.off,
+            source: 'sysproxy_readback',
+          ),
+          errors: runtimeFacts.errors.where((e) => e.resource != 'systemProxy').toList(),
+        );
       }
-      _sysProxyPort = want;
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
       _notices.add(lastError!);
+      _updateRuntimeFacts(
+        systemProxyFact: ResourceFact(
+          resource: 'systemProxy',
+          requested: want != null,
+          observed: ResourceState.unknown,
+          source: 'sysproxy_error',
+          reason: lastError,
+        ),
+        errors: [
+          ...runtimeFacts.errors.where((e) => e.resource != 'systemProxy'),
+          StructuredRuntimeError(
+            stage: 'systemProxy',
+            resource: 'systemProxy',
+            code: 'SYSPROXY_EXCEPTION',
+            message: lastError!,
+            retryable: true,
+          ),
+        ],
+      );
     }
     notifyListeners();
+  }
+
+  /// Explicit user repair for a system proxy receipt that conflicted with an
+  /// external modification (R3).
+  Future<SystemProxyResult> forceRepairSystemProxy() async {
+    final res = await core.restoreStaleSystemProxyDetailed(force: true);
+    lastSystemProxyResult = res;
+    if (res.ok) {
+      _sysProxyPort = null;
+      _updateRuntimeFacts(
+        systemProxyFact: const ResourceFact(
+          resource: 'systemProxy',
+          requested: false,
+          observed: ResourceState.off,
+          source: 'sysproxy_force_repair',
+        ),
+        errors: runtimeFacts.errors.where((e) => e.resource != 'systemProxy').toList(),
+      );
+      notifyListeners();
+    }
+    return res;
   }
 
   Future<void> setSystemProxy(bool on) async {
@@ -336,17 +608,24 @@ class AppState extends ChangeNotifier {
     return run;
   }
 
+  ApplyOutcome? _lastApplyOutcome;
+
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
   /// when [start] is set, otherwise hot-reloads it if it is running.
   /// Generates and runs the active profile. False when the core refused
-  /// it (the previous config keeps running; [lastError] says why).
-  Future<bool> _apply({bool start = false}) async {
+  /// it (the previous config keeps running if rollback succeeded; [lastError]
+  /// and [runtimeFacts] describe the verified state).
+  Future<bool> _apply({bool start = false, ActiveDeployment? previousDeploymentOverride}) async {
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
       unawaited(loadOfflineGroups());
       return true;
     }
+    final opId = _nextOpId();
+    _sessionGeneration++;
+    final prevDeployment = previousDeploymentOverride ?? activeDeployment;
+    final wasRunning = core.isRunning;
     if (start) await prefetchRuleSets(this);
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
     // service. The program rules apply in both: the process proxy takes
@@ -369,14 +648,161 @@ class AppState extends ChangeNotifier {
               )
           : null,
       extraListeners: plan?.listeners ?? const [],
+      previousDeployment: wasRunning ? prevDeployment : null,
+      soloNode: p.kind == 'library' ? p.soloNode : null,
     );
+    _lastApplyOutcome = out;
     lastWarnings = out.warnings;
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
-      lastError = tr('{0}：{1}', [out.layer, out.error]);
+      final primaryMsg = tr('{0}：{1}', [out.layer, out.error]);
+      lastError = primaryMsg;
+      final rb = out.rollback;
+      final errs = <StructuredRuntimeError>[
+        out.structuredError ??
+            StructuredRuntimeError(
+              stage: 'apply',
+              resource: 'core',
+              code: 'CORE_APPLY_FAILED',
+              message: primaryMsg,
+            ),
+      ];
+      if (wasRunning && rb != null && rb.succeeded && prevDeployment != null) {
+        // Exact previous deployment A verified healthy again.
+        activeDeployment = prevDeployment;
+        gen = prevDeployment.gen;
+        _updateRuntimeFacts(
+          coreFact: ResourceFact(
+            resource: 'core',
+            requested: true,
+            observed: ResourceState.on,
+            source: 'core_rollback_verified',
+            operationId: opId,
+          ),
+          xrayFact: ResourceFact(
+            resource: 'xray',
+            requested: prevDeployment.gen.xrayPlugin != null,
+            observed: prevDeployment.gen.xrayPlugin != null ? ResourceState.on : ResourceState.off,
+            source: 'core_rollback_verified',
+            operationId: opId,
+          ),
+          localProxyFact: ResourceFact(
+            resource: 'localProxy',
+            requested: true,
+            observed: ResourceState.on,
+            source: 'core_rollback_verified',
+            operationId: opId,
+          ),
+          errors: errs,
+          lastRollback: rb,
+          clearOperation: true,
+        );
+      } else if (wasRunning) {
+        // Rollback failed OR no active deployment evidence existed: never claim A is still running!
+        if (rb?.error != null) {
+          errs.add(StructuredRuntimeError(
+            stage: 'rollback',
+            resource: 'core',
+            code: 'ROLLBACK_FAILED',
+            message: rb!.error!,
+            retryable: true,
+          ));
+        }
+        activeDeployment = null;
+        final stillUp = core.isRunning;
+        _updateRuntimeFacts(
+          coreFact: ResourceFact(
+            resource: 'core',
+            requested: true,
+            observed: stillUp ? ResourceState.unknown : ResourceState.off,
+            source: 'core_rollback_failed',
+            operationId: opId,
+            reason: rb?.error ?? primaryMsg,
+          ),
+          xrayFact: ResourceFact(
+            resource: 'xray',
+            requested: false,
+            observed: stillUp ? ResourceState.unknown : ResourceState.off,
+            source: 'core_rollback_failed',
+            operationId: opId,
+          ),
+          localProxyFact: ResourceFact(
+            resource: 'localProxy',
+            requested: true,
+            observed: stillUp ? ResourceState.unknown : ResourceState.off,
+            source: 'core_rollback_failed',
+            operationId: opId,
+            reason: rb?.error ?? primaryMsg,
+          ),
+          errors: errs,
+          lastRollback: rb,
+          clearConfirmed: true,
+          clearOperation: true,
+        );
+      } else {
+        // Cold start failed (no prior deployment).
+        activeDeployment = null;
+        _updateRuntimeFacts(
+          coreFact: ResourceFact(
+            resource: 'core',
+            requested: start,
+            observed: core.isRunning ? ResourceState.unknown : ResourceState.off,
+            source: 'core_start_failed',
+            operationId: opId,
+            reason: primaryMsg,
+          ),
+          xrayFact: const ResourceFact(
+            resource: 'xray',
+            requested: false,
+            observed: ResourceState.off,
+            source: 'core_start_failed',
+          ),
+          localProxyFact: ResourceFact(
+            resource: 'localProxy',
+            requested: start,
+            observed: core.isRunning ? ResourceState.unknown : ResourceState.off,
+            source: 'core_start_failed',
+            reason: primaryMsg,
+          ),
+          errors: errs,
+          lastRollback: rb,
+          clearConfirmed: true,
+          clearOperation: true,
+        );
+      }
       return false;
     }
     gen = out.gen;
+    if (out.deployment != null) {
+      activeDeployment = out.deployment;
+    }
+    final wantsXray = out.gen?.xrayPlugin != null;
+    _updateRuntimeFacts(
+      coreFact: ResourceFact(
+        resource: 'core',
+        requested: true,
+        observed: ResourceState.on,
+        source: 'core_apply',
+        operationId: opId,
+      ),
+      xrayFact: ResourceFact(
+        resource: 'xray',
+        requested: wantsXray,
+        observed: wantsXray ? ResourceState.on : ResourceState.off,
+        source: 'core_apply',
+        operationId: opId,
+      ),
+      localProxyFact: ResourceFact(
+        resource: 'localProxy',
+        requested: true,
+        observed: ResourceState.on,
+        source: 'core_apply',
+        operationId: opId,
+      ),
+      errors: const [],
+      clearRollback: true,
+      clearOperation: true,
+    );
     await _attach();
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
@@ -402,9 +828,15 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- desktop TUN (M5)
 
   late final processRules = ProcessRulesRepo(db);
-  final tunService = const TunService();
+  final TunService tunService;
+  final Future<bool> Function()? _ndisInstalledCheck;
+  final bool? _tunSupportedOverride;
   final _tunPorts = TunPorts();
   TunStatus tunStatus = TunStatus.notInstalled;
+
+  bool get _tunSupported => _tunSupportedOverride ?? TunService.supported;
+
+  Future<bool> _isNdisInstalled() => (_ndisInstalledCheck ?? TunService.ndisInstalled)();
 
   /// The service's listener ports → the policy group each forces (to name
   /// the target of a program's connection).
@@ -414,11 +846,11 @@ class AppState extends ChangeNotifier {
   /// their programs are rejected until the user picks again).
   Map<int, String> tunProblems = const {};
 
-  bool get _tunWanted => TunService.supported && (settings.desktopTun || settings.desktopProxify);
+  bool get _tunWanted => _tunSupported && (settings.desktopTun || settings.desktopProxify);
 
   Future<void> refreshTunStatus() async {
     // The demo never talks to the user's MimoX service.
-    if (!TunService.supported || demoMode) return;
+    if (!_tunSupported || demoMode) return;
     try {
       tunStatus = await tunService.status();
     } catch (e) {
@@ -428,10 +860,21 @@ class AppState extends ChangeNotifier {
   }
 
   /// Starts, updates or stops the service's TUN to match the settings.
+  /// Preserves partial availability (R2): if core is healthy while driver or
+  /// service is missing, local proxy stays `on` and takeover reports `unavailable`.
   Future<void> _syncTun(int profileId, TunPlan? plan, List<ProcessRule> rules) async {
-    if (!TunService.supported || demoMode) return;
+    if (!_tunSupported || demoMode) return;
     if (plan == null) {
       await _stopTun();
+      _updateRuntimeFacts(
+        takeoverFact: const ResourceFact(
+          resource: 'takeover',
+          requested: false,
+          observed: ResourceState.off,
+          source: 'svc_sync',
+        ),
+        errors: runtimeFacts.errors.where((e) => e.resource != 'takeover').toList(),
+      );
       return;
     }
     final groups = {
@@ -442,9 +885,30 @@ class AppState extends ChangeNotifier {
     tunPortGroups = {for (final e in plan.groupPorts.entries) e.value: e.key};
     tunProblems = mapped.problems;
     final wantProxify = _svcEngine == 'proxify';
-    if (wantProxify && !await TunService.ndisInstalled()) {
+    if (wantProxify && !await _isNdisInstalled()) {
       lastError = tr('进程代理需要 Windows Packet Filter 驱动');
       _takeoverNeeds.add('ndis');
+      _updateRuntimeFacts(
+        takeoverFact: ResourceFact(
+          resource: 'takeover',
+          requested: true,
+          observed: ResourceState.unavailable,
+          source: 'driver_check',
+          reason: lastError,
+          userAction: 'install_ndis',
+        ),
+        errors: [
+          ...runtimeFacts.errors.where((e) => e.resource != 'takeover'),
+          StructuredRuntimeError(
+            stage: 'takeover',
+            resource: 'takeover',
+            code: 'DRIVER_MISSING',
+            message: lastError!,
+            retryable: true,
+            userAction: 'install_ndis',
+          ),
+        ],
+      );
       notifyListeners();
       return;
     }
@@ -481,26 +945,135 @@ class AppState extends ChangeNotifier {
       if (!tunStatus.installed) {
         lastError = tr('服务没有安装：选 TUN 或进程代理时会提示安装');
         _takeoverNeeds.add('service');
+        _updateRuntimeFacts(
+          takeoverFact: ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: ResourceState.unavailable,
+            source: 'svc_status',
+            reason: lastError,
+            userAction: 'install_service',
+          ),
+          errors: [
+            ...runtimeFacts.errors.where((e) => e.resource != 'takeover'),
+            StructuredRuntimeError(
+              stage: 'takeover',
+              resource: 'takeover',
+              code: 'SERVICE_MISSING',
+              message: lastError!,
+              retryable: true,
+              userAction: 'install_service',
+            ),
+          ],
+        );
       } else if (tunStatus.outdated) {
         lastError = tr('MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务');
         _takeoverNeeds.add('service');
+        _updateRuntimeFacts(
+          takeoverFact: ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: ResourceState.unavailable,
+            source: 'svc_status',
+            reason: lastError,
+            userAction: 'update_service',
+          ),
+          errors: [
+            ...runtimeFacts.errors.where((e) => e.resource != 'takeover'),
+            StructuredRuntimeError(
+              stage: 'takeover',
+              resource: 'takeover',
+              code: 'SERVICE_OUTDATED',
+              message: lastError!,
+              retryable: true,
+              userAction: 'update_service',
+            ),
+          ],
+        );
       } else if (tunStatus.error != null) {
         lastError = tr('TUN：{0}', [tunStatus.error]);
         _notices.add(lastError!);
+        _updateRuntimeFacts(
+          takeoverFact: ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: activeNow ? ResourceState.on : ResourceState.unavailable,
+            source: 'svc_status',
+            reason: lastError,
+          ),
+          errors: [
+            ...runtimeFacts.errors.where((e) => e.resource != 'takeover'),
+            StructuredRuntimeError(
+              stage: 'takeover',
+              resource: 'takeover',
+              code: 'SERVICE_ERROR',
+              message: lastError!,
+              retryable: true,
+            ),
+          ],
+        );
       } else if (!activeNow) {
         lastError = wantProxify ? tr('进程代理没有启动，请检查 MimoX 服务状态') : tr('TUN 没有启动，请检查 MimoX 服务状态');
         _notices.add(lastError!);
+        _updateRuntimeFacts(
+          takeoverFact: ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: ResourceState.off,
+            source: 'svc_status',
+            reason: lastError,
+          ),
+          errors: [
+            ...runtimeFacts.errors.where((e) => e.resource != 'takeover'),
+            StructuredRuntimeError(
+              stage: 'takeover',
+              resource: 'takeover',
+              code: 'TAKEOVER_NOT_ACTIVE',
+              message: lastError!,
+              retryable: true,
+            ),
+          ],
+        );
+      } else {
+        _updateRuntimeFacts(
+          takeoverFact: const ResourceFact(
+            resource: 'takeover',
+            requested: true,
+            observed: ResourceState.on,
+            source: 'svc_status',
+          ),
+          errors: runtimeFacts.errors.where((e) => e.resource != 'takeover').toList(),
+        );
       }
     } catch (e) {
       lastError = tr('TUN：{0}', ['$e']);
       _notices.add(lastError!);
+      _updateRuntimeFacts(
+        takeoverFact: ResourceFact(
+          resource: 'takeover',
+          requested: true,
+          observed: ResourceState.unknown,
+          source: 'svc_exception',
+          reason: lastError,
+        ),
+        errors: [
+          ...runtimeFacts.errors.where((e) => e.resource != 'takeover'),
+          StructuredRuntimeError(
+            stage: 'takeover',
+            resource: 'takeover',
+            code: 'SERVICE_EXCEPTION',
+            message: lastError!,
+            retryable: true,
+          ),
+        ],
+      );
     }
     notifyListeners();
   }
 
   Future<void> _stopTun({bool force = false}) async {
     if (demoMode) return;
-    if (!TunService.supported) return;
+    if (!_tunSupported) return;
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
       tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
@@ -510,7 +1083,7 @@ class AppState extends ChangeNotifier {
   /// What the service runs for the current choices: the TUN (with the
   /// program rules when 进程代理 is also on), the process proxy alone, or
   /// nothing. The two capture the same packets, so the service runs one.
-  String get _svcEngine => !TunService.supported
+  String get _svcEngine => !_tunSupported
       ? 'none'
       : settings.desktopTun
           ? 'tun'
@@ -553,14 +1126,49 @@ class AppState extends ChangeNotifier {
   Future<void> disconnect() => _guard(() async {
         // Restore first, so no app is left pointing at a port about to close.
         if (_sysProxyPort != null) {
-          await core.setSystemProxy(false);
+          final res = await core.setSystemProxyDetailed(false);
+          lastSystemProxyResult = res;
           _sysProxyPort = null;
+          if (res.preservedExternal) {
+            lastError = tr('系统代理已被其他程序修改，已保留当前设置');
+            _notices.add(lastError!);
+          }
         }
         // The TUN first too: without the core it would cut every program off.
         await _stopTun();
         await core.stop();
+        activeDeployment = null;
         _detach();
         _dnsAdvisedNodeIds.clear();
+        final sysPreserved = lastSystemProxyResult?.preservedExternal == true;
+        _updateRuntimeFacts(
+          coreFact: const ResourceFact(resource: 'core', requested: false, observed: ResourceState.off, source: 'disconnect'),
+          xrayFact: const ResourceFact(resource: 'xray', requested: false, observed: ResourceState.off, source: 'disconnect'),
+          localProxyFact: const ResourceFact(resource: 'localProxy', requested: false, observed: ResourceState.off, source: 'disconnect'),
+          systemProxyFact: ResourceFact(
+            resource: 'systemProxy',
+            requested: false,
+            observed: sysPreserved ? ResourceState.unknown : ResourceState.off,
+            source: 'disconnect',
+            reason: sysPreserved ? lastError : null,
+            userAction: sysPreserved ? 'repair_sysproxy' : null,
+          ),
+          takeoverFact: const ResourceFact(resource: 'takeover', requested: false, observed: ResourceState.off, source: 'disconnect'),
+          errors: sysPreserved
+              ? [
+                  StructuredRuntimeError(
+                    stage: 'systemProxy',
+                    resource: 'systemProxy',
+                    code: 'SYSPROXY_EXTERNAL_MODIFIED',
+                    message: lastError!,
+                    userAction: 'repair_sysproxy',
+                  ),
+                ]
+              : const [],
+          clearConfirmed: true,
+          clearRollback: true,
+          clearOperation: true,
+        );
       });
 
   /// Re-applies the active profile if running (after any change that affects it).
@@ -1277,18 +1885,18 @@ class AppState extends ChangeNotifier {
   Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
 
   Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
-        // What runs now, to come back to if the new choice cannot run
-        // (review 0.7.5 #2): the screen and the database must keep showing
-        // what the core really uses.
+        // Capture the exact running deployment A before switching to B (R1 / M1-WIN-01):
+        // the screen, database, and runtimeFacts must reflect what is actually verified running.
         final prevId = active?.id;
         final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
         final prevGen = gen;
-        Future<void> rollback({bool reloadCore = false}) async {
+        final prevDeployment = activeDeployment;
+        Future<void> restoreSelectionMeta({bool reloadCore = false}) async {
           if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
           if (prevId != null) await repo.setActive(prevId);
           await refreshProfiles();
           if (reloadCore && core.isRunning) {
-            await _apply();
+            await _apply(previousDeploymentOverride: prevDeployment);
           }
         }
 
@@ -1310,19 +1918,40 @@ class AppState extends ChangeNotifier {
               switching = false;
             }
           }
-          ok = await _apply();
-        } catch (_) {
+          ok = await _apply(previousDeploymentOverride: prevDeployment);
+        } catch (e) {
           if (wasRunning) {
-            // If _apply already switched the core (gen changed), reload the
-            // previous profile back into the core so UI/DB and core stay aligned.
-            await rollback(reloadCore: !identical(gen, prevGen));
+            // If _apply threw unexpectedly after changing gen, try to restore A.
+            if (!identical(gen, prevGen)) {
+              await restoreSelectionMeta(reloadCore: true);
+            } else {
+              await restoreSelectionMeta();
+            }
           }
           rethrow;
         }
         if (!ok && wasRunning) {
-          final why = lastError;
-          await rollback();
-          lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why ?? '']);
+          final why = lastError ?? '';
+          final rb = _lastApplyOutcome?.rollback;
+          if (rb != null && rb.succeeded && prevDeployment != null) {
+            // Rollback to A succeeded and passed health verification.
+            await restoreSelectionMeta();
+            activeDeployment = prevDeployment;
+            gen = prevDeployment.gen;
+            lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why]);
+            _updateRuntimeFacts(
+              lastRollback: rb,
+            );
+          } else {
+            // Double failure or missing active-deployment evidence (R1):
+            // NEVER report "仍在使用原来的配置"! Expose both failures and real resource facts.
+            final rbWhy = rb?.error ?? tr('无法确认当前运行的配置');
+            lastError = tr('切换失败（{0}），恢复原配置也失败（{1}）', [why, rbWhy]);
+            _updateRuntimeFacts(
+              lastRollback: rb,
+              clearConfirmed: true,
+            );
+          }
         }
       });
 
@@ -1757,6 +2386,7 @@ class AppState extends ChangeNotifier {
         'groups': groups.length,
         'warnings': lastWarnings,
         'lastError': lastError == null ? null : redact(lastError!),
+        'runtimeFacts': runtimeFacts.toDiagnosticsJson(),
       });
 
   /// F-SET-10: exports a redacted diagnostics bundle (.zip) containing

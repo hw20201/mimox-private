@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../app/demo.dart';
+import '../app/runtime_facts.dart';
 import 'core_controller.dart';
 import 'mihomo_api.dart';
 
@@ -208,22 +209,61 @@ class DesktopCore extends CoreController {
 
   @override
   Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {
-    if (demoMode) return; // the demo never touches the system proxy
-    final dir = await _dataDir();
-    final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
-    final args = enabled
-        ? ['sysproxy', 'set', '-server', '127.0.0.1:$port', '-backup', backup]
-        : ['sysproxy', 'restore', '-backup', backup];
-    final r = await Process.run(_coreExe(), args);
-    if (r.exitCode != 0) {
-      throw Exception('sysproxy failed: ${r.stdout}${r.stderr}'.trim());
+    final res = await setSystemProxyDetailed(enabled, port: port);
+    if (!res.ok) {
+      throw Exception(res.error ?? 'sysproxy ${res.status} (${res.classification})');
     }
   }
 
-  /// Crash recovery (SPEC §6.2): a backup left behind means the last run did
-  /// not restore the system proxy.
   @override
-  Future<void> restoreStaleSystemProxy() => setSystemProxy(false);
+  Future<SystemProxyResult> setSystemProxyDetailed(bool enabled, {int port = 7890, bool force = false}) async {
+    if (demoMode) return SystemProxyResult.noop; // the demo never touches the system proxy
+    final dir = await _dataDir();
+    final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
+    if (enabled) {
+      final r = await Process.run(
+        _coreExe(),
+        ['sysproxy', 'set', '-server', '127.0.0.1:$port', '-backup', backup],
+        stdoutEncoding: utf8,
+        stderrEncoding: utf8,
+      );
+      if (r.exitCode != 0) {
+        return SystemProxyResult(
+          status: 'error',
+          classification: 'unknown',
+          error: 'sysproxy failed: ${r.stdout}${r.stderr}'.trim(),
+        );
+      }
+      return SystemProxyResult.applied;
+    }
+    final args = ['sysproxy', 'restore', '-json', if (force) '-force', '-backup', backup];
+    final r = await Process.run(_coreExe(), args, stdoutEncoding: utf8, stderrEncoding: utf8);
+    final out = '${r.stdout}'.trim().split('\n').where((l) => l.trim().startsWith('{')).lastOrNull;
+    if (out != null) {
+      try {
+        return SystemProxyResult.fromJson(Map<String, Object?>.from(jsonDecode(out) as Map));
+      } catch (_) {}
+    }
+    if (r.exitCode != 0) {
+      return SystemProxyResult(
+        status: 'error',
+        classification: 'unknown',
+        error: 'sysproxy failed: ${r.stdout}${r.stderr}'.trim(),
+      );
+    }
+    return SystemProxyResult.noop;
+  }
+
+  /// Crash recovery (SPEC §6.2, R3): inspect and reconcile any receipt left
+  /// behind by a crashed run without overwriting external edits.
+  @override
+  Future<void> restoreStaleSystemProxy() async {
+    await restoreStaleSystemProxyDetailed();
+  }
+
+  @override
+  Future<SystemProxyResult> restoreStaleSystemProxyDetailed({bool force = false}) =>
+      setSystemProxyDetailed(false, force: force);
 
   @override
   void dispose() {

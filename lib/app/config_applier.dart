@@ -16,15 +16,31 @@ import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
+import 'runtime_facts.dart';
 import 'xray_ports.dart';
 
 class ApplyOutcome {
-  ApplyOutcome.ok(this.gen, this.warnings, {this.scriptLogs = const {}})
-      : ok = true,
+  ApplyOutcome.ok(
+    this.gen,
+    this.warnings, {
+    this.scriptLogs = const {},
+    this.deployment,
+  })  : ok = true,
         layer = null,
-        error = null;
-  ApplyOutcome.fail(this.layer, this.error, {this.gen, this.warnings = const [], this.scriptLogs = const {}})
-      : ok = false;
+        error = null,
+        rollback = null,
+        structuredError = null;
+
+  ApplyOutcome.fail(
+    this.layer,
+    this.error, {
+    this.gen,
+    this.warnings = const [],
+    this.scriptLogs = const {},
+    this.rollback,
+    this.structuredError,
+  })  : ok = false,
+        deployment = null;
 
   /// console.log output of script overrides, by override id.
   final Map<int, List<String>> scriptLogs;
@@ -36,6 +52,15 @@ class ApplyOutcome {
   final String? error;
   final GenResult? gen;
   final List<String> warnings;
+
+  /// Confirmed deployment evidence on success (runtime-contract §2 & §4).
+  final ActiveDeployment? deployment;
+
+  /// Rollback attempt & verification evidence when a live switch failed (R1).
+  final RollbackEvidence? rollback;
+
+  /// Structured runtime error metadata for snapshot projection.
+  final StructuredRuntimeError? structuredError;
 }
 
 /// Turns a profile into a running config as one transaction (SPEC §3.9):
@@ -51,15 +76,29 @@ class ConfigApplier {
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
 
+  /// Health-check timeout after start/reload (overrideable in tests for speed).
+  Duration healthTimeout = const Duration(seconds: 5);
+
+  var _deploySeq = 0;
+
   AppDb get db => repo.db;
 
   /// [startRequest] builds the platform start request when the core is idle;
   /// when it is null and the core is idle, only steps ①–⑧ run (dry run).
+  ///
+  /// When [previousDeployment] is provided and a live reload fails, rollback
+  /// targets that exact active deployment (R1 / runtime-contract §4) rather
+  /// than looking up whichever profile has the newest `last_good` row in DB.
   Future<ApplyOutcome> apply(
     int profileId, {
     ManagedSettings managed = const ManagedSettings(),
     StartRequest Function(String yaml)? startRequest,
     List<Map<String, Object?>> extraListeners = const [],
+    ActiveDeployment? previousDeployment,
+    int? soloNode,
+    String? planId,
+    String? deploymentId,
+    String? catalogEpoch,
   }) async {
     // ①–⑦ candidate + overrides + static checks
     final built = await build(profileId, managed: managed, persistOrphans: true);
@@ -70,21 +109,39 @@ class ConfigApplier {
     // The saved choices travel with the config: the core starts on them
     // instead of each group's first member (restoreSelections stays as the
     // check afterwards).
-    final yaml = withSelections(withListeners(gen.yaml!, extraListeners), await selectionsFor(profileId, gen));
+    final sels = await selectionsFor(profileId, gen);
+    final yaml = withSelections(withListeners(gen.yaml!, extraListeners), sels);
 
     // ⑧ core check
     final invalid = await core.validate(yaml);
-    if (invalid != null) return ApplyOutcome.fail(tr('内核检查'), invalid, gen: gen, warnings: warnings, scriptLogs: logs);
+    if (invalid != null) {
+      return ApplyOutcome.fail(
+        tr('内核检查'),
+        invalid,
+        gen: gen,
+        warnings: warnings,
+        scriptLogs: logs,
+        structuredError: StructuredRuntimeError(
+          stage: 'validate',
+          resource: 'core',
+          code: 'CORE_VALIDATE_FAILED',
+          message: invalid,
+        ),
+      );
+    }
 
     // record the candidate
-    final rel = 'applied/${DateTime.now().millisecondsSinceEpoch}.yaml';
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final hash = sha256.convert(utf8.encode(yaml)).toString();
+    final deployId = deploymentId ?? 'dep-$nowMs-${++_deploySeq}-${hash.substring(0, 8)}';
+    final rel = 'applied/$nowMs-$_deploySeq.yaml';
     final file = File('${dataDir.path}/$rel');
     await file.parent.create(recursive: true);
     await file.writeAsString(yaml);
     final rowId = await db.into(db.appliedConfigs).insert(AppliedConfigsCompanion.insert(
           profileId: profileId,
-          createdAt: DateTime.now().millisecondsSinceEpoch,
-          contentHash: sha256.convert(utf8.encode(yaml)).toString(),
+          createdAt: nowMs,
+          contentHash: hash,
           relPath: rel,
           status: 'candidate',
         ));
@@ -92,10 +149,23 @@ class ConfigApplier {
     // ⑨ apply
     final wasRunning = core.isRunning;
     String? err;
+    String errCode = 'CORE_APPLY_FAILED';
     if (wasRunning) {
-      err = await core.reload(yaml);
+      try {
+        err = await core.reload(yaml);
+        if (err != null) errCode = 'CORE_RELOAD_FAILED';
+      } catch (e) {
+        err = '$e';
+        errCode = 'CORE_RELOAD_EXCEPTION';
+      }
     } else if (startRequest != null) {
-      err = await _startAndWait(startRequest(yaml));
+      try {
+        err = await _startAndWait(startRequest(yaml));
+        if (err != null) errCode = 'CORE_START_FAILED';
+      } catch (e) {
+        err = '$e';
+        errCode = 'CORE_START_EXCEPTION';
+      }
     } else {
       // dry run: validated but not applied
       await _setStatus(rowId, 'validated');
@@ -108,11 +178,15 @@ class ConfigApplier {
       final ep = await core.endpoint();
       if (ep == null) {
         err = tr('控制端点不可用');
+        errCode = 'ENDPOINT_UNAVAILABLE';
       } else {
         api = MihomoApi(ep);
         // Desktop: the app's own proxy port too (Android serves through the VPN).
         final port = Platform.isAndroid ? null : managed.mixedPort;
-        if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+        if (!await _healthy(api, mixedPort: port)) {
+          err = tr('内核启动后 5 秒内没有响应');
+          errCode = 'HEALTH_TIMEOUT';
+        }
       }
     }
 
@@ -121,14 +195,38 @@ class ConfigApplier {
       api?.close();
       if (gen.xrayPlugin != null) xrayPorts.reset();
       await _setStatus(rowId, 'failed', error: err);
+      RollbackEvidence rollback;
       if (wasRunning) {
-        await _rollback(profileId);
-      } else if (core.isRunning) {
+        rollback = await _rollbackExact(previousDeployment);
+      } else {
         // Cold start failed health check: never leave an unhealthy core running
-        // or silently load an unrelated profile's last_good (SPEC §3.9 ⑪).
-        await core.stop();
+        // or silently load an unrelated profile's last_good (SPEC §3.9 ⑪, R1).
+        if (core.isRunning) {
+          try {
+            await core.stop();
+          } catch (_) {}
+        }
+        rollback = RollbackEvidence(
+          attempted: false,
+          succeeded: false,
+          coreStillRunning: core.isRunning,
+        );
       }
-      return ApplyOutcome.fail(tr('应用'), err, gen: gen, warnings: warnings, scriptLogs: logs);
+      return ApplyOutcome.fail(
+        tr('应用'),
+        err,
+        gen: gen,
+        warnings: warnings,
+        scriptLogs: logs,
+        rollback: rollback,
+        structuredError: StructuredRuntimeError(
+          stage: 'apply',
+          resource: 'core',
+          code: errCode,
+          message: err,
+          retryable: true,
+        ),
+      );
     }
     await db.transaction(() async {
       await (db.update(db.appliedConfigs)
@@ -156,7 +254,21 @@ class ConfigApplier {
     } finally {
       api!.close();
     }
-    return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
+    final deployment = ActiveDeployment(
+      deploymentId: deployId,
+      planId: planId,
+      profileId: profileId,
+      soloNode: soloNode,
+      configYaml: yaml,
+      contentHash: hash,
+      gen: gen,
+      managed: managed,
+      extraListeners: List<Map<String, Object?>>.unmodifiable(extraListeners),
+      selections: Map<String, String>.unmodifiable(sels),
+      confirmedAt: DateTime.now(),
+      catalogEpoch: catalogEpoch,
+    );
+    return ApplyOutcome.ok(gen, warnings, scriptLogs: logs, deployment: deployment);
   }
 
   /// Steps ①–⑦ without touching the core: generation, the override layer
@@ -213,17 +325,60 @@ class ConfigApplier {
       (db.update(db.appliedConfigs)..where((c) => c.id.equals(id)))
           .write(AppliedConfigsCompanion(status: Value(status), error: Value(error)));
 
-  /// Re-applies the last config that ran successfully (if the core is still up).
-  Future<void> _rollback(int profileId) async {
-    if (!core.isRunning) return;
-    final last = await (db.select(db.appliedConfigs)
-          ..where((c) => c.status.equals('last_good'))
-          ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
-          ..limit(1))
-        .getSingleOrNull();
-    if (last == null) return;
-    final f = File('${dataDir.path}/${last.relPath}');
-    if (await f.exists()) await core.reload(await f.readAsString());
+  /// Re-applies the exact [previous] active deployment and verifies both reload
+  /// return value and post-reload health (runtime-contract §4, R1).
+  ///
+  /// Never substitutes an unrelated `last_good` profile from the database when
+  /// [previous] is missing.
+  Future<RollbackEvidence> _rollbackExact(ActiveDeployment? previous) async {
+    if (!core.isRunning) {
+      return RollbackEvidence(
+        attempted: false,
+        succeeded: false,
+        targetDeploymentId: previous?.deploymentId,
+        targetProfileId: previous?.profileId,
+        error: tr('内核已停止，无法恢复原配置'),
+        coreStillRunning: false,
+      );
+    }
+    if (previous == null) {
+      return RollbackEvidence(
+        attempted: false,
+        succeeded: false,
+        error: tr('缺少切换前的活跃部署证据，已停止自动回退'),
+        coreStillRunning: core.isRunning,
+      );
+    }
+    String? rbErr;
+    try {
+      rbErr = await core.reload(previous.configYaml);
+    } catch (e) {
+      rbErr = '$e';
+    }
+    if (rbErr == null) {
+      final ep = await core.endpoint();
+      if (ep == null) {
+        rbErr = tr('控制端点不可用');
+      } else {
+        final api = MihomoApi(ep);
+        try {
+          final port = Platform.isAndroid ? null : previous.managed.mixedPort;
+          if (!await _healthy(api, mixedPort: port)) {
+            rbErr = tr('恢复原配置后内核没有响应');
+          }
+        } finally {
+          api.close();
+        }
+      }
+    }
+    return RollbackEvidence(
+      attempted: true,
+      succeeded: rbErr == null,
+      targetDeploymentId: previous.deploymentId,
+      targetProfileId: previous.profileId,
+      error: rbErr,
+      coreStillRunning: core.isRunning,
+    );
   }
 
   Future<String?> _startAndWait(StartRequest req) async {
@@ -244,12 +399,12 @@ class ConfigApplier {
     return r;
   }
 
-  /// Within 5 s overall (each request too: a connected request waiting for
+  /// Within [healthTimeout] overall (each request too: a connected request waiting for
   /// its answer used to be able to run past it): the controller answers
   /// and, on desktop, the proxy port takes connections; the system proxy is
   /// pointed at it right after (review 0.7.5 #7).
   Future<bool> _healthy(MihomoApi api, {int? mixedPort}) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    final deadline = DateTime.now().add(healthTimeout);
     Duration left() => deadline.difference(DateTime.now());
     var controller = false;
     while (left() > Duration.zero) {

@@ -1391,4 +1391,11 @@ const en = <String, String>{
   '暂不处理': 'Dismiss',
   '配置链式代理': 'Set chained proxy',
   '打开 DNS 设置': 'Open DNS settings',
+  // ---- M1: Explicit runtime facts, exact rollback & sysproxy ownership
+  '内核已停止，无法恢复原配置': 'Core stopped; cannot restore previous profile',
+  '缺少切换前的活跃部署证据，已停止自动回退': 'Missing active deployment evidence before switch; automatic rollback skipped',
+  '恢复原配置后内核没有响应': 'Core did not respond after restoring previous profile',
+  '系统代理已被其他程序修改，已保留当前设置': 'System proxy was modified by another program; current settings preserved',
+  '无法确认当前运行的配置': 'Unable to confirm the currently running profile',
+  '切换失败（{0}），恢复原配置也失败（{1}）': 'Switch failed ({0}), and restoring the previous profile also failed ({1})',
 };

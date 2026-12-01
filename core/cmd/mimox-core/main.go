@@ -233,6 +233,8 @@ func cmdSysproxy(args []string) error {
 	server := fs.String("server", "", "host:port")
 	bypass := fs.String("bypass", "", "bypass list")
 	backup := fs.String("backup", "", "backup file")
+	jsonOut := fs.Bool("json", false, "emit structured JSON report")
+	force := fs.Bool("force", false, "force restore original settings even on external modification")
 	_ = fs.Parse(args[1:])
 
 	switch args[0] {
@@ -247,9 +249,32 @@ func cmdSysproxy(args []string) error {
 		if *backup == "" {
 			return fmt.Errorf("-backup is required")
 		}
-		if err := sysproxy.Restore(*backup); err != nil {
+		rep, err := sysproxy.RestoreWithReport(*backup, *force)
+		if *jsonOut {
+			out, _ := json.Marshal(rep)
+			fmt.Println(string(out))
+			if err != nil {
+				return err
+			}
+			return nil
+		}
+		if err != nil {
 			return err
 		}
+		if rep.Classification == sysproxy.ClassExternallyModified {
+			return sysproxy.ErrExternalModified
+		}
+		if rep.Classification == sysproxy.ClassUnknown {
+			return sysproxy.ErrOwnershipUnknown
+		}
+	case "inspect":
+		if *backup == "" {
+			return fmt.Errorf("-backup is required")
+		}
+		rep, err := sysproxy.Inspect(*backup)
+		out, _ := json.Marshal(rep)
+		fmt.Println(string(out))
+		return err
 	case "get":
 		s, err := sysproxy.Get()
 		if err != nil {

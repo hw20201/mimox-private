@@ -2,8 +2,12 @@
 
 package sysproxy
 
-// macOS (networksetup) and Linux (gsettings/KDE) come with M5.
+type unsupportedStore struct{}
 
-func get() (Settings, error) { return Settings{}, ErrUnsupported }
+func defaultStore() Store { return unsupportedStore{} }
 
-func apply(Settings) error { return ErrUnsupported }
+func (unsupportedStore) ReadSnapshot() (Snapshot, error) { return Snapshot{}, ErrUnsupported }
+
+func (unsupportedStore) WriteField(string, FieldState) error { return ErrUnsupported }
+
+func (unsupportedStore) NotifyChanged() {}

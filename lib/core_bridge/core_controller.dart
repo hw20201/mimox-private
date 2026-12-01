@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import '../app/runtime_facts.dart';
 import 'android_core.dart';
 import 'desktop_core.dart';
 import 'mihomo_api.dart';
@@ -88,8 +89,20 @@ abstract class CoreController {
 
   Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {}
 
+  /// Detailed system proxy mutation returning ownership/conflict report (R3).
+  Future<SystemProxyResult> setSystemProxyDetailed(bool enabled, {int port = 7890, bool force = false}) async {
+    await setSystemProxy(enabled, port: port);
+    return enabled ? SystemProxyResult.applied : SystemProxyResult.noop;
+  }
+
   /// Puts back a system proxy a crashed run left behind (SPEC §6.2).
   Future<void> restoreStaleSystemProxy() async {}
+
+  /// Startup reconciliation of any leftover system proxy receipt (R3).
+  Future<SystemProxyResult> restoreStaleSystemProxyDetailed({bool force = false}) async {
+    await restoreStaleSystemProxy();
+    return SystemProxyResult.noop;
+  }
 
   void dispose() {}
 }
