@@ -140,6 +140,7 @@ enum SubmitStatus {
   staleGeneration,
   epochMismatch,
   ownershipConflict,
+  recoveryRequired,
   rejected,
 }
 
@@ -351,6 +352,31 @@ class SubmitReply {
   bool get accepted => status == SubmitStatus.accepted || status == SubmitStatus.deduplicated;
 }
 
+/// Monotonic cross-process fencing token passed into resource-boundary side
+/// effects so stale instances/generations are rejected deterministically (AUD-04).
+class FencingToken {
+  const FencingToken({
+    required this.scope,
+    required this.instanceId,
+    required this.generation,
+    required this.operationId,
+  });
+
+  final String scope;
+  final String instanceId;
+  final int generation;
+  final String operationId;
+}
+
+/// Thrown when a cross-process side effect is fenced because ownership, lease,
+/// or generation was lost before execution (AUD-04).
+class SessionFencedException implements Exception {
+  SessionFencedException(this.message);
+  final String message;
+  @override
+  String toString() => 'SessionFencedException: $message';
+}
+
 /// Context passed into an executed session action so it can check fencing.
 class SessionExecContext {
   const SessionExecContext({
@@ -359,6 +385,7 @@ class SessionExecContext {
     required this.operationId,
     required this.isFenced,
     this.verifyOwnership,
+    this.runFencedSideEffect,
   });
 
   final String instanceId;
@@ -371,6 +398,11 @@ class SessionExecContext {
 
   /// Async cross-process verification against the durable journal on disk (P2-03).
   final Future<bool> Function()? verifyOwnership;
+
+  /// Executes [action] while holding the cross-process OS session lock after
+  /// verifying on-disk generation, owner, and non-expired lease (AUD-04),
+  /// eliminating cross-process TOCTOU during resource mutations.
+  final Future<T> Function<T>(Future<T> Function(FencingToken token) action)? runFencedSideEffect;
 }
 
 /// Result returned by the side-effect executor to [SessionCoordinator].
@@ -445,6 +477,10 @@ class SessionCoordinator {
   int _activeOwnerLeaseExpiresAtMs = 0;
   PendingJournalEntry? _pendingRecovery;
   RuntimeFactsSnapshot _snapshot = RuntimeFactsSnapshot.initial();
+  bool _journalCorrupt = false;
+  String? _journalCorruptionReason;
+  bool _leaseLost = false;
+  Timer? _heartbeatTimer;
 
   final _receipts = <String, CommandReceipt>{};
   final _receiptOrder = <String>[];
@@ -452,12 +488,60 @@ class SessionCoordinator {
   Future<void> _serialTail = Future<void>.value();
   bool _loaded = false;
 
+  static const currentJournalFormatVersion = 3;
+
   String get catalogEpoch => _catalogEpoch;
   int get generation => _generation;
   int get eventSeq => _eventSeq;
   String? get activeOwnerInstanceId => _activeOwnerInstanceId;
+  int get activeOwnerLeaseExpiresAtMs => _activeOwnerLeaseExpiresAtMs;
+  bool get journalCorrupt => _journalCorrupt;
+  String? get journalCorruptionReason => _journalCorruptionReason;
+  bool get leaseLost => _leaseLost;
+  String get journalFilePath => _journalFile.path;
   RuntimeFactsSnapshot get snapshot => _snapshot;
   PendingJournalEntry? get pendingRecovery => _pendingRecovery;
+
+  /// Starts periodic session lease renewal (heartbeat interval strictly smaller
+  /// than [leaseDuration], AUD-04). If ownership or generation is lost or lease
+  /// renewal fails, stops the heartbeat and notifies [onLeaseLost].
+  void startLeaseHeartbeat({
+    Duration? interval,
+    int? expectedGeneration,
+    void Function(String reason)? onLeaseLost,
+  }) {
+    stopLeaseHeartbeat();
+    final period = interval ??
+        Duration(milliseconds: (leaseDuration.inMilliseconds ~/ 3).clamp(50, 20000));
+    _leaseLost = false;
+    _heartbeatTimer = Timer.periodic(period, (_) async {
+      try {
+        final ok = await renewLease(expectedGeneration: expectedGeneration);
+        if (!ok) {
+          _leaseLost = true;
+          stopLeaseHeartbeat();
+          onLeaseLost?.call(
+            _journalCorrupt
+                ? (_journalCorruptionReason ?? 'session journal corrupt')
+                : 'session ownership lease lost or expired',
+          );
+        }
+      } catch (e) {
+        _leaseLost = true;
+        stopLeaseHeartbeat();
+        onLeaseLost?.call('session lease heartbeat error: $e');
+      }
+    });
+  }
+
+  void stopLeaseHeartbeat() {
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+  }
+
+  void dispose() {
+    stopLeaseHeartbeat();
+  }
 
   /// Executes [fn] under BOTH an in-process per-path mutex AND an OS-level
   /// exclusive file lock (`session.lock`) so concurrent Dart instances and
@@ -509,37 +593,101 @@ class SessionCoordinator {
     });
   }
 
-  /// Reloads durable state from `journal.json` while holding the cross-instance lock.
+  static String _computeJournalChecksum(Map<String, Object?> payload) {
+    final body = <String, Object?>{
+      for (final e in payload.entries)
+        if (e.key != 'checksum') e.key: e.value,
+    };
+    return sha256.convert(utf8.encode(jsonEncode(_canonicalize(body)))).toString();
+  }
+
+  /// Reloads and strictly validates durable state from `journal.json` while
+  /// holding the cross-instance lock (AUD-04). Corrupt, truncated, or
+  /// unsupported-version journals are NEVER silently ignored or overwritten!
   Future<void> _reloadFromDiskLocked({bool isInitialOpen = false}) async {
     if (!await _journalFile.exists()) return;
     try {
-      final raw = jsonDecode(await _journalFile.readAsString());
-      if (raw is! Map) return;
-      final diskGen = (raw['generation'] as num?)?.toInt() ?? 0;
-      if (diskGen > _generation) _generation = diskGen;
-      if (raw['catalogEpoch'] is String && (raw['catalogEpoch'] as String).isNotEmpty) {
-        _catalogEpoch = raw['catalogEpoch'] as String;
+      final rawText = await _journalFile.readAsString();
+      final raw = jsonDecode(rawText);
+      if (raw is! Map) {
+        throw const FormatException('session journal root is not a JSON object');
       }
-      _confirmedDeploymentId = raw['confirmedDeploymentId'] as String?;
-      _activeOwnerInstanceId = raw['activeOwnerInstanceId'] as String?;
-      _activeOwnerLeaseExpiresAtMs = (raw['activeOwnerLeaseExpiresAtMs'] as num?)?.toInt() ?? 0;
+      final m = Map<String, Object?>.from(raw);
+      final fmt = m['formatVersion'];
+      if (fmt is! int || fmt < 1 || fmt > currentJournalFormatVersion) {
+        throw FormatException('unsupported session journal formatVersion: $fmt');
+      }
+      final fileScope = m['scope'];
+      if (fileScope is! String || fileScope != scope) {
+        throw FormatException('session journal scope mismatch: expected "$scope", got "$fileScope"');
+      }
+      final diskGen = m['generation'];
+      if (diskGen is! int || diskGen < 0) {
+        throw FormatException('invalid session journal generation: $diskGen');
+      }
+      final epoch = m['catalogEpoch'];
+      if (epoch is! String || epoch.isEmpty) {
+        throw const FormatException('session journal missing catalogEpoch');
+      }
+      final ownerVal = m['activeOwnerInstanceId'];
+      if (ownerVal != null && (ownerVal is! String || ownerVal.isEmpty)) {
+        throw const FormatException('invalid activeOwnerInstanceId in session journal');
+      }
+      final leaseExp = m['activeOwnerLeaseExpiresAtMs'];
+      if (leaseExp != null && (leaseExp is! int || leaseExp < 0)) {
+        throw const FormatException('invalid activeOwnerLeaseExpiresAtMs in session journal');
+      }
+      final rawReceipts = m['receipts'];
+      if (rawReceipts is! List) {
+        throw const FormatException('session journal receipts must be a list');
+      }
+      for (final item in rawReceipts) {
+        if (item is! Map) {
+          throw const FormatException('session journal receipt entry is not an object');
+        }
+      }
+      final rawPending = m['pendingOp'];
+      if (rawPending != null) {
+        if (rawPending is! Map ||
+            rawPending['operationId'] is! String ||
+            (rawPending['operationId'] as String).isEmpty ||
+            rawPending['command'] is! String ||
+            (rawPending['command'] as String).isEmpty ||
+            rawPending['ownerInstanceId'] is! String ||
+            (rawPending['ownerInstanceId'] as String).isEmpty ||
+            rawPending['generation'] is! int) {
+          throw const FormatException('session journal pendingOp is malformed');
+        }
+      }
+      if (fmt >= currentJournalFormatVersion) {
+        final storedChecksum = m['checksum'];
+        if (storedChecksum is! String || storedChecksum.isEmpty) {
+          throw const FormatException('session journal v3 missing checksum');
+        }
+        final expectedChecksum = _computeJournalChecksum(m);
+        if (storedChecksum != expectedChecksum) {
+          throw const FormatException('session journal checksum mismatch');
+        }
+      }
+
+      _journalCorrupt = false;
+      _journalCorruptionReason = null;
+      if (diskGen > _generation) _generation = diskGen;
+      _catalogEpoch = epoch;
+      _confirmedDeploymentId = m['confirmedDeploymentId'] as String?;
+      _activeOwnerInstanceId = ownerVal as String?;
+      _activeOwnerLeaseExpiresAtMs = (leaseExp as int?) ?? 0;
       _liveGenerations[_lockKey] = _generation;
       _liveOwners[_lockKey] = _activeOwnerInstanceId;
 
-      final rawReceipts = raw['receipts'];
-      if (rawReceipts is List) {
-        for (final item in rawReceipts) {
-          if (item is Map) {
-            final rec = CommandReceipt.fromJson(Map<String, Object?>.from(item));
-            final key = _dedupKey(rec.clientId, rec.requestId, rec.catalogEpoch);
-            if (!_receipts.containsKey(key)) {
-              _receiptOrder.add(key);
-            }
-            _receipts[key] = rec;
-          }
+      for (final item in rawReceipts) {
+        final rec = CommandReceipt.fromJson(Map<String, Object?>.from(item as Map));
+        final key = _dedupKey(rec.clientId, rec.requestId, rec.catalogEpoch);
+        if (!_receipts.containsKey(key)) {
+          _receiptOrder.add(key);
         }
+        _receipts[key] = rec;
       }
-      final rawPending = raw['pendingOp'];
       if (rawPending is Map) {
         final pending = PendingJournalEntry.fromJson(Map<String, Object?>.from(rawPending));
         if (isInitialOpen || pending.ownerInstanceId != instanceId) {
@@ -548,6 +696,7 @@ class SessionCoordinator {
         if (isInitialOpen) {
           _snapshot = _snapshot.copyWith(
             outcome: SessionOutcome.recovering,
+            deploymentPhase: DeploymentPhase.recovering,
             generation: _generation,
             catalogEpoch: _catalogEpoch,
             confirmedDeploymentId: _confirmedDeploymentId,
@@ -564,19 +713,33 @@ class SessionCoordinator {
           );
         }
       }
-    } catch (_) {
-      if (isInitialOpen) {
-        _snapshot = _snapshot.copyWith(outcome: SessionOutcome.degraded);
-      }
+    } catch (e) {
+      // AUD-04: NEVER silently ignore or overwrite a corrupt journal!
+      _journalCorrupt = true;
+      _journalCorruptionReason = 'session journal corrupt: $e';
+      _snapshot = _snapshot.copyWith(
+        outcome: SessionOutcome.recoveryRequired,
+        deploymentPhase: DeploymentPhase.recoveryRequired,
+        errors: [
+          StructuredRuntimeError(
+            stage: 'recovery',
+            resource: 'session',
+            code: 'SESSION_JOURNAL_CORRUPT',
+            message: _journalCorruptionReason!,
+            userAction: 'verify_recovery',
+          ),
+        ],
+      );
     }
   }
 
   /// Verifies against the durable journal whether this coordinator instance
-  /// still owns the active takeover lease (P2-03).
+  /// still owns the active takeover lease (P2-03 / AUD-04).
   Future<bool> verifyOwnership({int? expectedGeneration}) async {
     await open();
     return _withCrossInstanceLock(() async {
       await _reloadFromDiskLocked();
+      if (_journalCorrupt) return false;
       final nowMs = _now().millisecondsSinceEpoch;
       if (expectedGeneration != null && _generation != expectedGeneration) return false;
       if (_activeOwnerInstanceId != instanceId) return false;
@@ -585,14 +748,19 @@ class SessionCoordinator {
     });
   }
 
-  /// Renews this instance's active ownership lease if it still owns the session (P2-03).
-  Future<bool> renewLease() async {
+  /// Renews this instance's active ownership lease ONLY if it still owns the
+  /// session on disk, matches [expectedGeneration], and has not already expired (P2-03 / AUD-04).
+  Future<bool> renewLease({int? expectedGeneration}) async {
     await open();
     return _withCrossInstanceLock(() async {
       await _reloadFromDiskLocked();
+      if (_journalCorrupt) return false;
+      final nowMs = _now().millisecondsSinceEpoch;
       if (_activeOwnerInstanceId != instanceId) return false;
-      _activeOwnerLeaseExpiresAtMs = _now().millisecondsSinceEpoch + leaseDuration.inMilliseconds;
-      await _persistJournalLocked(pendingOp: null);
+      if (expectedGeneration != null && _generation != expectedGeneration) return false;
+      if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) return false;
+      _activeOwnerLeaseExpiresAtMs = nowMs + leaseDuration.inMilliseconds;
+      await _persistJournalLocked(pendingOp: _pendingRecovery);
       return true;
     });
   }
@@ -663,6 +831,7 @@ class SessionCoordinator {
     await open();
     await _withCrossInstanceLock(() async {
       await _reloadFromDiskLocked();
+      if (_journalCorrupt) return;
       _pendingRecovery = null;
       _confirmedDeploymentId = confirmedDeploymentId;
       if (confirmedDeploymentId == null) {
@@ -690,6 +859,7 @@ class SessionCoordinator {
     await open();
     await _withCrossInstanceLock(() async {
       await _reloadFromDiskLocked();
+      if (_journalCorrupt) return;
       _catalogEpoch = newEpoch;
       _generation++;
       _confirmedDeploymentId = null;
@@ -783,6 +953,14 @@ class SessionCoordinator {
     late CommandReceipt receipt;
     final earlyReply = await _withCrossInstanceLock<SubmitReply?>(() async {
       await _reloadFromDiskLocked();
+      if (_journalCorrupt) {
+        return SubmitReply(
+          status: SubmitStatus.recoveryRequired,
+          currentGeneration: _generation,
+          currentEpoch: _catalogEpoch,
+          error: _journalCorruptionReason ?? 'session journal corrupt; recovery required',
+        );
+      }
       final nowMs = _now().millisecondsSinceEpoch;
 
       if (env.catalogEpoch != _catalogEpoch) {
@@ -906,12 +1084,46 @@ class SessionCoordinator {
       return false;
     }
 
+    Future<T> runFencedSideEffectImpl<T>(Future<T> Function(FencingToken token) action) {
+      return _withCrossInstanceLock<T>(() async {
+        await _reloadFromDiskLocked();
+        if (_journalCorrupt) {
+          throw SessionFencedException(_journalCorruptionReason ?? 'session journal corrupt');
+        }
+        final nowMs = _now().millisecondsSinceEpoch;
+        if (_generation != gen || checkFencedSync()) {
+          throw SessionFencedException('fenced: generation $_generation != expected $gen');
+        }
+        if (env.command != 'revoke' && env.command != 'disconnect') {
+          if (_activeOwnerInstanceId != instanceId) {
+            throw SessionFencedException('fenced: ownership held by $_activeOwnerInstanceId');
+          }
+          if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) {
+            throw SessionFencedException('fenced: ownership lease expired');
+          }
+        }
+        final token = FencingToken(
+          scope: scope,
+          instanceId: instanceId,
+          generation: gen,
+          operationId: opId,
+        );
+        final out = await action(token);
+        if (env.command != 'revoke' && env.command != 'disconnect' && _activeOwnerInstanceId == instanceId) {
+          _activeOwnerLeaseExpiresAtMs = _now().millisecondsSinceEpoch + leaseDuration.inMilliseconds;
+          await _persistJournalLocked(pendingOp: _pendingRecovery);
+        }
+        return out;
+      });
+    }
+
     final ctx = SessionExecContext(
       instanceId: instanceId,
       generation: gen,
       operationId: opId,
       isFenced: checkFencedSync,
       verifyOwnership: () => verifyOwnership(expectedGeneration: gen),
+      runFencedSideEffect: runFencedSideEffectImpl,
     );
 
     SessionExecResult result;
@@ -948,6 +1160,14 @@ class SessionCoordinator {
     // commit ONLY if neither local generation nor disk ownership was superseded!
     final committedReply = await _withCrossInstanceLock<SubmitReply>(() async {
       await _reloadFromDiskLocked();
+      if (_journalCorrupt) {
+        return SubmitReply(
+          status: SubmitStatus.recoveryRequired,
+          currentGeneration: _generation,
+          currentEpoch: _catalogEpoch,
+          error: _journalCorruptionReason ?? 'session journal corrupt during commit',
+        );
+      }
       final doneMs = _now().millisecondsSinceEpoch;
       final diskFenced = _generation != gen ||
           checkFencedSync() ||
@@ -1053,11 +1273,14 @@ class SessionCoordinator {
   }
 
   Future<void> _persistJournalLocked({required PendingJournalEntry? pendingOp}) async {
+    if (_journalCorrupt) {
+      throw StateError('Refusing to overwrite corrupt session journal: ${_journalFile.path}');
+    }
     await _journalFile.parent.create(recursive: true);
     _liveGenerations[_lockKey] = _generation;
     _liveOwners[_lockKey] = _activeOwnerInstanceId;
-    final payload = {
-      'formatVersion': 2,
+    final payload = <String, Object?>{
+      'formatVersion': currentJournalFormatVersion,
       'scope': scope,
       'catalogEpoch': _catalogEpoch,
       'generation': _generation,
@@ -1070,6 +1293,7 @@ class SessionCoordinator {
           if (_receipts[key] != null) _receipts[key]!.toJson(),
       ],
     };
+    payload['checksum'] = _computeJournalChecksum(payload);
     final tmp = File('${_journalFile.path}.tmp.$instanceId.${DateTime.now().microsecondsSinceEpoch}');
     await tmp.writeAsString(jsonEncode(payload), flush: true);
     await tmp.rename(_journalFile.path);

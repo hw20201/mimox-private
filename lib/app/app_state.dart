@@ -308,8 +308,25 @@ class AppState extends ChangeNotifier {
       }
     }
     await session.open();
+    if (session.journalCorrupt) {
+      final msg = session.journalCorruptionReason ?? 'session journal corrupt';
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'SESSION_JOURNAL_CORRUPT',
+        message: msg,
+        source: 'startup_recovery',
+        journalPath: session.journalFilePath,
+      );
+      lastError = msg;
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'session',
+        code: 'SESSION_JOURNAL_CORRUPT',
+        message: msg,
+        userAction: 'verify_recovery',
+      ));
+    }
     final meta = await repo.catalogMeta();
-    if (session.catalogEpoch != meta.catalogEpoch) {
+    if (!session.journalCorrupt && session.catalogEpoch != meta.catalogEpoch) {
       await session.advanceCatalogEpoch(meta.catalogEpoch);
     }
     // A receipt left behind means the last run crashed with the proxy set, OR
@@ -1103,6 +1120,7 @@ class AppState extends ChangeNotifier {
     // fence the SessionCoordinator generation so any in-flight deploy/switch
     // task cannot apply stale system side effects or overwrite a newer session!
     if (s.revoked) {
+      session.stopLeaseHeartbeat();
       _detach();
       activeDeployment = null;
       final revokeReqId = 'platform-revoke-${++_cmdReqSeq}';
@@ -1502,8 +1520,13 @@ class AppState extends ChangeNotifier {
     ActiveDeployment? previousDeploymentOverride,
     SessionExecContext? ctx,
   }) async {
-    // P1-03: Check generation fencing BEFORE any state mutation or OS side effect!
+    // P1-03 / AUD-04: Check generation fencing & journal integrity BEFORE any state mutation!
     if (ctx?.isFenced() == true) return false;
+    if (session.journalCorrupt) {
+      lastError = session.journalCorruptionReason ?? 'session journal corrupt';
+      _updateRuntimeFacts(recoveryRequired: true, deploymentPhase: DeploymentPhase.recoveryRequired);
+      return false;
+    }
     // P1-04: Never allow new deployments while an unverified recovery barrier is active!
     final barrier = activeRecoveryBarrier ?? await recoveryBarrier.read();
     if (barrier != null) {
@@ -1838,11 +1861,26 @@ class AppState extends ChangeNotifier {
     );
     await _attach();
     if (ctx?.isFenced() == true) return false;
+    // AUD-04: execute OS side effects under cross-process fencing so a stale
+    // instance that lost ownership cannot mutate system proxy, TUN, or store!
+    Future<bool> runFenced(Future<void> Function() action) async {
+      final gate = ctx?.runFencedSideEffect;
+      if (gate == null) {
+        if (ctx?.isFenced() == true) return false;
+        await action();
+        return ctx?.isFenced() != true;
+      }
+      try {
+        await gate<void>((_) => action());
+        return true;
+      } on SessionFencedException {
+        return false;
+      }
+    }
+
     // After a start, and after a reload that may have changed the port.
-    await _syncSystemProxy();
-    if (ctx?.isFenced() == true) return false;
-    await _syncTun(p.id, plan, tunRules);
-    if (ctx?.isFenced() == true) return false;
+    if (!await runFenced(() => _syncSystemProxy())) return false;
+    if (!await runFenced(() => _syncTun(p.id, plan, tunRules))) return false;
 
     // Phase 4: Commit Active ONLY if every requested resource verified healthy;
     // otherwise persist Degraded / RecoveryRequired truthfully (P1-01 / audit §6).
@@ -1851,7 +1889,7 @@ class AppState extends ChangeNotifier {
         : (runtimeFacts.outcome == SessionOutcome.active ? DeploymentPhase.active : DeploymentPhase.degraded);
     if (persistedDeployment != null) {
       final afterSys = lastSystemProxyResult;
-      persistedDeployment = persistedDeployment!.copyWith(
+      final nextPersisted = persistedDeployment!.copyWith(
         phase: finalPhase,
         coreInstanceId: core.instanceId ?? persistedDeployment!.coreInstanceId,
         sysproxyPort: _sysProxyPort,
@@ -1867,9 +1905,37 @@ class AppState extends ChangeNotifier {
           'tunProxify': tunStatus.proxify,
         },
       );
-      await deploymentStore.save(persistedDeployment!);
+      if (!await runFenced(() async {
+        persistedDeployment = nextPersisted;
+        await deploymentStore.save(nextPersisted);
+      })) {
+        return false;
+      }
     }
     _setDeploymentPhase(finalPhase);
+    if (finalPhase == DeploymentPhase.active || finalPhase == DeploymentPhase.degraded) {
+      session.startLeaseHeartbeat(
+        expectedGeneration: ctx?.generation,
+        onLeaseLost: (reason) {
+          lastError = tr('会话租约已失效：{0}', [reason]);
+          _stopTunLeaseRenew();
+          _updateRuntimeFacts(
+            errors: [
+              ...runtimeFacts.errors.where((e) => e.code != 'SESSION_LEASE_LOST'),
+              StructuredRuntimeError(
+                stage: 'session',
+                resource: 'session',
+                code: 'SESSION_LEASE_LOST',
+                message: reason,
+                userAction: 'reconnect',
+              ),
+            ],
+            deploymentPhase: DeploymentPhase.degraded,
+          );
+          notifyListeners();
+        },
+      );
+    }
 
     if (!_autoEngineBusy) unawaited(_checkNodeInUse());
     return true;
@@ -2276,6 +2342,7 @@ class AppState extends ChangeNotifier {
             command: 'disconnect',
           ),
           (ctx) async {
+            session.stopLeaseHeartbeat();
             // Restore first, so no app is left pointing at a port about to close.
             if (_sysProxyPort != null) {
               final res = await core.setSystemProxyDetailed(false);
@@ -4010,6 +4077,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _stopTunLeaseRenew();
+    session.dispose();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
