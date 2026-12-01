@@ -97,14 +97,14 @@ class _StubTunService extends TunService {
   Future<TunStatus> status() async => currentStatus;
 
   @override
-  Future<TunStatus> stop({String? owner, String? leaseId}) async {
+  Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async {
     stopCalls++;
     currentStatus = const TunStatus(installed: true, running: false, version: 6, capabilities: ['lease']);
     return currentStatus;
   }
 
   @override
-  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async {
+  Future<TunStatus> stopProxify({String? owner, String? leaseId, int? generation}) async {
     stopCalls++;
     currentStatus = const TunStatus(installed: true, running: false, version: 6, capabilities: ['lease']);
     return currentStatus;

@@ -250,6 +250,7 @@ class TunService {
     String? owner,
     String? leaseId,
     String? deploymentId,
+    int? generation,
     String? healthAddr,
     String? healthSecret,
     String? coreInstanceId,
@@ -262,6 +263,7 @@ class TunService {
         'owner': ?owner,
         'lease_id': ?leaseId,
         'deployment_id': ?deploymentId,
+        'generation': ?generation,
         'health_addr': ?healthAddr,
         'health_secret': ?healthSecret,
         'core_instance_id': ?coreInstanceId,
@@ -283,6 +285,7 @@ class TunService {
     String? owner,
     String? leaseId,
     String? deploymentId,
+    int? generation,
     String? coreInstanceId,
     String? configHash,
     int leaseTtlSec = 60,
@@ -292,21 +295,24 @@ class TunService {
         'owner': ?owner,
         'lease_id': ?leaseId,
         'deployment_id': ?deploymentId,
+        'generation': ?generation,
         'core_instance_id': ?coreInstanceId,
         'config_hash': ?configHash,
         'lease_ttl_sec': leaseTtlSec,
       }));
 
-  Future<TunStatus> stop({String? owner, String? leaseId}) async => _status(await _call({
+  Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async => _status(await _call({
         'cmd': 'stop',
         'owner': ?owner,
         'lease_id': ?leaseId,
+        'generation': ?generation,
       }));
 
-  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async => _status(await _call({
+  Future<TunStatus> stopProxify({String? owner, String? leaseId, int? generation}) async => _status(await _call({
         'cmd': 'proxify_stop',
         'owner': ?owner,
         'lease_id': ?leaseId,
+        'generation': ?generation,
       }));
 
   /// Runs `mimox-svc install` elevated: Windows shows its UAC prompt and the

@@ -27,6 +27,7 @@ type Request struct {
 	Owner        string `json:"owner,omitempty"`
 	LeaseID      string `json:"lease_id,omitempty"`
 	DeploymentID string `json:"deployment_id,omitempty"`
+	Generation   int    `json:"generation,omitempty"`
 	Force        bool   `json:"force,omitempty"`
 	// P1-05: authenticated watchdog identity, config digest, and lease TTL.
 	HealthAddr     string `json:"health_addr,omitempty"`
@@ -197,6 +198,7 @@ type Handler struct {
 	owner          string
 	leaseID        string
 	deploymentID   string
+	generation     int
 	healthAddr     string
 	healthSecret   string
 	coreInstanceID string
@@ -325,25 +327,68 @@ func defaultDial(port int) error {
 	return err
 }
 
-// checkLease enforces R7 ownership & lease arbitration:
-// - Another logged-in user (different Owner) cannot silently steal or stop an active capture.
-// - A stale lease (non-empty LeaseID != active lease) cannot stop or mutate a newer session's capture.
-func (h *Handler) checkLease(r Request, allowRenewSameOwner bool) error {
+// checkLease enforces AUD-05 strict session lease ownership & generation fencing:
+// - Owner (user/security principal) and LeaseID (specific session) are strictly distinct.
+// - Empty Owner or empty LeaseID cannot mutate, renew, or stop an active leased capture.
+// - A new LeaseID (even with the SAME Owner) CANNOT take over an unexpired lease without
+//   explicit Force (or after lease expiry with a strictly newer Generation).
+// - All state mutations against a generation-tracked lease must carry a non-stale Generation.
+func (h *Handler) checkLease(r Request, isTakeover bool) error {
 	active := h.req != nil || h.preq != nil
-	if !active || r.Force {
+	if !active {
 		return nil
 	}
-	if h.owner != "" && r.Owner != "" && r.Owner != h.owner {
-		return fmt.Errorf("capture conflict: owned by another user session (%s)", h.owner)
+	leased := h.owner != "" || h.leaseID != "" || h.generation > 0
+	if !leased {
+		return nil
 	}
-	if h.owner != "" && r.Owner == "" && !allowRenewSameOwner {
-		return errors.New("capture conflict: active capture is owned by a leased session")
-	}
-	if h.leaseID != "" && r.LeaseID != "" && r.LeaseID != h.leaseID {
-		if allowRenewSameOwner && h.owner != "" && r.Owner == h.owner {
-			return nil
+	leaseExpired := !h.leaseExpiresAt.IsZero() && h.now().After(h.leaseExpiresAt)
+
+	// Explicit Force takeover or expired-lease takeover (only on start/proxify).
+	if isTakeover && (r.Force || leaseExpired) {
+		if h.owner != "" && r.Owner == "" {
+			return errors.New("capture conflict: empty owner cannot take over leased capture")
 		}
-		return fmt.Errorf("stale lease: active capture belongs to lease %s", h.leaseID)
+		if h.leaseID != "" && r.LeaseID == "" {
+			return errors.New("capture conflict: empty lease_id cannot take over leased capture")
+		}
+		if !r.Force && h.generation > 0 && r.Generation <= h.generation {
+			return fmt.Errorf("stale generation: expired lease takeover requires generation > %d (got %d)", h.generation, r.Generation)
+		}
+		if r.Force && h.generation > 0 && r.Generation > 0 && r.Generation < h.generation {
+			return fmt.Errorf("stale generation: force takeover generation %d < active %d", r.Generation, h.generation)
+		}
+		return nil
+	}
+
+	// Non-takeover commands (renew, rules, stop, proxify_stop) and unexpired start/proxify
+	// MUST prove exact Owner + LeaseID + non-stale Generation!
+	if h.owner != "" {
+		if r.Owner == "" {
+			return errors.New("capture conflict: empty owner cannot operate on leased session")
+		}
+		if r.Owner != h.owner {
+			return fmt.Errorf("capture conflict: owned by another user session (%s)", h.owner)
+		}
+	}
+	if h.leaseID != "" {
+		if r.LeaseID == "" {
+			return errors.New("capture conflict: empty lease_id cannot operate on leased session")
+		}
+		if r.LeaseID != h.leaseID {
+			return fmt.Errorf("stale lease: active capture belongs to session lease %s (same owner does not imply same session)", h.leaseID)
+		}
+	}
+	if h.generation > 0 {
+		if r.Generation <= 0 {
+			return fmt.Errorf("stale generation: generation is required for active lease (current %d)", h.generation)
+		}
+		if r.Generation < h.generation {
+			return fmt.Errorf("stale generation: %d < active %d", r.Generation, h.generation)
+		}
+	}
+	if leaseExpired && !isTakeover && r.Cmd == "renew" {
+		return fmt.Errorf("%w: cannot renew already-expired lease %s", ErrLeaseExpired, h.leaseID)
 	}
 	return nil
 }
@@ -365,6 +410,7 @@ func (h *Handler) Handle(r Request) Response {
 			DeploymentID:   h.deploymentID,
 			CoreInstanceID: h.coreInstanceID,
 			ConfigHash:     h.configHash,
+			Generation:     h.generation,
 		}
 		if h.req != nil {
 			out.Rules = len(h.req.Rules)
@@ -439,6 +485,9 @@ func (h *Handler) Handle(r Request) Response {
 		h.owner = r.Owner
 		h.leaseID = r.LeaseID
 		h.deploymentID = r.DeploymentID
+		if r.Generation > 0 {
+			h.generation = r.Generation
+		}
 		h.healthAddr = r.HealthAddr
 		h.healthSecret = r.HealthSecret
 		h.coreInstanceID = r.CoreInstanceID
@@ -467,6 +516,9 @@ func (h *Handler) Handle(r Request) Response {
 		}
 		if r.ConfigHash != "" {
 			h.configHash = r.ConfigHash
+		}
+		if r.Generation > h.generation {
+			h.generation = r.Generation
 		}
 		if r.LeaseTTLSec > 0 {
 			h.leaseExpiresAt = h.now().Add(time.Duration(r.LeaseTTLSec) * time.Second)
@@ -533,6 +585,9 @@ func (h *Handler) Handle(r Request) Response {
 		h.owner = r.Owner
 		h.leaseID = r.LeaseID
 		h.deploymentID = r.DeploymentID
+		if r.Generation > 0 {
+			h.generation = r.Generation
+		}
 		h.healthAddr = r.HealthAddr
 		h.healthSecret = r.HealthSecret
 		h.coreInstanceID = r.CoreInstanceID
@@ -574,6 +629,7 @@ func (h *Handler) stopLocked(why string) {
 	h.owner = ""
 	h.leaseID = ""
 	h.deploymentID = ""
+	h.generation = 0
 	h.healthAddr = ""
 	h.healthSecret = ""
 	h.coreInstanceID = ""

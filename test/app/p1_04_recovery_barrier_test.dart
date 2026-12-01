@@ -88,12 +88,12 @@ class _FailingStopTunService extends TunService {
   Future<TunStatus> status() async => const TunStatus(installed: true, running: true, version: 6);
 
   @override
-  Future<TunStatus> stop({String? owner, String? leaseId}) async => failStop
+  Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async => failStop
       ? const TunStatus(installed: true, running: true, version: 6, error: 'pipe timeout')
       : const TunStatus(installed: true, running: false, version: 6);
 
   @override
-  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async => failStop
+  Future<TunStatus> stopProxify({String? owner, String? leaseId, int? generation}) async => failStop
       ? const TunStatus(installed: true, proxify: true, version: 6, error: 'pipe timeout')
       : const TunStatus(installed: true, proxify: false, version: 6);
 }

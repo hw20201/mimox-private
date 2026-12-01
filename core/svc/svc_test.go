@@ -370,10 +370,14 @@ func TestR7_LeaseOwnershipAndCrossUserConflictArbitration(t *testing.T) {
 		t.Fatalf("user B stop must not stop user A capture: %+v", r)
 	}
 
-	// User A renews with a newer lease-A2 (same owner allowed on start)
-	r2 := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "S-1-5-21-USER-A", LeaseID: "lease-A2", DeploymentID: "dep-A2"})
+	// AUD-05: Same Owner with DIFFERENT LeaseID MUST be refused while unexpired!
+	if r := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "S-1-5-21-USER-A", LeaseID: "lease-A2", DeploymentID: "dep-A2"}); r.OK || !strings.Contains(r.Error, "stale lease") {
+		t.Fatalf("same-owner different-lease takeover must be refused: %+v", r)
+	}
+	// Explicit Force takeover by newer session lease-A2 succeeds
+	r2 := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "S-1-5-21-USER-A", LeaseID: "lease-A2", DeploymentID: "dep-A2", Force: true})
 	if !r2.OK || r2.LeaseID != "lease-A2" || r2.DeploymentID != "dep-A2" {
-		t.Fatalf("same-owner lease renewal failed: %+v", r2)
+		t.Fatalf("explicit force takeover failed: %+v", r2)
 	}
 
 	// Stale lease-A1 tries to stop or update rules -> MUST be rejected!
@@ -605,4 +609,153 @@ func TestP1_05_WatchdogLeaseExpiryAndRenew(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("TUN still running after deployment lease expired")
+}
+
+// AUD-05: Strict lease ownership separates Owner, LeaseID, Generation, and DeploymentID.
+func TestAUD_05_StrictLeaseOwnership(t *testing.T) {
+	var clkMu sync.Mutex
+	curTime := time.Date(2026, 12, 1, 15, 0, 0, 0, time.UTC)
+	now := func() time.Time {
+		clkMu.Lock()
+		defer clkMu.Unlock()
+		return curTime
+	}
+	advance := func(d time.Duration) {
+		clkMu.Lock()
+		curTime = curTime.Add(d)
+		clkMu.Unlock()
+	}
+
+	h := &Handler{
+		Engine:           &fakeEngine{},
+		Proxy:            &fakeProxy{},
+		HealthCheck:      func(WatchdogTarget) error { return nil },
+		WatchdogInterval: time.Hour, // manual clock test for lease arbitration
+		Now:              now,
+	}
+	req := okReq()
+
+	// Session 1 starts with Owner=userA, LeaseID=sess-1, Generation=2, TTL=30s
+	r1 := h.Handle(Request{
+		Cmd:          "start",
+		Tun:          &req,
+		Owner:        "userA",
+		LeaseID:      "sess-1",
+		DeploymentID: "dep-1",
+		Generation:   2,
+		LeaseTTLSec:  30,
+	})
+	if !r1.OK || !r1.Running || r1.Generation != 2 {
+		t.Fatalf("session 1 start failed: %+v", r1)
+	}
+
+	// 1. Same Owner, different LeaseID -> REJECTED on start, proxify, renew, stop!
+	for _, cmd := range []string{"start", "renew", "stop"} {
+		r := h.Handle(Request{Cmd: cmd, Tun: &req, Owner: "userA", LeaseID: "sess-2", DeploymentID: "dep-2", Generation: 3})
+		if r.OK {
+			t.Fatalf("same owner different lease (%s) MUST be rejected: %+v", cmd, r)
+		}
+	}
+
+	// 2. Different Owner, same LeaseID -> REJECTED!
+	if r := h.Handle(Request{Cmd: "renew", Owner: "userB", LeaseID: "sess-1", Generation: 2}); r.OK {
+		t.Fatalf("different owner same lease MUST be rejected: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "stop", Owner: "userB", LeaseID: "sess-1", Generation: 2}); r.OK || !r.Running {
+		t.Fatalf("different owner same lease stop MUST be rejected: %+v", r)
+	}
+
+	// 3. Empty LeaseID -> REJECTED on start, renew, stop!
+	for _, cmd := range []string{"start", "renew", "stop"} {
+		r := h.Handle(Request{Cmd: cmd, Tun: &req, Owner: "userA", LeaseID: "", Generation: 3})
+		if r.OK {
+			t.Fatalf("empty lease_id (%s) MUST be rejected: %+v", cmd, r)
+		}
+	}
+
+	// 4. Empty Owner -> REJECTED on start, renew, stop!
+	for _, cmd := range []string{"start", "renew", "stop"} {
+		r := h.Handle(Request{Cmd: cmd, Tun: &req, Owner: "", LeaseID: "sess-1", Generation: 3})
+		if r.OK {
+			t.Fatalf("empty owner (%s) MUST be rejected: %+v", cmd, r)
+		}
+	}
+
+	// 5. Stale Generation (gen 1 < active gen 2) -> REJECTED even with matching Owner & LeaseID!
+	if r := h.Handle(Request{Cmd: "renew", Owner: "userA", LeaseID: "sess-1", Generation: 1, LeaseTTLSec: 30}); r.OK {
+		t.Fatalf("stale generation renew MUST be rejected: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "stop", Owner: "userA", LeaseID: "sess-1", Generation: 1}); r.OK || !r.Running {
+		t.Fatalf("stale generation stop MUST be rejected: %+v", r)
+	}
+
+	// 6. Unexpired lease normal renew with matching Owner + LeaseID + Generation=2 succeeds
+	advance(10 * time.Second)
+	if r := h.Handle(Request{Cmd: "renew", Owner: "userA", LeaseID: "sess-1", DeploymentID: "dep-1", Generation: 2, LeaseTTLSec: 30}); !r.OK {
+		t.Fatalf("valid renew failed: %+v", r)
+	}
+
+	// 7. Expire lease (+35s > 30s): old session renew fails, stale gen takeover fails, newer gen takeover succeeds!
+	advance(35 * time.Second)
+	if r := h.Handle(Request{Cmd: "renew", Owner: "userA", LeaseID: "sess-1", Generation: 2, LeaseTTLSec: 30}); r.OK {
+		t.Fatalf("renew on already-expired lease MUST fail: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "userA", LeaseID: "sess-2", DeploymentID: "dep-2", Generation: 2, LeaseTTLSec: 30}); r.OK {
+		t.Fatalf("expired takeover with non-increasing generation MUST fail: %+v", r)
+	}
+	r2 := h.Handle(Request{Cmd: "start", Tun: &req, Owner: "userA", LeaseID: "sess-2", DeploymentID: "dep-2", Generation: 3, LeaseTTLSec: 30})
+	if !r2.OK || !r2.Running || r2.LeaseID != "sess-2" || r2.Generation != 3 {
+		t.Fatalf("expired lease takeover with newer generation failed: %+v", r2)
+	}
+
+	// 8. Old session (sess-1) tries to stop or renew new session (sess-2) -> REJECTED!
+	if r := h.Handle(Request{Cmd: "stop", Owner: "userA", LeaseID: "sess-1", Generation: 3}); r.OK || !r.Running {
+		t.Fatalf("old session MUST NOT stop new session: %+v", r)
+	}
+	if r := h.Handle(Request{Cmd: "renew", Owner: "userA", LeaseID: "sess-1", Generation: 3, LeaseTTLSec: 30}); r.OK {
+		t.Fatalf("old session MUST NOT renew new session: %+v", r)
+	}
+
+	// 9. Concurrent start race between two sessions -> strictly one acquires cleanly!
+	hRace := &Handler{
+		Engine:           &fakeEngine{},
+		HealthCheck:      func(WatchdogTarget) error { return nil },
+		WatchdogInterval: time.Hour,
+		Now:              now,
+	}
+	var wg sync.WaitGroup
+	var okCount int32
+	results := make([]Response, 2)
+	for i, lid := range []string{"race-1", "race-2"} {
+		wg.Add(1)
+		go func(idx int, lease string) {
+			defer wg.Done()
+			rCopy := okReq()
+			res := hRace.Handle(Request{
+				Cmd:          "start",
+				Tun:          &rCopy,
+				Owner:        "userA",
+				LeaseID:      lease,
+				DeploymentID: "dep-" + lease,
+				Generation:   idx + 1,
+				LeaseTTLSec:  30,
+			})
+			results[idx] = res
+			if res.OK {
+				clkMu.Lock()
+				okCount++
+				clkMu.Unlock()
+			}
+		}(i, lid)
+	}
+	wg.Wait()
+	if okCount != 1 {
+		t.Fatalf("expected strictly 1 concurrent session to win, got %d (%+v)", okCount, results)
+	}
+	h.Handle(Request{Cmd: "stop", Owner: "userA", LeaseID: "sess-2", Generation: 3})
+	for _, res := range results {
+		if res.OK {
+			hRace.Handle(Request{Cmd: "stop", Owner: res.Owner, LeaseID: res.LeaseID, Generation: res.Generation})
+		}
+	}
 }

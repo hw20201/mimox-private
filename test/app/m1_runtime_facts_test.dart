@@ -109,6 +109,7 @@ class _FakeTunService extends TunService {
     String? owner,
     String? leaseId,
     String? deploymentId,
+    int? generation,
     String? healthAddr,
     String? healthSecret,
     String? coreInstanceId,
@@ -118,11 +119,11 @@ class _FakeTunService extends TunService {
       TunStatus.notInstalled;
 
   @override
-  Future<TunStatus> stop({String? owner, String? leaseId}) async =>
+  Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async =>
       const TunStatus(installed: true, version: 5, running: false);
 
   @override
-  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async =>
+  Future<TunStatus> stopProxify({String? owner, String? leaseId, int? generation}) async =>
       const TunStatus(installed: true, version: 5, proxify: false);
 }
 

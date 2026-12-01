@@ -1032,8 +1032,8 @@ class AppState extends ChangeNotifier {
         return false;
       }
       tunStatus = tunStatus.proxify
-          ? await tunService.stopProxify(owner: rec.tunOwner!, leaseId: rec.tunLeaseId!)
-          : await tunService.stop(owner: rec.tunOwner!, leaseId: rec.tunLeaseId!);
+          ? await tunService.stopProxify(owner: rec.tunOwner!, leaseId: rec.tunLeaseId!, generation: tunStatus.generation)
+          : await tunService.stop(owner: rec.tunOwner!, leaseId: rec.tunLeaseId!, generation: tunStatus.generation);
       if (tunStatus.running || tunStatus.proxify || tunStatus.error != null) {
         final why = tunStatus.error ?? 'orphan TUN still active';
         activeRecoveryBarrier = await recoveryBarrier.activate(
@@ -2038,6 +2038,7 @@ class AppState extends ChangeNotifier {
           owner: session.scope,
           leaseId: session.instanceId,
           deploymentId: dep.deploymentId,
+          generation: session.generation,
           coreInstanceId: core.instanceId,
           configHash: dep.contentHash,
           leaseTtlSec: 60,
@@ -2119,6 +2120,7 @@ class AppState extends ChangeNotifier {
           owner: session.scope,
           leaseId: session.instanceId,
           deploymentId: dep?.deploymentId,
+          generation: session.generation,
           healthAddr: desktop?.healthAddr,
           healthSecret: desktop?.healthSecret,
           coreInstanceId: core.instanceId,
@@ -2136,9 +2138,9 @@ class AppState extends ChangeNotifier {
         if (conflict && !otherOwner) {
           try {
             if (tunStatus.proxify) {
-              await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId);
+              await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
             } else {
-              await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+              await tunService.stop(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
             }
             tunStatus = await startSvc();
           } catch (_) {}
@@ -2284,8 +2286,8 @@ class AppState extends ChangeNotifier {
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
       tunStatus = tunStatus.proxify
-          ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
-          : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+          ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId, generation: session.generation)
+          : await tunService.stop(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
     } catch (_) {}
   }
 
@@ -3677,8 +3679,8 @@ class AppState extends ChangeNotifier {
           if (_tunSupported && !demoMode && (tunStatus.running || tunStatus.proxify)) {
             try {
               tunStatus = tunStatus.proxify
-                  ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
-                  : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+                  ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId, generation: session.generation)
+                  : await tunService.stop(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
             } catch (e) {
               activeRecoveryBarrier = await recoveryBarrier.activate(
                 reason: 'TUN_RECOVERY_FAILED',
@@ -3856,8 +3858,8 @@ class AppState extends ChangeNotifier {
           return 'legacy TUN service v${st.version} running with unprovable ownership';
         }
         final stopped = st.proxify
-            ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
-            : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+            ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId, generation: session.generation)
+            : await tunService.stop(owner: session.scope, leaseId: session.instanceId, generation: session.generation);
         tunStatus = stopped;
         if (stopped.running || stopped.proxify || stopped.error != null) {
           return 'TUN/proxify failed to stop: ${stopped.error ?? 'still active'}';

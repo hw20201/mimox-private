@@ -141,6 +141,7 @@ class _PersistentTunService extends TunService {
     String? owner,
     String? leaseId,
     String? deploymentId,
+    int? generation,
     String? healthAddr,
     String? healthSecret,
     String? coreInstanceId,
@@ -161,20 +162,21 @@ class _PersistentTunService extends TunService {
       owner: owner,
       leaseId: leaseId,
       deploymentId: deploymentId,
+      generation: generation ?? 0,
       capabilities: const ['lease'],
     );
     return current;
   }
 
   @override
-  Future<TunStatus> stop({String? owner, String? leaseId}) async {
+  Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async {
     stopCalls++;
     current = const TunStatus(installed: true, running: false, version: 6, build: appVersion, capabilities: ['lease']);
     return current;
   }
 
   @override
-  Future<TunStatus> stopProxify({String? owner, String? leaseId}) async {
+  Future<TunStatus> stopProxify({String? owner, String? leaseId, int? generation}) async {
     stopCalls++;
     current = const TunStatus(installed: true, proxify: false, version: 6, build: appVersion, capabilities: ['lease']);
     return current;
