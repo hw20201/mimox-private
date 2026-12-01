@@ -199,5 +199,115 @@ function main(config) {
       expect(plan.scriptMode, ScriptCompatMode.compatBound);
       expect(plan.diagnostics.any((d) => d.code == 'SCRIPT_UNPROVABLE_COMPAT'), isTrue);
     });
+
+    test('AUD-07: dot/optional-chain member access, delete, update, aliasing, destructuring, and scope escapes are caught', () {
+      const dotBypass = '''
+function main(config) {
+  config.port = 1234;
+  config.authentication = [];
+  return config;
+}
+''';
+      const listenersAndSecret = '''
+function main(config) {
+  config.listeners = [];
+  config.secret = 'abc';
+  return config;
+}
+''';
+      const nestedDot = '''
+function main(config) {
+  config.foo.port = 9999;
+  return config;
+}
+''';
+      const optionalChain = '''
+function main(config) {
+  const p = config?.port;
+  return config;
+}
+''';
+      const deleteProp = '''
+function main(config) {
+  delete config.port;
+  return config;
+}
+''';
+      const updateProp = '''
+function main(config) {
+  config.port++;
+  return config;
+}
+''';
+      const aliasMutation = '''
+function main(config) {
+  const alias = config;
+  alias.secret = 'leaked';
+  return config;
+}
+''';
+      const destructureVar = '''
+function main(config) {
+  const { port, authentication: auth } = config;
+  return config;
+}
+''';
+      const destructureParam = '''
+function main({ listeners }) {
+  return listeners;
+}
+''';
+      const destructureRest = '''
+function main(config) {
+  const { ...rest } = config;
+  return rest;
+}
+''';
+      const objectSpread = '''
+function main(config) {
+  return { ...config };
+}
+''';
+      const nestedScopeLeak = '''
+function main(config) {
+  function inner() {
+    const sneaky = 1;
+    return sneaky;
+  }
+  config.rules.push(sneaky);
+  return config;
+}
+''';
+
+      for (final s in [
+        dotBypass,
+        listenersAndSecret,
+        nestedDot,
+        optionalChain,
+        deleteProp,
+        updateProp,
+        aliasMutation,
+        destructureVar,
+        destructureParam,
+      ]) {
+        final r = analyzeScriptPurity(s);
+        expect(r.purity, ScriptPurity.violatesPurity, reason: 'must detect runtime-bound violation:\n$s');
+      }
+
+      for (final s in [destructureRest, objectSpread, nestedScopeLeak]) {
+        final r = analyzeScriptPurity(s);
+        expect(r.isPure, isFalse, reason: 'must not classify as provenPure:\n$s');
+      }
+
+      // Safe local variable named `port` that never touches any object's `.port` stays provenPure!
+      const safeLocalVar = '''
+function main(config) {
+  const port = '443';
+  config.rules.unshift('DST-PORT,' + port + ',DIRECT');
+  return config;
+}
+''';
+      expect(analyzeScriptPurity(safeLocalVar).purity, ScriptPurity.provenPure);
+    });
   });
 }

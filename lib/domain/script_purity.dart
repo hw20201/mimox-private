@@ -101,6 +101,13 @@ const _forbiddenIdents = <String>{
   'with',
 };
 
+/// Identifiers that introduce dynamic scope/receiver indirection whose purity
+/// cannot be statically proven (AUD-07).
+const _unprovableIdents = <String>{
+  'this',
+  'arguments',
+};
+
 /// Property names whose access indicates prototype/metaprogramming indirection
 /// or runtime environment / non-determinism.
 const _unprovableProps = <String>{
@@ -272,50 +279,218 @@ ScriptPurityReport analyzeScriptPurity(String script) {
     unprovable.add('unclosed delimiter ${stack.last}');
   }
 
-  // Track declared parameter/local identifiers (to spot ambient/aliased globals).
-  final declaredLocals = <String>{};
-  for (var i = 0; i < tokens.length; i++) {
-    final t = tokens[i];
-    if (t.kind == _TokKind.ident && (t.value == 'var' || t.value == 'let' || t.value == 'const')) {
-      if (i + 1 < tokens.length && tokens[i + 1].kind == _TokKind.ident) {
-        declaredLocals.add(tokens[i + 1].value);
-      }
+  // Track lexical scopes accurately (AUD-07) so inner function locals never
+  // whitelist unknown outer ambient identifiers, while also detecting
+  // destructuring patterns (`const { port } = config`, `function main({ secret })`).
+  final functionDecls = <String>{};
+  final scopes = <Set<String>>[<String>{}];
+  // Pending parameters from `function foo(a, b)` or `(a, b) =>` to inject into the next `{` block.
+  var pendingBlockParams = <String>{};
+  var inObjectLiteralDepth = 0;
+  final braceIsObjectLiteral = <bool>[];
+
+  bool isDeclaredInScope(String name) {
+    for (var s = scopes.length - 1; s >= 0; s--) {
+      if (scopes[s].contains(name)) return true;
     }
-    if (t.kind == _TokKind.ident && t.value == 'function') {
-      var j = i + 1;
-      if (j < tokens.length && tokens[j].kind == _TokKind.ident) {
-        declaredLocals.add(tokens[j].value);
-        j++;
-      }
-      if (j < tokens.length && tokens[j].kind == _TokKind.punct && tokens[j].value == '(') {
-        j++;
-        while (j < tokens.length && !(tokens[j].kind == _TokKind.punct && tokens[j].value == ')')) {
-          if (tokens[j].kind == _TokKind.ident) {
-            declaredLocals.add(tokens[j].value);
+    return false;
+  }
+
+  void checkDestructuredBrace(int openIdx, int closeIdx) {
+    for (var k = openIdx + 1; k < closeIdx; k++) {
+      final tok = tokens[k];
+      if (tok.kind == _TokKind.punct && tok.value == '...') {
+        unprovable.add('rest/spread destructuring at ${tok.pos} cannot be statically proven');
+      } else if (tok.kind == _TokKind.punct && tok.value == '[') {
+        unprovable.add('computed destructuring key at ${tok.pos} cannot be statically proven');
+      } else if (tok.kind == _TokKind.ident || tok.kind == _TokKind.string) {
+        final keyLower = tok.value.toLowerCase();
+        // Property key in `{ port }` or `{ port: localP }`
+        final prevT = k > openIdx + 1 ? tokens[k - 1] : null;
+        final nextT = k + 1 < closeIdx ? tokens[k + 1] : null;
+        final isAliasTarget = prevT != null && prevT.kind == _TokKind.punct && prevT.value == ':';
+        if (!isAliasTarget) {
+          if (_forbiddenKeys.contains(keyLower)) {
+            violations.add('destructures runtime-bound property "${tok.value}" at ${tok.pos}');
+          } else if (_unprovableProps.contains(tok.value)) {
+            unprovable.add('destructures unprovable property "${tok.value}" at ${tok.pos}');
           }
-          j++;
         }
-      }
-    }
-    // Arrow function single-param or parenthesized params: `x =>` or `(x, y) =>`
-    if (t.kind == _TokKind.punct && t.value == '=>') {
-      if (i > 0 && tokens[i - 1].kind == _TokKind.ident) {
-        declaredLocals.add(tokens[i - 1].value);
-      } else if (i > 0 && tokens[i - 1].kind == _TokKind.punct && tokens[i - 1].value == ')') {
-        var j = i - 2;
-        while (j >= 0 && !(tokens[j].kind == _TokKind.punct && tokens[j].value == '(')) {
-          if (tokens[j].kind == _TokKind.ident) declaredLocals.add(tokens[j].value);
-          j--;
+        // Record bound local identifier
+        if (tok.kind == _TokKind.ident) {
+          if (isAliasTarget || nextT == null || nextT.kind != _TokKind.punct || nextT.value != ':') {
+            scopes.last.add(tok.value);
+          }
         }
       }
     }
   }
 
-  // 2. Inspect every token and structural construct.
+  // Pre-scan top-level/named function declarations for hoisting checks.
+  for (var i = 0; i + 1 < tokens.length; i++) {
+    if (tokens[i].kind == _TokKind.ident &&
+        tokens[i].value == 'function' &&
+        tokens[i + 1].kind == _TokKind.ident) {
+      functionDecls.add(tokens[i + 1].value);
+    }
+  }
+
+  // 2. Single structured pass with lexical scope tracking.
   for (var i = 0; i < tokens.length; i++) {
     final t = tokens[i];
     final prev = i > 0 ? tokens[i - 1] : null;
     final next = i + 1 < tokens.length ? tokens[i + 1] : null;
+
+    // 2.0 Scope & brace tracking (distinguish block `{` vs object literal `{` vs destructuring `{`)
+    if (t.kind == _TokKind.punct && t.value == '{') {
+      final isDestructuring = (prev != null &&
+              prev.kind == _TokKind.ident &&
+              (prev.value == 'var' || prev.value == 'let' || prev.value == 'const')) ||
+          (prev != null && prev.kind == _TokKind.punct && (prev.value == '(' || prev.value == ','));
+      final closeIdx = _findMatchingBrace(tokens, i);
+      final afterClose = closeIdx >= 0 && closeIdx + 1 < tokens.length ? tokens[closeIdx + 1] : null;
+      final isAssignDestructure = closeIdx >= 0 &&
+          ((afterClose != null && afterClose.kind == _TokKind.punct && afterClose.value == '=') ||
+              (prev != null &&
+                  prev.kind == _TokKind.punct &&
+                  prev.value == '(' &&
+                  afterClose != null &&
+                  afterClose.kind == _TokKind.punct &&
+                  afterClose.value == ')' &&
+                  closeIdx + 2 < tokens.length &&
+                  tokens[closeIdx + 2].kind == _TokKind.punct &&
+                  tokens[closeIdx + 2].value == '='));
+      final isParamDestructure = closeIdx >= 0 &&
+          prev != null &&
+          prev.kind == _TokKind.punct &&
+          (prev.value == '(' || prev.value == ',') &&
+          _isInsideParamList(tokens, i);
+
+      if ((isDestructuring && isAssignDestructure) || isAssignDestructure || isParamDestructure) {
+        if (closeIdx >= 0) {
+          checkDestructuredBrace(i, closeIdx);
+          // Skip inside already-checked destructuring pattern to avoid false object-literal flags
+          i = closeIdx;
+          continue;
+        }
+      }
+
+      final isObjLit = prev != null &&
+          (prev.kind == _TokKind.punct &&
+                  (prev.value == '=' ||
+                      prev.value == '(' ||
+                      prev.value == '[' ||
+                      prev.value == ',' ||
+                      prev.value == ':' ||
+                      prev.value == '?' ||
+                      prev.value == '&&' ||
+                      prev.value == '||' ||
+                      prev.value == '??') ||
+              (prev.kind == _TokKind.ident && prev.value == 'return'));
+      braceIsObjectLiteral.add(isObjLit);
+      if (isObjLit) {
+        inObjectLiteralDepth++;
+      } else {
+        final newScope = <String>{...pendingBlockParams};
+        pendingBlockParams = <String>{};
+        scopes.add(newScope);
+      }
+      continue;
+    }
+    if (t.kind == _TokKind.punct && t.value == '}') {
+      if (braceIsObjectLiteral.isNotEmpty) {
+        final wasObj = braceIsObjectLiteral.removeLast();
+        if (wasObj) {
+          inObjectLiteralDepth--;
+        } else if (scopes.length > 1) {
+          scopes.removeLast();
+        }
+      }
+      continue;
+    }
+
+    // Spread `...` inside object literal or call arguments (e.g. `{ ...config }`)
+    if (t.kind == _TokKind.punct && t.value == '...') {
+      if (inObjectLiteralDepth > 0) {
+        unprovable.add('object spread "..." at ${t.pos} enumerates all keys and cannot be statically proven');
+      }
+      continue;
+    }
+
+    // Computed property key inside object literal `{ [expr]: ... }`
+    if (inObjectLiteralDepth > 0 && t.kind == _TokKind.punct && t.value == '[') {
+      final isKeyPos = prev != null && prev.kind == _TokKind.punct && (prev.value == '{' || prev.value == ',');
+      if (isKeyPos) {
+        unprovable.add('computed object literal property key at ${t.pos} cannot be statically proven');
+      }
+    }
+
+    // Variable declarations in current lexical scope (`var`/`let`/`const x`)
+    if (t.kind == _TokKind.ident && (t.value == 'var' || t.value == 'let' || t.value == 'const')) {
+      if (next != null && next.kind == _TokKind.ident) {
+        scopes.last.add(next.value);
+      }
+      continue;
+    }
+
+    // Function declarations & parameter scopes (`function name(p1, p2) { ... }`)
+    if (t.kind == _TokKind.ident && t.value == 'function') {
+      var j = i + 1;
+      if (j < tokens.length && tokens[j].kind == _TokKind.ident) {
+        scopes.last.add(tokens[j].value);
+        j++;
+      }
+      if (j < tokens.length && tokens[j].kind == _TokKind.punct && tokens[j].value == '(') {
+        final closeP = _findMatchingParen(tokens, j);
+        if (closeP > j) {
+          for (var k = j + 1; k < closeP; k++) {
+            if (tokens[k].kind == _TokKind.punct && tokens[k].value == '{') {
+              final closeB = _findMatchingBrace(tokens, k);
+              if (closeB > k) {
+                checkDestructuredBrace(k, closeB);
+                k = closeB;
+                continue;
+              }
+            }
+            if (tokens[k].kind == _TokKind.ident && !_jsKeywords.contains(tokens[k].value)) {
+              pendingBlockParams.add(tokens[k].value);
+            }
+          }
+          i = closeP;
+        }
+      }
+      continue;
+    }
+
+    // Arrow function parameters (`x =>` or `(x, y) =>`)
+    if (t.kind == _TokKind.punct && t.value == '=>') {
+      if (prev != null && prev.kind == _TokKind.ident) {
+        pendingBlockParams.add(prev.value);
+      } else if (prev != null && prev.kind == _TokKind.punct && prev.value == ')') {
+        var j = i - 2;
+        while (j >= 0 && !(tokens[j].kind == _TokKind.punct && tokens[j].value == '(')) {
+          if (tokens[j].kind == _TokKind.ident && !_jsKeywords.contains(tokens[j].value)) {
+            pendingBlockParams.add(tokens[j].value);
+          }
+          j--;
+        }
+      }
+      // Single-expression arrow `x => expr` (no `{` block): add params directly to current scope temporarily
+      if (next == null || next.kind != _TokKind.punct || next.value != '{') {
+        scopes.last.addAll(pendingBlockParams);
+        pendingBlockParams = <String>{};
+      }
+      continue;
+    }
+
+    // `delete expr` check (AUD-07): deleting runtime-bound properties or dynamic targets
+    if (t.kind == _TokKind.ident && t.value == 'delete') {
+      // Member/bracket target will also be checked as tokens advance; flag bare/dynamic delete
+      if (next == null || next.kind != _TokKind.ident) {
+        unprovable.add('dynamic delete expression at ${t.pos} cannot be statically proven');
+      }
+      continue;
+    }
 
     // 2a. Explicit decoded string checks (catches hex/unicode escapes like '\x6dixed-port')
     if (t.kind == _TokKind.string || t.kind == _TokKind.templatePlain) {
@@ -326,20 +501,31 @@ ScriptPurityReport analyzeScriptPurity(String script) {
           break;
         }
       }
-      // Suspicious shell/env expansion patterns inside strings
       if (RegExp(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}|%[A-Za-z_][A-Za-z0-9_]*%').hasMatch(t.value)) {
         unprovable.add('environment-like expansion pattern in literal at ${t.pos}');
       }
     }
 
-    // 2b. Forbidden ambient identifiers & keywords
+    // 2b. Identifiers & member property access (`.` and optional chaining `?.`)
     if (t.kind == _TokKind.ident) {
-      final isPropName = prev != null && prev.kind == _TokKind.punct && prev.value == '.';
+      final isPropName = prev != null && prev.kind == _TokKind.punct && (prev.value == '.' || prev.value == '?.');
       if (!isPropName && _forbiddenIdents.contains(t.value)) {
         violations.add('references forbidden ambient identifier "${t.value}" at ${t.pos}');
         continue;
       }
+      if (!isPropName && _unprovableIdents.contains(t.value)) {
+        unprovable.add('references dynamic receiver/arguments "${t.value}" at ${t.pos}');
+        continue;
+      }
       if (isPropName) {
+        final lowerProp = t.value.toLowerCase();
+        // AUD-07: Check ALL forbidden runtime-bound keys on dot & optional-chaining member access!
+        // Catches config.port, config.authentication, config.listeners, config.secret,
+        // config.foo.port, alias.port, delete config.port, config.port++, config?.port, etc.!
+        if (_forbiddenKeys.contains(lowerProp)) {
+          violations.add('accesses runtime-bound property ".${t.value}" at ${t.pos}');
+          continue;
+        }
         if (t.value == 'random' || t.value == 'now' || t.value == 'env') {
           violations.add('accesses runtime/non-deterministic property ".${t.value}" at ${t.pos}');
           continue;
@@ -362,28 +548,45 @@ ScriptPurityReport analyzeScriptPurity(String script) {
         unprovable.add('dynamic key enumeration "in" at ${t.pos} cannot be statically proven');
       }
 
+      // Single-param arrow function identifier (`x => ...`) is a local declaration, not an ambient ref
+      final isSingleArrowParam = next != null && next.kind == _TokKind.punct && next.value == '=>';
+      if (isSingleArrowParam) {
+        continue;
+      }
+
+      // Catch-block error parameter (`catch (e)`)
+      if (prev != null &&
+          prev.kind == _TokKind.punct &&
+          prev.value == '(' &&
+          i >= 2 &&
+          tokens[i - 2].kind == _TokKind.ident &&
+          tokens[i - 2].value == 'catch') {
+        pendingBlockParams.add(t.value);
+        continue;
+      }
+
       // Direct function calls `foo(...)`: only safe globals or locally defined helper functions
       if (next != null && next.kind == _TokKind.punct && next.value == '(') {
-        if (!_jsKeywords.contains(t.value) &&
-            !_safeGlobals.contains(t.value) &&
-            !declaredLocals.contains(t.value)) {
+        if (!_jsKeywords.contains(t.value) && !_safeGlobals.contains(t.value) && !isDeclaredInScope(t.value)) {
           unprovable.add('calls unknown/external function "${t.value}()" at ${t.pos}');
-        } else if (declaredLocals.contains(t.value) && prev?.value != 'function') {
-          // Local function or variable alias called dynamically (could be `const fn = eval` or helper)
-          // Check if it was declared with `function name(` vs assigned as variable alias!
-          if (!_isFunctionDeclaration(tokens, t.value)) {
+        } else if (isDeclaredInScope(t.value) && prev?.value != 'function') {
+          if (!functionDecls.contains(t.value)) {
             unprovable.add('indirect call through variable alias "${t.value}()" at ${t.pos}');
           }
         }
       }
 
-      // Standalone identifier that is neither keyword, local, safe global, nor object literal key
-      final isObjKey = next != null && next.kind == _TokKind.punct && next.value == ':';
+      // Standalone identifier that is neither keyword, lexical local, safe global, nor object literal key
+      final isObjKey = inObjectLiteralDepth > 0 && next != null && next.kind == _TokKind.punct && next.value == ':';
       if (!isObjKey &&
           !_jsKeywords.contains(t.value) &&
           !_safeGlobals.contains(t.value) &&
-          !declaredLocals.contains(t.value)) {
-        unprovable.add('references unknown ambient identifier "${t.value}" at ${t.pos}');
+          !isDeclaredInScope(t.value)) {
+        // Also allow parameter lists right before `)` followed by `=>`
+        final isParenArrowParam = _isInsideArrowParamList(tokens, i);
+        if (!isParenArrowParam) {
+          unprovable.add('references unknown ambient identifier "${t.value}" at ${t.pos}');
+        }
       }
     }
 
@@ -431,13 +634,70 @@ ScriptPurityReport analyzeScriptPurity(String script) {
   return const ScriptPurityReport(purity: ScriptPurity.provenPure);
 }
 
-bool _isFunctionDeclaration(List<_Tok> tokens, String name) {
-  for (var i = 0; i + 1 < tokens.length; i++) {
-    if (tokens[i].kind == _TokKind.ident &&
-        tokens[i].value == 'function' &&
-        tokens[i + 1].kind == _TokKind.ident &&
-        tokens[i + 1].value == name) {
-      return true;
+int _findMatchingBrace(List<_Tok> tokens, int openIdx) {
+  var depth = 0;
+  for (var i = openIdx; i < tokens.length; i++) {
+    if (tokens[i].kind == _TokKind.punct) {
+      if (tokens[i].value == '{') {
+        depth++;
+      } else if (tokens[i].value == '}') {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+int _findMatchingParen(List<_Tok> tokens, int openIdx) {
+  var depth = 0;
+  for (var i = openIdx; i < tokens.length; i++) {
+    if (tokens[i].kind == _TokKind.punct) {
+      if (tokens[i].value == '(') {
+        depth++;
+      } else if (tokens[i].value == ')') {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+bool _isInsideParamList(List<_Tok> tokens, int idx) {
+  var depth = 0;
+  for (var i = idx - 1; i >= 0; i--) {
+    if (tokens[i].kind == _TokKind.punct) {
+      if (tokens[i].value == ')') {
+        depth++;
+      } else if (tokens[i].value == '(') {
+        if (depth == 0) {
+          final closeP = _findMatchingParen(tokens, i);
+          if (closeP >= 0 && closeP + 1 < tokens.length && tokens[closeP + 1].value == '=>') return true;
+          if (i >= 1 && tokens[i - 1].kind == _TokKind.ident && tokens[i - 1].value == 'function') return true;
+          if (i >= 2 && tokens[i - 2].kind == _TokKind.ident && tokens[i - 2].value == 'function') return true;
+          return false;
+        }
+        depth--;
+      }
+    }
+  }
+  return false;
+}
+
+bool _isInsideArrowParamList(List<_Tok> tokens, int idx) {
+  var depth = 0;
+  for (var i = idx - 1; i >= 0; i--) {
+    if (tokens[i].kind == _TokKind.punct) {
+      if (tokens[i].value == ')') {
+        depth++;
+      } else if (tokens[i].value == '(') {
+        if (depth == 0) {
+          final closeP = _findMatchingParen(tokens, i);
+          return closeP >= 0 && closeP + 1 < tokens.length && tokens[closeP + 1].value == '=>';
+        }
+        depth--;
+      }
     }
   }
   return false;
@@ -624,7 +884,20 @@ List<_Tok> _tokenize(String src) {
       out.add(_Tok(_TokKind.number, src.substring(start, i), start));
       continue;
     }
-    // Multi-char operators
+    // Multi-char operators (including `...`, `===`, `!==`, `??=`, `||=`, `&&=`)
+    if (i + 2 < n) {
+      final three = src.substring(i, i + 3);
+      if (three == '...' ||
+          three == '===' ||
+          three == '!==' ||
+          three == '??=' ||
+          three == '||=' ||
+          three == '&&=') {
+        out.add(_Tok(_TokKind.punct, three, i));
+        i += 3;
+        continue;
+      }
+    }
     if (i + 1 < n) {
       final two = src.substring(i, i + 2);
       if (two == '=>' ||
@@ -639,12 +912,9 @@ List<_Tok> _tokenize(String src) {
           two == '++' ||
           two == '--' ||
           two == '+=' ||
-          two == '-=') {
-        if (i + 2 < n && (src.substring(i, i + 3) == '===' || src.substring(i, i + 3) == '!==')) {
-          out.add(_Tok(_TokKind.punct, src.substring(i, i + 3), i));
-          i += 3;
-          continue;
-        }
+          two == '-=' ||
+          two == '*=' ||
+          two == '/=') {
         out.add(_Tok(_TokKind.punct, two, i));
         i += 2;
         continue;
