@@ -465,8 +465,7 @@ class SessionCoordinator {
   Future<T> _withCrossInstanceLock<T>(Future<T> Function() fn) {
     final key = _lockKey;
     final prev = _processQueues[key] ?? Future<void>.value();
-    final completer = Completer<T>();
-    final next = prev.then((_) async {
+    final next = prev.then<T>((_) async {
       await _lockFile.parent.create(recursive: true);
       RandomAccessFile? raf;
       try {
@@ -484,10 +483,7 @@ class SessionCoordinator {
         if (!locked) {
           throw StateError('Unable to acquire cross-process session lock: ${_lockFile.path}');
         }
-        final res = await fn();
-        completer.complete(res);
-      } catch (e, st) {
-        completer.completeError(e, st);
+        return await fn();
       } finally {
         if (raf != null) {
           try {
@@ -499,8 +495,8 @@ class SessionCoordinator {
         }
       }
     });
-    _processQueues[key] = next.catchError((_) {});
-    return completer.future;
+    _processQueues[key] = next.then<void>((_) {}, onError: (_) {});
+    return next;
   }
 
   /// Opens and loads the durable session journal; detects any uncommitted
