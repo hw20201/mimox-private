@@ -125,6 +125,7 @@ class FrozenCompileInput {
 class SemanticPlan {
   const SemanticPlan({
     required this.planId,
+    this.inputRevision = '',
     required this.profileId,
     required this.catalogEpoch,
     required this.catalogRevision,
@@ -141,6 +142,10 @@ class SemanticPlan {
   });
 
   final String planId;
+
+  /// Deterministic SHA-256 digest of all normalized compile-affecting inputs
+  /// (excludes volatile runtime bindings and UI-only metadata; P2-01).
+  final String inputRevision;
   final int profileId;
   final String catalogEpoch;
   final int catalogRevision;
@@ -375,6 +380,7 @@ Future<SemanticPlan> compileSemanticPlan(
   ];
 
   final canonical = _normalizeSemanticConfig(gen.config, gen);
+  final inputRevision = computeCompileInputRevision(input);
   final planId = _computePlanId(
     canonicalConfig: canonical,
     managed: input.genInput.managed,
@@ -384,6 +390,7 @@ Future<SemanticPlan> compileSemanticPlan(
 
   return SemanticPlan(
     planId: planId,
+    inputRevision: inputRevision,
     profileId: input.profileId,
     catalogEpoch: input.catalogEpoch,
     catalogRevision: input.catalogRevision,
@@ -617,6 +624,86 @@ Object? _canonicalizeValue(Object? v) {
   return v;
 }
 
+/// Computes a deterministic SHA-256 revision over ALL normalized compile-affecting
+/// inputs in [input], explicitly excluding volatile runtime bindings (`mixedPort`,
+/// `lanUser`, `lanPassword`) and UI/telemetry state (P2-01).
+String computeCompileInputRevision(FrozenCompileInput input) {
+  final g = input.genInput;
+  final managed = g.managed;
+  final payload = {
+    'planFormatVersion': planFormatVersion,
+    'generatorVersion': planGeneratorVersion,
+    'profileId': input.profileId,
+    'profileName': input.profileName,
+    'catalogEpoch': input.catalogEpoch,
+    'baseExtra': _canonicalizeValue(g.baseExtra),
+    'nodes': [
+      for (final n in g.nodes)
+        {
+          'id': n.id,
+          'displayName': n.displayName,
+          'stale': n.stale,
+          'spec': _canonicalizeValue(n.spec),
+          if (n.xray != null) 'xray': _canonicalizeValue(n.xray),
+        },
+    ],
+    'groups': [
+      for (final grp in g.groups)
+        {
+          'name': grp.name,
+          'spec': _canonicalizeValue(grp.spec),
+          'members': [for (final m in grp.members) _canonicalizeValue(m.toJson())],
+        },
+    ],
+    'additions': [
+      for (final a in g.additions)
+        {
+          'id': a.id,
+          'groupName': a.groupName,
+          'head': a.head,
+          'member': _canonicalizeValue(a.member.toJson()),
+        },
+    ],
+    'rules': g.rules,
+    'prependRules': g.prependRules,
+    'appendRules': g.appendRules,
+    'proxyProviders': _canonicalizeValue(g.proxyProviders),
+    'ruleProviders': _canonicalizeValue(g.ruleProviders),
+    'managed': {
+      'advanced': _canonicalizeValue(managed.advanced),
+      'allowLan': managed.allowLan,
+      'dns': _canonicalizeValue(managed.dns),
+      'dnsForce': managed.dnsForce,
+      'ipv6': managed.ipv6,
+      'mode': managed.mode,
+      'sniffer': managed.sniffer,
+      'tunMtu': managed.tunMtu,
+      'tunStack': managed.tunStack,
+    },
+    'overrides': [
+      for (final o in input.overrides)
+        {
+          'id': o.id,
+          'name': o.name,
+          'kind': o.kind.id,
+          'priority': o.priority,
+          'content': o.content,
+        },
+    ],
+    'nodeEngines': _canonicalizeValue({for (final e in input.nodeEngines.entries) '${e.key}': e.value}),
+    'nodeHasMihomoSpec': _canonicalizeValue({for (final e in input.nodeHasMihomoSpec.entries) '${e.key}': e.value}),
+    'nodeHasXrayOutbound': _canonicalizeValue({for (final e in input.nodeHasXrayOutbound.entries) '${e.key}': e.value}),
+    'nodeTypes': _canonicalizeValue({for (final e in input.nodeTypes.entries) '${e.key}': e.value}),
+    'availability': {
+      'mihomoAvailable': input.availability.mihomoAvailable,
+      'xrayPluginAvailable': input.availability.xrayPluginAvailable,
+      'wgBridgeEnabled': input.availability.wgBridgeEnabled,
+      'versions': _canonicalizeValue(input.availability.versions),
+    },
+  };
+  return 'rev-${sha256.convert(utf8.encode(jsonEncode(payload))).toString()}';
+}
+
 String _computePlanId({
   required Map<String, Object?> canonicalConfig,
   required ManagedSettings managed,
@@ -625,6 +712,7 @@ String _computePlanId({
 }) {
   // Semantic managed fields only (exclude volatile runtime bindings like mixedPort, lanUser, lanPassword).
   final semanticManaged = {
+    'advanced': _canonicalizeValue(managed.advanced),
     'allowLan': managed.allowLan,
     'dns': _canonicalizeValue(managed.dns),
     'dnsForce': managed.dnsForce,

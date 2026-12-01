@@ -38,44 +38,55 @@ extension CustomRepo on ProfileRepo {
     required String content,
     int? profileId,
     bool enabled = true,
-  }) async {
-    final scope = profileId == null ? 'global' : 'profile';
-    if (id != null) {
-      await (db.update(db.overrides)..where((o) => o.id.equals(id))).write(OverridesCompanion(
-        name: Value(name),
-        kind: Value(kind.id),
-        content: Value(content),
-        scope: Value(scope),
-        profileId: Value(profileId),
-        enabled: Value(enabled),
-      ));
-      return id;
-    }
-    final last = await (db.select(db.overrides)
-          ..orderBy([(o) => OrderingTerm.desc(o.priority)])
-          ..limit(1))
-        .getSingleOrNull();
-    return db.into(db.overrides).insert(OverridesCompanion.insert(
-          name: name,
-          scope: scope,
-          profileId: Value(profileId),
-          kind: kind.id,
-          content: content,
-          enabled: Value(enabled),
-          priority: Value((last?.priority ?? 0) + 1),
-        ));
-  }
+  }) =>
+      db.transaction(() async {
+        final scope = profileId == null ? 'global' : 'profile';
+        final int outId;
+        if (id != null) {
+          await (db.update(db.overrides)..where((o) => o.id.equals(id))).write(OverridesCompanion(
+            name: Value(name),
+            kind: Value(kind.id),
+            content: Value(content),
+            scope: Value(scope),
+            profileId: Value(profileId),
+            enabled: Value(enabled),
+          ));
+          outId = id;
+        } else {
+          final last = await (db.select(db.overrides)
+                ..orderBy([(o) => OrderingTerm.desc(o.priority)])
+                ..limit(1))
+              .getSingleOrNull();
+          outId = await db.into(db.overrides).insert(OverridesCompanion.insert(
+                name: name,
+                scope: scope,
+                profileId: Value(profileId),
+                kind: kind.id,
+                content: content,
+                enabled: Value(enabled),
+                priority: Value((last?.priority ?? 0) + 1),
+              ));
+        }
+        await bumpCatalogRevision();
+        return outId;
+      });
 
-  Future<void> setOverrideEnabled(int id, bool on) =>
-      (db.update(db.overrides)..where((o) => o.id.equals(id))).write(OverridesCompanion(enabled: Value(on)));
+  Future<void> setOverrideEnabled(int id, bool on) => db.transaction(() async {
+        await (db.update(db.overrides)..where((o) => o.id.equals(id))).write(OverridesCompanion(enabled: Value(on)));
+        await bumpCatalogRevision();
+      });
 
-  Future<void> deleteOverride(int id) => (db.delete(db.overrides)..where((o) => o.id.equals(id))).go();
+  Future<void> deleteOverride(int id) => db.transaction(() async {
+        final deleted = await (db.delete(db.overrides)..where((o) => o.id.equals(id))).go();
+        if (deleted > 0) await bumpCatalogRevision();
+      });
 
   /// Persists a new order (index = priority).
   Future<void> reorderOverrides(List<int> ids) => db.transaction(() async {
         for (final (i, id) in ids.indexed) {
           await (db.update(db.overrides)..where((o) => o.id.equals(id))).write(OverridesCompanion(priority: Value(i)));
         }
+        if (ids.isNotEmpty) await bumpCatalogRevision();
       });
 
   // ================================================================ user rules (F-RUL-3/4)
@@ -87,35 +98,42 @@ extension CustomRepo on ProfileRepo {
       .get();
 
   /// New rules go before the terminal rule by default (position 'append').
-  Future<int> addUserRule(int? profileId, String raw, {String position = 'append'}) async {
-    final last = await (db.select(db.rules)
-          ..where((r) => r.source.equals('user'))
-          ..orderBy([(r) => OrderingTerm.desc(r.sortOrder)])
-          ..limit(1))
-        .getSingleOrNull();
-    return db.into(db.rules).insert(RulesCompanion.insert(
-          profileId: Value(profileId),
-          source: 'user',
-          position: position,
-          sortOrder: (last?.sortOrder ?? 0) + 1,
-          raw: raw.trim(),
+  Future<int> addUserRule(int? profileId, String raw, {String position = 'append'}) => db.transaction(() async {
+        final last = await (db.select(db.rules)
+              ..where((r) => r.source.equals('user'))
+              ..orderBy([(r) => OrderingTerm.desc(r.sortOrder)])
+              ..limit(1))
+            .getSingleOrNull();
+        final id = await db.into(db.rules).insert(RulesCompanion.insert(
+              profileId: Value(profileId),
+              source: 'user',
+              position: position,
+              sortOrder: (last?.sortOrder ?? 0) + 1,
+              raw: raw.trim(),
+            ));
+        await bumpCatalogRevision();
+        return id;
+      });
+
+  Future<void> updateUserRule(int id, {String? raw, String? position, bool? enabled}) => db.transaction(() async {
+        await (db.update(db.rules)..where((r) => r.id.equals(id) & r.source.equals('user'))).write(RulesCompanion(
+          raw: raw == null ? const Value.absent() : Value(raw.trim()),
+          position: position == null ? const Value.absent() : Value(position),
+          enabled: enabled == null ? const Value.absent() : Value(enabled),
         ));
-  }
+        await bumpCatalogRevision();
+      });
 
-  Future<void> updateUserRule(int id, {String? raw, String? position, bool? enabled}) =>
-      (db.update(db.rules)..where((r) => r.id.equals(id) & r.source.equals('user'))).write(RulesCompanion(
-        raw: raw == null ? const Value.absent() : Value(raw.trim()),
-        position: position == null ? const Value.absent() : Value(position),
-        enabled: enabled == null ? const Value.absent() : Value(enabled),
-      ));
-
-  Future<void> deleteUserRule(int id) =>
-      (db.delete(db.rules)..where((r) => r.id.equals(id) & r.source.equals('user'))).go();
+  Future<void> deleteUserRule(int id) => db.transaction(() async {
+        final deleted = await (db.delete(db.rules)..where((r) => r.id.equals(id) & r.source.equals('user'))).go();
+        if (deleted > 0) await bumpCatalogRevision();
+      });
 
   Future<void> reorderUserRules(List<int> ids) => db.transaction(() async {
         for (final (i, id) in ids.indexed) {
           await (db.update(db.rules)..where((r) => r.id.equals(id))).write(RulesCompanion(sortOrder: Value(i)));
         }
+        if (ids.isNotEmpty) await bumpCatalogRevision();
       });
 
   // ================================================================ local YAML (F-OVR-6, F-IMP-5)
@@ -160,11 +178,17 @@ extension CustomRepo on ProfileRepo {
     return out;
   }
 
-  Future<void> removeAddition(int id) => (db.delete(db.groupAdditions)..where((a) => a.id.equals(id))).go();
+  Future<void> removeAddition(int id) => db.transaction(() async {
+        final deleted = await (db.delete(db.groupAdditions)..where((a) => a.id.equals(id))).go();
+        if (deleted > 0) await bumpCatalogRevision();
+      });
 
   /// Re-anchors an orphaned addition to another group.
-  Future<void> moveAddition(int id, String groupName) => (db.update(db.groupAdditions)..where((a) => a.id.equals(id)))
-      .write(GroupAdditionsCompanion(groupName: Value(groupName), orphaned: const Value(false)));
+  Future<void> moveAddition(int id, String groupName) => db.transaction(() async {
+        await (db.update(db.groupAdditions)..where((a) => a.id.equals(id)))
+            .write(GroupAdditionsCompanion(groupName: Value(groupName), orphaned: const Value(false)));
+        await bumpCatalogRevision();
+      });
 
   /// Every runnable node outside [profileId], grouped by owner, for the picker.
   Future<List<(Profile, List<Node>)>> nodesOutside(int profileId) async {

@@ -81,6 +81,14 @@ class ConfigApplier {
   /// Health-check timeout after start/reload (overrideable in tests for speed).
   Duration healthTimeout = const Duration(seconds: 5);
 
+  /// Revision-keyed semantic plan cache (P2-01): keyed by `(profileId, epoch,
+  /// catalogRevision, inputRevision)` and populated ONLY for pure/rebindable
+  /// plans so stale compilation outputs can never be served.
+  final _planCache = <String, SemanticPlan>{};
+  static const _maxCachedPlans = 16;
+
+  void clearPlanCache() => _planCache.clear();
+
   var _deploySeq = 0;
 
   AppDb get db => repo.db;
@@ -417,11 +425,18 @@ class ConfigApplier {
       nodeTypes: {for (final r in snapshot.rows) r.id: r.type},
     );
 
+    final inputRev = computeCompileInputRevision(frozen);
+    final cacheKey = '$profileId|$catalogEpoch|$catalogRevision|$inputRev';
+    if (!allocateXrayPorts) {
+      final cached = _planCache[cacheKey];
+      if (cached != null) return cached;
+    }
+
     final concreteXray = allocateXrayPorts
         ? await xrayPorts.forNodes([for (final n in snapshot.genInput.nodes) if (n.xray != null) n.id])
         : null;
 
-    return compileSemanticPlan(
+    final compiled = await compileSemanticPlan(
       frozen,
       concreteXrayEndpoints: concreteXray,
       scriptRunner: (js, cfg, name) async {
@@ -429,6 +444,13 @@ class ConfigApplier {
         return ScriptOutcome(config: o.config, logs: o.logs, error: o.error);
       },
     );
+    if (!allocateXrayPorts && compiled.ok && compiled.scriptMode != ScriptCompatMode.compatBound) {
+      if (_planCache.length >= _maxCachedPlans) {
+        _planCache.remove(_planCache.keys.first);
+      }
+      _planCache[cacheKey] = compiled;
+    }
+    return compiled;
   }
 
   /// Steps ①–⑦ without touching the core: generation, the override layer

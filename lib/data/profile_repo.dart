@@ -223,19 +223,20 @@ class ProfileRepo {
   }
 
   /// "Add to the current group" (SPEC §3.4).
-  Future<void> addToGroup(int profileId, String groupName, int nodeId, {bool head = false}) async {
-    final member = jsonEncode(NodeRef(nodeId).toJson());
-    final exists = await (db.select(db.groupAdditions)
-          ..where((a) => a.profileId.equals(profileId) & a.groupName.equals(groupName) & a.member.equals(member)))
-        .getSingleOrNull();
-    if (exists != null) return;
-    await db.into(db.groupAdditions).insert(GroupAdditionsCompanion.insert(
-          profileId: profileId,
-          groupName: groupName,
-          member: member,
-          position: Value(head ? 'head' : 'tail'),
-        ));
-  }
+  Future<void> addToGroup(int profileId, String groupName, int nodeId, {bool head = false}) => db.transaction(() async {
+        final member = jsonEncode(NodeRef(nodeId).toJson());
+        final exists = await (db.select(db.groupAdditions)
+              ..where((a) => a.profileId.equals(profileId) & a.groupName.equals(groupName) & a.member.equals(member)))
+            .getSingleOrNull();
+        if (exists != null) return;
+        await db.into(db.groupAdditions).insert(GroupAdditionsCompanion.insert(
+              profileId: profileId,
+              groupName: groupName,
+              member: member,
+              position: Value(head ? 'head' : 'tail'),
+            ));
+        await bumpCatalogRevision();
+      });
 
   // ================================================================ subscriptions
 
@@ -811,18 +812,26 @@ class ProfileRepo {
   }
 
   /// Takes one node out of the library; an own node itself is kept.
-  Future<void> removeLibraryPick(int nodeId) =>
-      (db.delete(db.libraryPicks)..where((p) => p.nodeId.equals(nodeId))).go();
+  Future<void> removeLibraryPick(int nodeId) => db.transaction(() async {
+        final deleted = await (db.delete(db.libraryPicks)..where((p) => p.nodeId.equals(nodeId))).go();
+        if (deleted > 0) await bumpCatalogRevision();
+      });
 
   /// docs/M3.3.md R6: run the library with one own node only (null = all).
-  Future<void> setSolo(int libraryId, int? nodeId) => (db.update(db.profiles)..where((p) => p.id.equals(libraryId)))
-      .write(ProfilesCompanion(soloNode: Value(nodeId)));
+  Future<void> setSolo(int libraryId, int? nodeId) => db.transaction(() async {
+        final cur = await (db.select(db.profiles)..where((p) => p.id.equals(libraryId))).getSingleOrNull();
+        if (cur?.soloNode == nodeId) return;
+        await (db.update(db.profiles)..where((p) => p.id.equals(libraryId)))
+            .write(ProfilesCompanion(soloNode: Value(nodeId)));
+        await bumpCatalogRevision();
+      });
 
   /// New order of nodes within one list (a subscription or the own nodes).
   Future<void> reorderNodes(List<int> ids) => db.transaction(() async {
         for (final (i, id) in ids.indexed) {
           await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(sortOrder: Value(i)));
         }
+        if (ids.isNotEmpty) await bumpCatalogRevision();
       });
 
   /// Replaces the library's members, in order (M3.4: own nodes included).
@@ -831,6 +840,7 @@ class ProfileRepo {
         for (final (i, id) in nodeIds.indexed) {
           await db.into(db.libraryPicks).insert(LibraryPicksCompanion.insert(nodeId: Value(id), sortOrder: Value(i)));
         }
+        await bumpCatalogRevision();
       });
 
   // ================================================================ generation input
@@ -1120,18 +1130,22 @@ class ProfileRepo {
           final sync = syncMap(await lenderSkeleton(lenderId), await borrowMap(profileId));
           await _writeMap(profileId, lenderId, sync.map);
         }
+        await bumpCatalogRevision();
       });
 
   /// Changes one group of the map (the "组映射" page). `pick` needs nodes.
   Future<void> setBorrowEntry(int profileId, String groupName, BorrowMode mode, {List<int> nodeIds = const []}) async {
     if (mode == BorrowMode.pick && nodeIds.isEmpty) throw StateError(tr('「{0}」至少要选一个节点', [groupName]));
-    await (db.update(db.borrowGroupMap)
-          ..where((m) => m.profileId.equals(profileId) & m.groupName.equals(groupName)))
-        .write(BorrowGroupMapCompanion(
-      mode: Value(mode.id),
-      memberIdsJson: Value(mode == BorrowMode.pick ? jsonEncode(nodeIds) : null),
-      userSet: const Value(true),
-    ));
+    await db.transaction(() async {
+      await (db.update(db.borrowGroupMap)
+            ..where((m) => m.profileId.equals(profileId) & m.groupName.equals(groupName)))
+          .write(BorrowGroupMapCompanion(
+        mode: Value(mode.id),
+        memberIdsJson: Value(mode == BorrowMode.pick ? jsonEncode(nodeIds) : null),
+        userSet: const Value(true),
+      ));
+      await bumpCatalogRevision();
+    });
   }
 
   /// Puts one group back to automatic inference.
@@ -1139,13 +1153,16 @@ class ProfileRepo {
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     final lenderId = int.parse(p.ruleSource!.substring(7));
     final inferred = inferModes(await lenderSkeleton(lenderId));
-    await (db.update(db.borrowGroupMap)
-          ..where((m) => m.profileId.equals(profileId) & m.groupName.equals(groupName)))
-        .write(BorrowGroupMapCompanion(
-      mode: Value((inferred[groupName] ?? BorrowMode.followMain).id),
-      memberIdsJson: const Value(null),
-      userSet: const Value(false),
-    ));
+    await db.transaction(() async {
+      await (db.update(db.borrowGroupMap)
+            ..where((m) => m.profileId.equals(profileId) & m.groupName.equals(groupName)))
+          .write(BorrowGroupMapCompanion(
+        mode: Value((inferred[groupName] ?? BorrowMode.followMain).id),
+        memberIdsJson: const Value(null),
+        userSet: const Value(false),
+      ));
+      await bumpCatalogRevision();
+    });
   }
 
   /// Profiles borrowing from [lenderId].
@@ -1165,6 +1182,7 @@ class ProfileRepo {
         if (sync.added.isNotEmpty) lines.add(tr('「{0}」借用的规则新增组：{1}', [b.name, sync.added.join(tr('、'))]));
         if (sync.removed.isNotEmpty) lines.add(tr('「{0}」借用的规则删除组：{1}', [b.name, sync.removed.join(tr('、'))]));
       }
+      await bumpCatalogRevision();
     });
     return lines;
   }
@@ -1184,6 +1202,7 @@ class ProfileRepo {
           await (db.delete(db.selections)..where((s) => s.member.isIn(refs))).go();
         }
         await (db.delete(db.profiles)..where((p) => p.id.equals(id))).go();
+        await bumpCatalogRevision();
         return [for (final b in borrowers) b.name];
       });
 
@@ -1213,25 +1232,27 @@ class ProfileRepo {
   /// SPEC §3.10: an Xray-only library node is edited as its outbound JSON.
   /// A node mihomo can also run keeps its mihomo spec; this replaces only
   /// what the plugin runs.
-  Future<void> saveXrayOutbound(int id, XrayOutbound o) async {
-    final n = (await node(id))!;
-    final clean = Map<String, Object?>.of(o)..remove('tag');
-    final xrayOnly = n.mihomoSpec == null;
-    final input = NodeInput(xrayOnly ? xraySummary(clean, name: n.upstreamName) : effectiveSpec(n), xray: clean, xrayOnly: xrayOnly);
-    await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
-      xrayOutbound: Value(jsonEncode(clean)),
-      caps: Value(input.caps),
-      type: xrayOnly ? Value(input.spec['type'] as String) : const Value.absent(),
-      fpFull: xrayOnly ? Value(input.fingerprint.full) : const Value.absent(),
-      fpCore: xrayOnly ? Value(input.fingerprint.core) : const Value.absent(),
-    ));
-  }
+  Future<void> saveXrayOutbound(int id, XrayOutbound o) => db.transaction(() async {
+        final n = (await node(id))!;
+        final clean = Map<String, Object?>.of(o)..remove('tag');
+        final xrayOnly = n.mihomoSpec == null;
+        final input = NodeInput(xrayOnly ? xraySummary(clean, name: n.upstreamName) : effectiveSpec(n), xray: clean, xrayOnly: xrayOnly);
+        await (db.update(db.nodes)..where((x) => x.id.equals(id))).write(NodesCompanion(
+          xrayOutbound: Value(jsonEncode(clean)),
+          caps: Value(input.caps),
+          type: xrayOnly ? Value(input.spec['type'] as String) : const Value.absent(),
+          fpFull: xrayOnly ? Value(input.fingerprint.full) : const Value.absent(),
+          fpCore: xrayOnly ? Value(input.fingerprint.core) : const Value.absent(),
+        ));
+        await bumpCatalogRevision();
+      });
 
   Future<void> setRemark(int id, String? remark) => db.transaction(() async {
         final existing = await node(id);
         final nextRemark = (remark == null || remark.trim().isEmpty) ? null : remark.trim();
         await (db.update(db.nodes)..where((n) => n.id.equals(id)))
             .write(NodesCompanion(remark: Value(nextRemark)));
+        await bumpCatalogRevision();
         if (existing == null) return;
         final oldName = (existing.remark ?? existing.upstreamName).trim();
         final newName = (nextRemark ?? existing.upstreamName).trim();
@@ -1331,8 +1352,10 @@ class ProfileRepo {
       });
 
   /// "还原为订阅原始值".
-  Future<void> clearPatch(int id) =>
-      (db.update(db.nodes)..where((n) => n.id.equals(id))).write(const NodesCompanion(userPatch: Value(null)));
+  Future<void> clearPatch(int id) => db.transaction(() async {
+        await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(const NodesCompanion(userPatch: Value(null)));
+        await bumpCatalogRevision();
+      });
 
   /// Deletes nodes and every reference to them (selections, additions, picks).
   Future<void> deleteNodes(List<int> ids) => db.transaction(() async {
@@ -1341,6 +1364,7 @@ class ProfileRepo {
         await (db.delete(db.groupAdditions)..where((a) => a.member.isIn(refs))).go();
         await (db.delete(db.selections)..where((s) => s.member.isIn(refs))).go();
         await (db.delete(db.nodes)..where((n) => n.id.isIn(ids))).go();
+        await bumpCatalogRevision();
       });
 
   /// F-PRX-11 "一键清理": removes the stale nodes of a profile.
@@ -1392,6 +1416,7 @@ class ProfileRepo {
               .write(BorrowGroupMapCompanion(memberIdsJson: Value(jsonEncode(next))));
         }
         await (db.delete(db.nodes)..where((n) => n.id.equals(fromId))).go();
+        await bumpCatalogRevision();
       });
 
   /// Keeps a needs_review node as it is (stays stale, no longer flagged).
@@ -1411,7 +1436,11 @@ class ProfileRepo {
           updateIntervalMin: intervalMin == null ? const Value.absent() : Value(intervalMin),
           useProxyUpdate: useProxy == null ? const Value.absent() : Value(useProxy),
         ));
-        await bumpCatalogRevision();
+        // Only compile-affecting profile identity fields (`name` passed to scripts,
+        // or subscription `url`) bump catalogRevision; fetch schedule metadata does not (P2-01).
+        if (name != null || url != null) {
+          await bumpCatalogRevision();
+        }
       });
 
   /// Subscriptions whose automatic update is due (default every 24 h).
