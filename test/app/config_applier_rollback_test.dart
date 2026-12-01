@@ -77,9 +77,9 @@ void main() {
 
       try {
         final a = await repo.createSubscription(url: 'https://a.example/sub', name: 'A');
-        await repo.applySubscriptionContent(a, const FetchResult(body: _profileYaml.replaceAll('b.example.com', 'a.example.com')));
+        await repo.applySubscriptionContent(a, FetchResult(body: _profileYaml.replaceAll('b.example.com', 'a.example.com')));
         final c = await repo.createSubscription(url: 'https://c.example/sub', name: 'C');
-        await repo.applySubscriptionContent(c, const FetchResult(body: _profileYaml.replaceAll('b.example.com', 'c.example.com')));
+        await repo.applySubscriptionContent(c, FetchResult(body: _profileYaml.replaceAll('b.example.com', 'c.example.com')));
         final b = await repo.createSubscription(url: 'https://b.example/sub', name: 'B');
         await repo.applySubscriptionContent(b, const FetchResult(body: _profileYaml));
 
