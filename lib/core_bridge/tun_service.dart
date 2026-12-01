@@ -260,6 +260,7 @@ class TunService {
       _status(await _call({
         // M6a: the same parameters run the process proxy without TUN.
         'cmd': proxify ? 'proxify' : 'start',
+        if (healthAddr != null || coreInstanceId != null) 'protocol_version': 6,
         'owner': ?owner,
         'lease_id': ?leaseId,
         'deployment_id': ?deploymentId,

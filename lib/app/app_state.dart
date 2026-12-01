@@ -2107,7 +2107,11 @@ class AppState extends ChangeNotifier {
     final dep = activeDeployment;
     final desktop = core is DesktopCore ? core as DesktopCore : null;
     if (desktop != null && dep != null) {
-      desktop.updateHealthMetadata(deploymentId: dep.deploymentId, configHash: dep.contentHash);
+      desktop.updateHealthMetadata(
+        deploymentId: dep.deploymentId,
+        configHash: dep.contentHash,
+        leaseId: session.instanceId,
+      );
     }
     Future<TunStatus> startSvc() => tunService.start(
           corePort: plan.corePort,

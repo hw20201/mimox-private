@@ -101,6 +101,8 @@ func cmdRun(args []string) error {
 	xray := fs.String("xray", "", "Xray plugin executable (default: xray.exe next to mimox-core)")
 	instID := fs.String("instance-id", "", "optional core instance identity for authenticated watchdog")
 	depID := fs.String("deployment-id", "", "optional active deployment id for authenticated watchdog")
+	leaseID := fs.String("lease-id", "", "optional active session lease id for authenticated watchdog")
+	healthListen := fs.String("health-listen", "127.0.0.1:0", "loopback listen address for authenticated /health endpoint")
 	_ = fs.Parse(args)
 	if *xray == "" {
 		*xray = defaultXray()
@@ -117,6 +119,14 @@ func cmdRun(args []string) error {
 	if err != nil {
 		return err
 	}
+
+	// P1-05 / AUD-06: Bind the authenticated loopback health listener BEFORE
+	// starting Mihomo so a listen failure fails cleanly with zero side effects
+	// and NEVER emits READY!
+	healthLn, healthErr := net.Listen("tcp", *healthListen)
+	if healthErr != nil && *instID != "" {
+		return fmt.Errorf("failed to start authenticated health endpoint on %s: %w", *healthListen, healthErr)
+	}
 	if err := engine.Start(engine.Options{
 		HomeDir:        *home,
 		ControllerAddr: addr,
@@ -124,22 +134,24 @@ func cmdRun(args []string) error {
 		AllowConfigTun: *tun,
 		XrayBin:        *xray,
 	}, buf); err != nil {
+		if healthLn != nil {
+			_ = healthLn.Close()
+		}
 		return err
 	}
 
-	// P1-05: Start authenticated loopback health endpoint so mimox-svc watchdog
-	// verifies Bearer secret, instance_id, deployment_id, config_hash, and engine.Running().
 	var metaMu sync.RWMutex
 	curInstID := *instID
 	if curInstID == "" {
 		curInstID = fmt.Sprintf("core-%d", os.Getpid())
 	}
 	curDepID := *depID
+	curLeaseID := *leaseID
 	sum := sha256.Sum256(buf)
 	curCfgHash := hex.EncodeToString(sum[:])
 
-	healthLn, healthErr := net.Listen("tcp", "127.0.0.1:0")
 	var healthSrv *http.Server
+	healthFatal := make(chan error, 1)
 	if healthErr == nil {
 		mux := http.NewServeMux()
 		expectedAuth := "Bearer " + *secret
@@ -155,6 +167,7 @@ func cmdRun(args []string) error {
 				"running":       engine.Running(),
 				"instance_id":   curInstID,
 				"deployment_id": curDepID,
+				"lease_id":      curLeaseID,
 				"config_hash":   curCfgHash,
 				"pid":           os.Getpid(),
 			}
@@ -163,7 +176,11 @@ func cmdRun(args []string) error {
 			_ = json.NewEncoder(w).Encode(payload)
 		})
 		healthSrv = &http.Server{Handler: mux}
-		go func() { _ = healthSrv.Serve(healthLn) }()
+		go func() {
+			if err := healthSrv.Serve(healthLn); err != nil && err != http.ErrServerClosed {
+				healthFatal <- err
+			}
+		}()
 		if *instID != "" {
 			fmt.Printf("HEALTH %s %s\n", healthLn.Addr().String(), curInstID)
 		}
@@ -182,7 +199,7 @@ func cmdRun(args []string) error {
 				fmt.Printf("PONG#%s %d\n", strings.TrimSpace(id), os.Getpid())
 				continue
 			}
-			// "META <deploymentId> <configHash>": update authenticated health metadata (P1-05).
+			// "META <deploymentId> <configHash> [leaseId]": update authenticated health metadata (P1-05 / AUD-06).
 			if rest, ok := strings.CutPrefix(line, "META "); ok {
 				parts := strings.Fields(rest)
 				metaMu.Lock()
@@ -191,6 +208,9 @@ func cmdRun(args []string) error {
 				}
 				if len(parts) >= 2 {
 					curCfgHash = parts[1]
+				}
+				if len(parts) >= 3 {
+					curLeaseID = parts[2]
 				}
 				metaMu.Unlock()
 				continue
@@ -229,6 +249,9 @@ func cmdRun(args []string) error {
 	select {
 	case <-done:
 	case <-sig:
+	case err := <-healthFatal:
+		engine.Stop()
+		return fmt.Errorf("authenticated health endpoint terminated unexpectedly: %w", err)
 	}
 	if healthSrv != nil {
 		_ = healthSrv.Close()

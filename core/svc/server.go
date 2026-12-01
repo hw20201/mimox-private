@@ -29,12 +29,13 @@ type Request struct {
 	DeploymentID string `json:"deployment_id,omitempty"`
 	Generation   int    `json:"generation,omitempty"`
 	Force        bool   `json:"force,omitempty"`
-	// P1-05: authenticated watchdog identity, config digest, and lease TTL.
-	HealthAddr     string `json:"health_addr,omitempty"`
-	HealthSecret   string `json:"health_secret,omitempty"`
-	CoreInstanceID string `json:"core_instance_id,omitempty"`
-	ConfigHash     string `json:"config_hash,omitempty"`
-	LeaseTTLSec    int    `json:"lease_ttl_sec,omitempty"`
+	// P1-05 / AUD-06: authenticated watchdog identity, config digest, lease TTL, and protocol version.
+	ProtocolVersion int    `json:"protocol_version,omitempty"`
+	HealthAddr      string `json:"health_addr,omitempty"`
+	HealthSecret    string `json:"health_secret,omitempty"`
+	CoreInstanceID  string `json:"core_instance_id,omitempty"`
+	ConfigHash      string `json:"config_hash,omitempty"`
+	LeaseTTLSec     int    `json:"lease_ttl_sec,omitempty"`
 }
 
 // Response is one JSON line back.
@@ -71,6 +72,8 @@ type Response struct {
 	CoreInstanceID string `json:"core_instance_id,omitempty"`
 	ConfigHash     string `json:"config_hash,omitempty"`
 	Generation     int    `json:"generation,omitempty"`
+	// AUD-06: explicit watchdog verification mode ("authenticated_health" | "legacy_v5_socks5").
+	AuthMode string `json:"auth_mode,omitempty"`
 }
 
 // HashRules computes a deterministic SHA-256 hex digest of configured process
@@ -143,16 +146,18 @@ type WatchdogTarget struct {
 	ExpectedConfigHash   string
 	LeaseID              string
 	LeaseExpiresAt       time.Time
+	RequireAuthHealth    bool
 }
 
 // CoreHealthPayload is the authenticated JSON response expected from the core's
-// loopback `/health` endpoint (P1-05).
+// loopback `/health` endpoint (P1-05 / AUD-06).
 type CoreHealthPayload struct {
 	OK           bool   `json:"ok"`
 	App          string `json:"app"`
 	Running      bool   `json:"running"`
 	InstanceID   string `json:"instance_id"`
 	DeploymentID string `json:"deployment_id"`
+	LeaseID      string `json:"lease_id,omitempty"`
 	ConfigHash   string `json:"config_hash"`
 	PID          int    `json:"pid,omitempty"`
 	Error        string `json:"error,omitempty"`
@@ -199,11 +204,12 @@ type Handler struct {
 	leaseID        string
 	deploymentID   string
 	generation     int
-	healthAddr     string
-	healthSecret   string
-	coreInstanceID string
-	configHash     string
-	leaseExpiresAt time.Time
+	healthAddr        string
+	healthSecret      string
+	coreInstanceID    string
+	configHash        string
+	requireAuthHealth bool
+	leaseExpiresAt    time.Time
 	stopped        string
 	stopDog        chan struct{}
 }
@@ -270,8 +276,14 @@ func verifySocks5Auth(port int, user, pass string) error {
 }
 
 // VerifyCoreHealth performs authenticated HTTP health & identity verification
-// against the user core's loopback `/health` endpoint (P1-05).
+// against the user core's loopback `/health` endpoint (P1-05 / AUD-06).
 func VerifyCoreHealth(target WatchdogTarget) error {
+	if target.HealthAddr == "" {
+		return errors.New("authenticated health_addr is missing")
+	}
+	if target.HealthSecret == "" {
+		return errors.New("authenticated health_secret is missing")
+	}
 	if !isLoopbackAddr(target.HealthAddr) {
 		return fmt.Errorf("health_addr %q is not loopback", target.HealthAddr)
 	}
@@ -280,9 +292,7 @@ func VerifyCoreHealth(target WatchdogTarget) error {
 	if err != nil {
 		return err
 	}
-	if target.HealthSecret != "" {
-		req.Header.Set("Authorization", "Bearer "+target.HealthSecret)
-	}
+	req.Header.Set("Authorization", "Bearer "+target.HealthSecret)
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("core health unreachable: %w", err)
@@ -316,7 +326,44 @@ func VerifyCoreHealth(target WatchdogTarget) error {
 	if target.ExpectedConfigHash != "" && payload.ConfigHash != target.ExpectedConfigHash {
 		return fmt.Errorf("core config digest mismatch: expected %s, got %s", target.ExpectedConfigHash, payload.ConfigHash)
 	}
+	if target.LeaseID != "" && payload.LeaseID != "" && payload.LeaseID != target.LeaseID {
+		return fmt.Errorf("core session lease mismatch: expected %s, got %s", target.LeaseID, payload.LeaseID)
+	}
 	return nil
+}
+
+// validateAuthHealthRequirement enforces AUD-06: v6 protocol deployments MUST
+// provide full authenticated health endpoint parameters and never silently
+// downgrade to SOCKS5-only probing.
+func validateAuthHealthRequirement(cmd string, r Request) (bool, error) {
+	if r.ProtocolVersion >= 6 {
+		if r.HealthAddr == "" || !isLoopbackAddr(r.HealthAddr) {
+			return false, fmt.Errorf("%s: v6 protocol requires loopback health_addr (no silent downgrade)", cmd)
+		}
+		if r.HealthSecret == "" {
+			return false, fmt.Errorf("%s: v6 protocol requires health_secret (no silent downgrade)", cmd)
+		}
+		if r.CoreInstanceID == "" {
+			return false, fmt.Errorf("%s: v6 protocol requires core_instance_id", cmd)
+		}
+		if r.DeploymentID == "" {
+			return false, fmt.Errorf("%s: v6 protocol requires deployment_id", cmd)
+		}
+		if r.ConfigHash == "" {
+			return false, fmt.Errorf("%s: v6 protocol requires config_hash", cmd)
+		}
+		return true, nil
+	}
+	if r.HealthAddr != "" {
+		if !isLoopbackAddr(r.HealthAddr) {
+			return false, fmt.Errorf("%s: health_addr %q must be loopback", cmd, r.HealthAddr)
+		}
+		if r.HealthSecret == "" {
+			return false, fmt.Errorf("%s: health_secret is required when health_addr is set", cmd)
+		}
+		return true, nil
+	}
+	return false, nil
 }
 
 func defaultDial(port int) error {
@@ -431,6 +478,13 @@ func (h *Handler) Handle(r Request) Response {
 				out.Engine = "ndis"
 			}
 		}
+		if h.req != nil || h.preq != nil {
+			if h.requireAuthHealth {
+				out.AuthMode = "authenticated_health"
+			} else {
+				out.AuthMode = "legacy_v5_socks5"
+			}
+		}
 		if r.Cmd == "status" || r.Cmd == "hello" {
 			out.Capabilities = slices.Clone(ServiceCapabilities)
 			if h.NdisReady != nil {
@@ -465,8 +519,9 @@ func (h *Handler) Handle(r Request) Response {
 		if h.preq != nil {
 			return resp(errors.New("start: the process proxy is running (stop it first)"))
 		}
-		if r.HealthAddr != "" && !isLoopbackAddr(r.HealthAddr) {
-			return resp(fmt.Errorf("start: health_addr %q must be loopback", r.HealthAddr))
+		requireAuth, err := validateAuthHealthRequirement("start", r)
+		if err != nil {
+			return resp(err)
 		}
 		cfg, err := BuildTunConfig(*r.Tun)
 		if err != nil {
@@ -492,6 +547,7 @@ func (h *Handler) Handle(r Request) Response {
 		h.healthSecret = r.HealthSecret
 		h.coreInstanceID = r.CoreInstanceID
 		h.configHash = r.ConfigHash
+		h.requireAuthHealth = requireAuth
 		if r.LeaseTTLSec > 0 {
 			h.leaseExpiresAt = h.now().Add(time.Duration(r.LeaseTTLSec) * time.Second)
 		} else {
@@ -562,8 +618,9 @@ func (h *Handler) Handle(r Request) Response {
 		if r.Tun == nil {
 			return resp(errors.New("proxify: no parameters"))
 		}
-		if r.HealthAddr != "" && !isLoopbackAddr(r.HealthAddr) {
-			return resp(fmt.Errorf("proxify: health_addr %q must be loopback", r.HealthAddr))
+		requireAuth, err := validateAuthHealthRequirement("proxify", r)
+		if err != nil {
+			return resp(err)
 		}
 		if err := r.Tun.Validate(); err != nil {
 			return resp(err)
@@ -592,6 +649,7 @@ func (h *Handler) Handle(r Request) Response {
 		h.healthSecret = r.HealthSecret
 		h.coreInstanceID = r.CoreInstanceID
 		h.configHash = r.ConfigHash
+		h.requireAuthHealth = requireAuth
 		if r.LeaseTTLSec > 0 {
 			h.leaseExpiresAt = h.now().Add(time.Duration(r.LeaseTTLSec) * time.Second)
 		} else {
@@ -634,6 +692,7 @@ func (h *Handler) stopLocked(why string) {
 	h.healthSecret = ""
 	h.coreInstanceID = ""
 	h.configHash = ""
+	h.requireAuthHealth = false
 	h.leaseExpiresAt = time.Time{}
 	h.stopped = why
 }
@@ -650,6 +709,7 @@ func (h *Handler) currentTargetLocked(t TunRequest) WatchdogTarget {
 		ExpectedConfigHash:   h.configHash,
 		LeaseID:              h.leaseID,
 		LeaseExpiresAt:       h.leaseExpiresAt,
+		RequireAuthHealth:    h.requireAuthHealth,
 	}
 }
 
@@ -727,7 +787,8 @@ func (h *Handler) watch(initial WatchdogTarget) {
 	if probe == nil {
 		dial := h.Dial
 		probe = func(target WatchdogTarget) error {
-			if target.HealthAddr != "" {
+			if target.RequireAuthHealth || target.HealthAddr != "" {
+				// AUD-06: Authenticated health verification is mandatory; NEVER silently downgrade to SOCKS5-only!
 				if err := VerifyCoreHealth(target); err != nil {
 					return err
 				}

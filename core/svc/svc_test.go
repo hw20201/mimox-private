@@ -759,3 +759,149 @@ func TestAUD_05_StrictLeaseOwnership(t *testing.T) {
 		}
 	}
 }
+
+// AUD-06: Watchdog authenticated health check MUST NOT silently downgrade;
+// covers v6 validation, endpoint closure, core restart, identity/config/deployment
+// mismatch, SOCKS5-open-but-health-wrong, and explicit v5 vs v6 negotiation.
+func TestAUD_06_WatchdogNoSilentDowngradeAndProtocolNegotiation(t *testing.T) {
+	// Mock SOCKS5 server that ALWAYS authenticates cleanly — proving SOCKS5
+	// reachability alone can NEVER keep a v6 capture alive when health fails!
+	socksLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socksLn.Close()
+	go func() {
+		for {
+			c, err := socksLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				var buf [64]byte
+				_, _ = conn.Read(buf[:])
+				_, _ = conn.Write([]byte{0x05, 0x02})
+				_, _ = conn.Read(buf[:])
+				_, _ = conn.Write([]byte{0x01, 0x00})
+			}(c)
+		}
+	}()
+	socksPort := socksLn.Addr().(*net.TCPAddr).Port
+
+	var mu sync.Mutex
+	payload := CoreHealthPayload{
+		OK:           true,
+		App:          "mimox-core",
+		Running:      true,
+		InstanceID:   "inst-v6-1",
+		DeploymentID: "dep-v6-1",
+		LeaseID:      "lease-v6-1",
+		ConfigHash:   "sha256-v6",
+	}
+	secret := "v6-secret-token"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+secret {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		mu.Lock()
+		p := payload
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(p)
+	}))
+	healthAddr := strings.TrimPrefix(srv.URL, "http://")
+
+	baseReq := okReq()
+	baseReq.CorePort = socksPort
+	validV6 := Request{
+		Cmd:             "start",
+		ProtocolVersion: 6,
+		Tun:             &baseReq,
+		Owner:           "user-v6",
+		LeaseID:         "lease-v6-1",
+		DeploymentID:    "dep-v6-1",
+		Generation:      1,
+		HealthAddr:      healthAddr,
+		HealthSecret:    secret,
+		CoreInstanceID:  "inst-v6-1",
+		ConfigHash:      "sha256-v6",
+	}
+
+	// 1. v6 protocol missing ANY required auth health field MUST be rejected (no silent downgrade!).
+	hNeg := &Handler{Engine: &fakeEngine{}, WatchdogInterval: 25 * time.Millisecond}
+	for name, mutate := range map[string]func(*Request){
+		"missing_health_addr":   func(r *Request) { r.HealthAddr = "" },
+		"missing_health_secret": func(r *Request) { r.HealthSecret = "" },
+		"missing_instance_id":   func(r *Request) { r.CoreInstanceID = "" },
+		"missing_deployment_id": func(r *Request) { r.DeploymentID = "" },
+		"missing_config_hash":   func(r *Request) { r.ConfigHash = "" },
+	} {
+		bad := validV6
+		mutate(&bad)
+		if res := hNeg.Handle(bad); res.OK {
+			t.Fatalf("v6 %s MUST be rejected without silent downgrade: %+v", name, res)
+		}
+	}
+
+	// 2. Explicit v5 legacy protocol reports AuthMode="legacy_v5_socks5" vs v6 "authenticated_health".
+	hV5 := &Handler{Engine: &fakeEngine{}, WatchdogInterval: time.Hour}
+	rV5 := hV5.Handle(Request{Cmd: "start", ProtocolVersion: 5, Tun: &baseReq})
+	if !rV5.OK || rV5.AuthMode != "legacy_v5_socks5" {
+		t.Fatalf("v5 negotiation should report legacy_v5_socks5: %+v", rV5)
+	}
+	hV5.Handle(Request{Cmd: "stop"})
+
+	// 3. v6 authenticated start reports AuthMode="authenticated_health" and passes while healthy.
+	hV6 := &Handler{Engine: &fakeEngine{}, WatchdogInterval: 25 * time.Millisecond}
+	rV6 := hV6.Handle(validV6)
+	if !rV6.OK || rV6.AuthMode != "authenticated_health" {
+		t.Fatalf("v6 start failed or wrong auth mode: %+v", rV6)
+	}
+	time.Sleep(120 * time.Millisecond)
+	if st := hV6.Handle(Request{Cmd: "status"}); !st.Running {
+		t.Fatalf("healthy v6 core unexpectedly stopped: %+v", st)
+	}
+
+	waitStopped := func(t *testing.T, h *Handler, substr string) {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			st := h.Handle(Request{Cmd: "status"})
+			if !st.Running {
+				if !strings.Contains(st.Stopped, substr) {
+					t.Fatalf("expected stopped containing %q, got %q", substr, st.Stopped)
+				}
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("watchdog failed to stop TUN (expected %q)", substr)
+	}
+
+	// 4. Core restarts (InstanceID changes) while SOCKS5 stays open -> MUST stop!
+	mu.Lock()
+	payload.InstanceID = "inst-v6-restarted-2"
+	mu.Unlock()
+	waitStopped(t, hV6, "core instance mismatch")
+
+	// 5. LeaseID mismatch on /health while SOCKS5 stays open -> MUST stop!
+	mu.Lock()
+	payload.InstanceID = "inst-v6-1"
+	payload.LeaseID = "lease-other"
+	mu.Unlock()
+	hLease := &Handler{Engine: &fakeEngine{}, WatchdogInterval: 25 * time.Millisecond}
+	hLease.Handle(validV6)
+	waitStopped(t, hLease, "session lease mismatch")
+
+	// 6. Health endpoint unexpectedly closes while SOCKS5 stays open -> MUST stop (never downgrade to SOCKS5)!
+	mu.Lock()
+	payload.LeaseID = "lease-v6-1"
+	mu.Unlock()
+	hClose := &Handler{Engine: &fakeEngine{}, WatchdogInterval: 25 * time.Millisecond}
+	if r := hClose.Handle(validV6); !r.OK {
+		t.Fatalf("start failed: %+v", r)
+	}
+	srv.Close()
+	waitStopped(t, hClose, "core health unreachable")
+}

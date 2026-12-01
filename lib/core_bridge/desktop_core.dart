@@ -25,11 +25,16 @@ class DesktopCore extends CoreController {
   /// Bearer secret protecting [healthAddr] (P1-05).
   String? get healthSecret => _endpoint?.secret;
 
-  /// Updates the active deployment ID & config digest advertised on `/health` (P1-05).
-  void updateHealthMetadata({required String deploymentId, required String configHash}) {
+  /// Updates the active deployment ID, config digest, and optional session lease
+  /// advertised on `/health` (P1-05 / AUD-06).
+  void updateHealthMetadata({required String deploymentId, required String configHash, String? leaseId}) {
     final p = _proc;
     if (p == null) return;
-    p.stdin.writeln('META $deploymentId $configHash');
+    if (leaseId != null && leaseId.isNotEmpty) {
+      p.stdin.writeln('META $deploymentId $configHash $leaseId');
+    } else {
+      p.stdin.writeln('META $deploymentId $configHash');
+    }
   }
   // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
   /// Reloads waiting for their reply, by request id (review 0.7.5 #9).
@@ -135,6 +140,10 @@ class DesktopCore extends CoreController {
       }));
 
       final addr = await ready.future.timeout(const Duration(seconds: 15));
+      if (_healthAddr == null || _healthAddr!.isEmpty) {
+        // AUD-06: never accept a core that failed to advertise its authenticated health endpoint!
+        throw StateError('core started without authenticated health endpoint');
+      }
       final i = addr.lastIndexOf(':');
       _endpoint = TcpEndpoint(addr.substring(0, i), int.parse(addr.substring(i + 1)), secret);
       _instanceId ??= instId;
