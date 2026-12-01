@@ -69,8 +69,23 @@ jobs:
       - run: flutter pub get
       - name: Compile Android Kotlin & Run Unit Tests
         working-directory: android
-        run: gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon
+        run: |
+          for attempt in 1 2 3 4; do
+            if gradle :app:compileDebugKotlin :app:testDebugUnitTest --no-daemon; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed (possibly transient native-asset download); retrying..."
+            sleep 5
+          done
+          exit 1
       - name: Assemble Android Debug APK
         working-directory: android
         run: |
-          gradle :app:assembleDebug --no-daemon || (sleep 5 && gradle :app:assembleDebug --no-daemon)
+          for attempt in 1 2 3; do
+            if gradle :app:assembleDebug --no-daemon; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying..."
+            sleep 5
+          done
+          exit 1
