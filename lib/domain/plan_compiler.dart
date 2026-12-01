@@ -6,6 +6,7 @@ import '../l10n/l10n.dart';
 import 'engine_capabilities.dart';
 import 'generator.dart';
 import 'overrides.dart';
+import 'script_purity.dart';
 import 'xray.dart';
 import 'yaml_writer.dart';
 
@@ -209,13 +210,6 @@ class SemanticDiff {
   bool get equivalent => differences.isEmpty;
 }
 
-/// Heuristic + structural detector for scripts that inspect or depend on
-/// runtime-bound fields (`mixed-port`, Xray loopback socks port/credentials,
-/// `authentication`, or `Date`/`Math.random`) (DATA-04).
-final _runtimeBoundScriptPattern = RegExp(
-  r"""mixed-port|socks-port|authentication|127\.0\.0\.1|x-mimox-xray|Date\.now|new\s+Date|Math\.random""",
-);
-
 /// Compiles a [FrozenCompileInput] into a deterministic [SemanticPlan].
 ///
 /// For any identical semantic input, [SemanticPlan.planId] is identical across
@@ -301,16 +295,29 @@ Future<SemanticPlan> compileSemanticPlan(
   if (gen.ok && input.overrides.isNotEmpty) {
     final scripts = input.overrides.where((o) => o.kind == OverrideKind.script).toList();
     if (scripts.isNotEmpty) {
-      final observesRuntime = scripts.any((s) => _runtimeBoundScriptPattern.hasMatch(s.content));
-      scriptMode = observesRuntime ? ScriptCompatMode.compatBound : ScriptCompatMode.pureRebindable;
-      if (observesRuntime) {
+      ScriptPurity worstPurity = ScriptPurity.provenPure;
+      final purityReasons = <String>[];
+      for (final s in scripts) {
+        final report = analyzeScriptPurity(s.content);
+        if (report.purity == ScriptPurity.violatesPurity) {
+          worstPurity = ScriptPurity.violatesPurity;
+          purityReasons.addAll(report.reasons);
+        } else if (report.purity == ScriptPurity.unprovable && worstPurity != ScriptPurity.violatesPurity) {
+          worstPurity = ScriptPurity.unprovable;
+          purityReasons.addAll(report.reasons);
+        }
+      }
+      scriptMode = worstPurity == ScriptPurity.provenPure
+          ? ScriptCompatMode.pureRebindable
+          : ScriptCompatMode.compatBound;
+      if (worstPurity != ScriptPurity.provenPure) {
         previewDiffReason = tr('脚本覆写读取了运行期绑定字段或时间状态，将走绑定兼容路径并在部署时校验');
         diagnostics.add(PlanDiagnostic(
           severity: 'info',
           layer: tr('覆写'),
-          code: 'SCRIPT_COMPAT_BOUND',
+          code: worstPurity == ScriptPurity.violatesPurity ? 'SCRIPT_COMPAT_BOUND' : 'SCRIPT_UNPROVABLE_COMPAT',
           field: 'overrides',
-          message: previewDiffReason,
+          message: purityReasons.isEmpty ? previewDiffReason : '$previewDiffReason (${purityReasons.first})',
         ));
       }
     }
