@@ -43,12 +43,14 @@ class _StubCore extends CoreController {
     String? expectedInstanceId,
     String? expectedDeploymentId,
     String? expectedConfigHash,
+    int? expectedGeneration,
   }) async {
     if (!healthy) return (healthy: false, error: healthError ?? 'unhealthy');
     return super.verifyHealth(
       expectedInstanceId: expectedInstanceId,
       expectedDeploymentId: expectedDeploymentId,
       expectedConfigHash: expectedConfigHash,
+      expectedGeneration: expectedGeneration,
     );
   }
 
@@ -95,6 +97,18 @@ class _StubTunService extends TunService {
 
   @override
   Future<TunStatus> status() async => currentStatus;
+
+  @override
+  Future<TunStatus> renew({
+    String? owner,
+    String? leaseId,
+    String? deploymentId,
+    int? generation,
+    String? coreInstanceId,
+    String? configHash,
+    int leaseTtlSec = 60,
+  }) async =>
+      currentStatus;
 
   @override
   Future<TunStatus> stop({String? owner, String? leaseId, int? generation}) async {
@@ -195,6 +209,9 @@ void main() {
         owner: 'default',
         leaseId: 'lease-1',
         deploymentId: 'dep-1',
+        coreInstanceId: 'inst-1',
+        configHash: sampleHash,
+        generation: 1,
         stack: 'mixed',
         ipv6: false,
         rules: 1,
@@ -455,6 +472,9 @@ void main() {
           owner: 'default',
           leaseId: 'lease-1',
           deploymentId: 'dep-1',
+          coreInstanceId: 'inst-1',
+          configHash: sampleHash,
+          generation: 1,
           stack: 'mixed',
           rules: 1,
           rulesHash: hashRuleB,

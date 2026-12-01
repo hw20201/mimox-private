@@ -48,6 +48,8 @@ object CoreProtocol {
     const val MSG_CLEAR_SNAPSHOT = 24
     // F4-01: explicit synchronous initial state / health identity query.
     const val MSG_GET_STATE = 25
+    // F4-07: update active deploymentId & configHash on reload/rollback.
+    const val MSG_UPDATE_IDENTITY = 26
     const val KEY_IN = "in"
     const val KEY_OUT = "out"
     const val REPLY_OFFSET = 100

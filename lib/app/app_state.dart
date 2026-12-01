@@ -799,6 +799,14 @@ class AppState extends ChangeNotifier {
           final depOk = tunStatus.deploymentId != null &&
               tunStatus.deploymentId!.isNotEmpty &&
               tunStatus.deploymentId == rec.deploymentId;
+          final coreInstOk = (rec.coreInstanceId == null || rec.coreInstanceId!.isEmpty) ||
+              (tunStatus.coreInstanceId != null &&
+                  tunStatus.coreInstanceId!.isNotEmpty &&
+                  tunStatus.coreInstanceId == rec.coreInstanceId);
+          final cfgHashOk = tunStatus.configHash != null &&
+              tunStatus.configHash!.isNotEmpty &&
+              tunStatus.configHash == rec.contentHash;
+          final genOk = tunStatus.generation > 0;
           final ownerOk = rec.tunOwner != null &&
               rec.tunOwner!.isNotEmpty &&
               tunStatus.owner != null &&
@@ -822,6 +830,18 @@ class AppState extends ChangeNotifier {
             identityFailed = true;
             mismatches.add('TUN deploymentId mismatch (${tunStatus.deploymentId} != ${rec.deploymentId})');
           }
+          if (!coreInstOk) {
+            identityFailed = true;
+            mismatches.add('TUN coreInstanceId mismatch (${tunStatus.coreInstanceId} != ${rec.coreInstanceId})');
+          }
+          if (!cfgHashOk) {
+            identityFailed = true;
+            mismatches.add('TUN configHash mismatch (${tunStatus.configHash} != ${rec.contentHash})');
+          }
+          if (!genOk) {
+            identityFailed = true;
+            mismatches.add('TUN generation missing or zero (${tunStatus.generation})');
+          }
           if (!ownerOk) {
             ownershipUnknown = true;
             mismatches.add('TUN owner mismatch (${tunStatus.owner} != ${rec.tunOwner})');
@@ -837,7 +857,17 @@ class AppState extends ChangeNotifier {
             mismatches.add('process filter rule hash mismatch (${tunStatus.rulesHash} != ${rec.processFilterHash})');
           }
 
-          if (modeOk && depOk && ownerOk && leaseOk && stackOk && ipv6Ok && rulesCountOk && rulesHashOk) {
+          if (modeOk &&
+              depOk &&
+              coreInstOk &&
+              cfgHashOk &&
+              genOk &&
+              ownerOk &&
+              leaseOk &&
+              stackOk &&
+              ipv6Ok &&
+              rulesCountOk &&
+              rulesHashOk) {
             takeoverFact = const ResourceFact(
               resource: 'takeover',
               requested: true,
@@ -2039,6 +2069,7 @@ class AppState extends ChangeNotifier {
                 httpProxyPort: settings.vpnHttpProxy ? settings.mixedPort : 0,
                 deploymentId: pendingDeployId,
                 configHash: sha256.convert(utf8.encode(yaml)).toString(),
+                leaseId: session.instanceId,
               )
           : null,
       extraListeners: plan?.listeners ?? const [],
@@ -2076,9 +2107,14 @@ class AppState extends ChangeNotifier {
             ),
       ];
       if (wasRunning && rb != null && rb.succeeded && prevDeployment != null) {
-        // Exact previous deployment A verified healthy again: re-persist A cleanly!
+        // Exact previous deployment A verified healthy again: re-sync core identity & re-persist A cleanly!
         activeDeployment = prevDeployment;
         gen = prevDeployment.gen;
+        await core.syncDeploymentIdentity(
+          deploymentId: prevDeployment.deploymentId,
+          configHash: prevDeployment.contentHash,
+          leaseId: session.instanceId,
+        );
         final rolledBackRecord = PersistedDeploymentRecord(
           deploymentId: prevDeployment.deploymentId,
           planId: prevDeployment.planId,
@@ -2244,9 +2280,15 @@ class AppState extends ChangeNotifier {
     if (out.deployment != null) {
       activeDeployment = out.deployment;
     }
-    // Phase 3: Verifying — verify core + sysproxy + TUN before entering Active (audit §6 / P1-01).
+    // Phase 3: Verifying — sync core deployment identity (even when TUN is OFF, F4-07),
+    // then verify core + sysproxy + TUN before entering Active (audit §6 / P1-01).
     final dep = activeDeployment;
     if (dep != null) {
+      await core.syncDeploymentIdentity(
+        deploymentId: dep.deploymentId,
+        configHash: dep.contentHash,
+        leaseId: session.instanceId,
+      );
       final verifyingRecord = PersistedDeploymentRecord(
         deploymentId: dep.deploymentId,
         planId: dep.planId,

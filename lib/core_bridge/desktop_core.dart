@@ -18,6 +18,9 @@ class DesktopCore extends CoreController {
   TcpEndpoint? _endpoint;
   String? _instanceId;
   String? _healthAddr;
+  String? _activeDeploymentId;
+  String? _activeConfigHash;
+  String? _activeLeaseId;
 
   /// Authenticated loopback health address advertised by `mimox-core` (P1-05).
   String? get healthAddr => _healthAddr;
@@ -25,9 +28,22 @@ class DesktopCore extends CoreController {
   /// Bearer secret protecting [healthAddr] (P1-05).
   String? get healthSecret => _endpoint?.secret;
 
+  @override
+  String? get activeDeploymentId => _activeDeploymentId;
+
+  @override
+  String? get activeConfigHash => _activeConfigHash;
+
+  String? get activeLeaseId => _activeLeaseId;
+
   /// Updates the active deployment ID, config digest, and optional session lease
-  /// advertised on `/health` (P1-05 / AUD-06).
+  /// advertised on `/health` (P1-05 / AUD-06 / F4-07).
   void updateHealthMetadata({required String deploymentId, required String configHash, String? leaseId}) {
+    _activeDeploymentId = deploymentId;
+    _activeConfigHash = configHash;
+    if (leaseId != null && leaseId.isNotEmpty) {
+      _activeLeaseId = leaseId;
+    }
     final p = _proc;
     if (p == null) return;
     if (leaseId != null && leaseId.isNotEmpty) {
@@ -35,6 +51,15 @@ class DesktopCore extends CoreController {
     } else {
       p.stdin.writeln('META $deploymentId $configHash');
     }
+  }
+
+  @override
+  Future<void> syncDeploymentIdentity({
+    required String deploymentId,
+    required String configHash,
+    String? leaseId,
+  }) async {
+    updateHealthMetadata(deploymentId: deploymentId, configHash: configHash, leaseId: leaseId);
   }
   // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
   /// Reloads waiting for their reply, by request id (review 0.7.5 #9).
@@ -92,10 +117,25 @@ class DesktopCore extends CoreController {
       final secret = _randomSecret();
       final instId = 'desktop-${DateTime.now().millisecondsSinceEpoch}-${secret.substring(0, 8)}';
       final proc = await Process.start(_coreExe(), [
-        'run', '-home', home.path, '-config', cfg.path, '-controller', '127.0.0.1:0', '-secret', secret, '-instance-id', instId,
+        'run',
+        '-home',
+        home.path,
+        '-config',
+        cfg.path,
+        '-controller',
+        '127.0.0.1:0',
+        '-secret',
+        secret,
+        '-instance-id',
+        instId,
+        if (req.deploymentId != null && req.deploymentId!.isNotEmpty) ...['-deployment-id', req.deploymentId!],
+        if (req.leaseId != null && req.leaseId!.isNotEmpty) ...['-lease-id', req.leaseId!],
       ]);
       _proc = proc;
       _healthAddr = null;
+      _activeDeploymentId = req.deploymentId;
+      _activeConfigHash = req.configHash;
+      _activeLeaseId = req.leaseId;
 
       final ready = Completer<String>();
       final stderrTail = <String>[];
@@ -128,6 +168,9 @@ class DesktopCore extends CoreController {
         _endpoint = null;
         _instanceId = null;
         _healthAddr = null;
+        _activeDeploymentId = null;
+        _activeConfigHash = null;
+        _activeLeaseId = null;
         if (!ready.isCompleted) ready.completeError('core exited with code $code');
         // Reloads still waiting belong to this process: answer them now, so
         // the next process's first reply is not taken by one of them
@@ -195,6 +238,7 @@ class DesktopCore extends CoreController {
     String? expectedInstanceId,
     String? expectedDeploymentId,
     String? expectedConfigHash,
+    int? expectedGeneration,
   }) async {
     if (!isRunning) return (healthy: false, error: 'desktop core is not running');
     final addr = _healthAddr;
@@ -202,9 +246,29 @@ class DesktopCore extends CoreController {
     if (addr == null || addr.isEmpty || secret == null || secret.isEmpty) {
       return (healthy: false, error: 'core health endpoint unavailable');
     }
+    return verifyHealthEndpoint(
+      healthAddr: addr,
+      secret: secret,
+      expectedInstanceId: expectedInstanceId,
+      expectedDeploymentId: expectedDeploymentId,
+      expectedConfigHash: expectedConfigHash,
+    );
+  }
+
+  /// Queries a `mimox-core` loopback `/health` endpoint with bearer auth and
+  /// strictly validates app, ok/running, instance_id, deployment_id,
+  /// config_hash, and optional lease_id (AUD-06 / F4-07).
+  static Future<({bool healthy, String? error})> verifyHealthEndpoint({
+    required String healthAddr,
+    required String secret,
+    String? expectedInstanceId,
+    String? expectedDeploymentId,
+    String? expectedConfigHash,
+    String? expectedLeaseId,
+  }) async {
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 2);
     try {
-      final uri = Uri.parse('http://$addr/health');
+      final uri = Uri.parse('http://$healthAddr/health');
       final req = await client.getUrl(uri).timeout(const Duration(seconds: 2));
       req.headers.set('Authorization', 'Bearer $secret');
       final resp = await req.close().timeout(const Duration(seconds: 2));
@@ -221,14 +285,26 @@ class DesktopCore extends CoreController {
       final gotInst = raw['instance_id'] as String?;
       final gotDep = raw['deployment_id'] as String?;
       final gotHash = raw['config_hash'] as String?;
-      if (expectedInstanceId != null && expectedInstanceId.isNotEmpty && gotInst != expectedInstanceId) {
-        return (healthy: false, error: 'health instance mismatch ($gotInst != $expectedInstanceId)');
+      final gotLease = raw['lease_id'] as String?;
+      if (expectedInstanceId != null && expectedInstanceId.isNotEmpty) {
+        if (gotInst == null || gotInst.isEmpty || gotInst != expectedInstanceId) {
+          return (healthy: false, error: 'health instance mismatch ($gotInst != $expectedInstanceId)');
+        }
       }
-      if (expectedDeploymentId != null && expectedDeploymentId.isNotEmpty && gotDep != expectedDeploymentId) {
-        return (healthy: false, error: 'health deployment mismatch ($gotDep != $expectedDeploymentId)');
+      if (expectedDeploymentId != null && expectedDeploymentId.isNotEmpty) {
+        if (gotDep == null || gotDep.isEmpty || gotDep != expectedDeploymentId) {
+          return (healthy: false, error: 'health deployment mismatch ($gotDep != $expectedDeploymentId)');
+        }
       }
-      if (expectedConfigHash != null && expectedConfigHash.isNotEmpty && gotHash != expectedConfigHash) {
-        return (healthy: false, error: 'health config hash mismatch');
+      if (expectedConfigHash != null && expectedConfigHash.isNotEmpty) {
+        if (gotHash == null || gotHash.isEmpty || gotHash != expectedConfigHash) {
+          return (healthy: false, error: 'health config hash mismatch ($gotHash != $expectedConfigHash)');
+        }
+      }
+      if (expectedLeaseId != null && expectedLeaseId.isNotEmpty) {
+        if (gotLease == null || gotLease.isEmpty || gotLease != expectedLeaseId) {
+          return (healthy: false, error: 'health lease mismatch ($gotLease != $expectedLeaseId)');
+        }
       }
       return (healthy: true, error: null);
     } catch (e) {

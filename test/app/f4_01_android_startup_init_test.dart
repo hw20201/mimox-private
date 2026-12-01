@@ -140,7 +140,8 @@ void main() {
         state.dispose();
       });
 
-      expect(queryCount, 1, reason: 'AppState must actively query native initial state before reconciliation');
+      expect(queryCount, greaterThanOrEqualTo(1),
+          reason: 'AppState must actively query native initial state before reconciliation');
       expect(core.isRunning, isTrue);
       expect(core.lifecycleState, CoreLifecycleState.running);
       expect(state.runtimeFacts.deploymentPhase, DeploymentPhase.active);

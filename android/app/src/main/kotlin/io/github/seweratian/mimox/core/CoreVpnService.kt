@@ -54,9 +54,29 @@ class CoreVpnService : VpnService() {
             CoreProtocol.MSG_STOP -> handleStopRequest(msg)
             CoreProtocol.MSG_CLEAR_SNAPSHOT -> handleClearSnapshotRequest(msg)
             CoreProtocol.MSG_GET_STATE -> handleGetStateRequest(msg)
+            CoreProtocol.MSG_UPDATE_IDENTITY -> handleUpdateIdentityRequest(msg)
         }
         true
     })
+
+    /**
+     * F4-07: updates the running core's advertised deploymentId & configHash on
+     * hot reload / rollback and notifies bound clients.
+     */
+    private fun handleUpdateIdentityRequest(msg: Message) {
+        val reqId = msg.data.getInt(CoreProtocol.KEY_REQ_ID)
+        val replyTo = msg.replyTo
+        if (state != State.RUNNING) {
+            sendReply(replyTo, CoreProtocol.MSG_UPDATE_IDENTITY, reqId, "core is not running")
+            return
+        }
+        val nextDep = msg.data.getString(CoreProtocol.KEY_DEPLOYMENT_ID)
+        val nextHash = msg.data.getString(CoreProtocol.KEY_CONFIG_HASH)
+        if (!nextDep.isNullOrEmpty()) deploymentId = nextDep
+        if (!nextHash.isNullOrEmpty()) configHash = nextHash
+        clients.toList().forEach { pushState(it) }
+        sendReply(replyTo, CoreProtocol.MSG_UPDATE_IDENTITY, reqId, null)
+    }
 
     /**
      * F4-01 / F4-07: replies with a full authoritative state & identity snapshot

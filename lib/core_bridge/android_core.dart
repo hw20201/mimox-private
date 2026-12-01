@@ -80,8 +80,8 @@ class AndroidCore extends CoreController {
       _hostGeneration = incomingGen;
     }
     if (state == CoreState.running && !revoked) {
-      hostDeploymentId = depId ?? hostDeploymentId;
-      hostConfigHash = cfgHash ?? hostConfigHash;
+      hostDeploymentId = isSnapshot ? depId : (depId ?? hostDeploymentId);
+      hostConfigHash = isSnapshot ? cfgHash : (cfgHash ?? hostConfigHash);
     } else if (state == CoreState.idle || revoked) {
       hostDeploymentId = null;
       hostConfigHash = null;
@@ -232,6 +232,79 @@ class AndroidCore extends CoreController {
     } on PlatformException catch (e) {
       return {'error': e.message ?? e.code};
     }
+  }
+
+  @override
+  Future<void> syncDeploymentIdentity({
+    required String deploymentId,
+    required String configHash,
+    String? leaseId,
+  }) async {
+    if (!_running) return;
+    try {
+      final err = await _method.invokeMethod<Object?>('updateDeploymentIdentity', {
+        'deploymentId': deploymentId,
+        'configHash': configHash,
+      });
+      if (err == null) {
+        hostDeploymentId = deploymentId;
+        hostConfigHash = configHash;
+      }
+    } on MissingPluginException {
+      // Test or older stub without updateDeploymentIdentity channel method.
+    }
+  }
+
+  /// Actively queries `:core` over [initializeState] and strictly verifies
+  /// running state, instanceId, deploymentId, configHash, and generation (F4-07).
+  /// Never returns healthy when any requested identity field is missing or mismatched.
+  @override
+  Future<({bool healthy, String? error})> verifyHealth({
+    String? expectedInstanceId,
+    String? expectedDeploymentId,
+    String? expectedConfigHash,
+    int? expectedGeneration,
+  }) async {
+    final st = await initializeState(timeout: const Duration(seconds: 3));
+    if (!st.initialized || st.state != CoreState.running || st.revoked) {
+      return (
+        healthy: false,
+        error: st.error ?? 'android core not confirmed running (state=${st.state.name}, revoked=${st.revoked})',
+      );
+    }
+    if (expectedInstanceId != null && expectedInstanceId.isNotEmpty) {
+      if (st.instanceId == null || st.instanceId!.isEmpty || st.instanceId != expectedInstanceId) {
+        return (
+          healthy: false,
+          error: 'android core instance mismatch (expected $expectedInstanceId, got ${st.instanceId})',
+        );
+      }
+    }
+    if (expectedDeploymentId != null && expectedDeploymentId.isNotEmpty) {
+      if (st.deploymentId == null || st.deploymentId!.isEmpty || st.deploymentId != expectedDeploymentId) {
+        return (
+          healthy: false,
+          error: 'android core deployment mismatch (expected $expectedDeploymentId, got ${st.deploymentId})',
+        );
+      }
+    }
+    if (expectedConfigHash != null && expectedConfigHash.isNotEmpty) {
+      if (st.configHash == null || st.configHash!.isEmpty || st.configHash != expectedConfigHash) {
+        return (
+          healthy: false,
+          error: 'android core config hash mismatch (expected $expectedConfigHash, got ${st.configHash})',
+        );
+      }
+    }
+    if (expectedGeneration != null && expectedGeneration > 0) {
+      if (st.generation == null || st.generation! < expectedGeneration) {
+        return (
+          healthy: false,
+          error: 'android core generation stale (expected >= $expectedGeneration, got ${st.generation})',
+        );
+      }
+    }
+    return (healthy: true, error: null);
   }
 
   @override

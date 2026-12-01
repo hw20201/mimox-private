@@ -61,6 +61,7 @@ class StartRequest {
     this.httpProxyPort = 0,
     this.deploymentId,
     this.configHash,
+    this.leaseId,
   });
   final int mtu;
   final bool ipv6;
@@ -74,6 +75,7 @@ class StartRequest {
   final List<String> apps;
   final String? deploymentId;
   final String? configHash;
+  final String? leaseId;
 }
 
 class InstalledApp {
@@ -141,18 +143,45 @@ abstract class CoreController {
         : CoreStatus.idle;
   }
 
+  /// Synchronizes the running core's advertised deployment identity, config
+  /// digest, and optional lease ID on start, reload, or rollback — even when
+  /// desktop TUN/proxify is disabled (F4-07).
+  Future<void> syncDeploymentIdentity({
+    required String deploymentId,
+    required String configHash,
+    String? leaseId,
+  }) async {}
+
   /// Verifies that the currently running core instance is healthy and matches
-  /// the expected identity, deployment ID, and config digest (AUD-01 / AUD-06).
+  /// the expected identity, deployment ID, config digest, and generation
+  /// (AUD-01 / AUD-06 / F4-07).
   Future<({bool healthy, String? error})> verifyHealth({
     String? expectedInstanceId,
     String? expectedDeploymentId,
     String? expectedConfigHash,
+    int? expectedGeneration,
   }) async {
     if (!isRunning) return (healthy: false, error: 'core is not running');
     if (expectedInstanceId != null && expectedInstanceId.isNotEmpty) {
       if (instanceId == null || instanceId != expectedInstanceId) {
         return (healthy: false, error: 'core instance mismatch (expected $expectedInstanceId, got $instanceId)');
       }
+    }
+    if (expectedDeploymentId != null && expectedDeploymentId.isNotEmpty && activeDeploymentId != null) {
+      if (activeDeploymentId != expectedDeploymentId) {
+        return (
+          healthy: false,
+          error: 'core deployment mismatch (expected $expectedDeploymentId, got $activeDeploymentId)',
+        );
+      }
+    }
+    if (expectedConfigHash != null && expectedConfigHash.isNotEmpty && activeConfigHash != null) {
+      if (activeConfigHash != expectedConfigHash) {
+        return (healthy: false, error: 'core config hash mismatch');
+      }
+    }
+    if (expectedGeneration != null && expectedGeneration > 0 && hostGeneration > 0 && hostGeneration < expectedGeneration) {
+      return (healthy: false, error: 'core generation stale ($hostGeneration < $expectedGeneration)');
     }
     return (healthy: true, error: null);
   }

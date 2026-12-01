@@ -316,6 +316,7 @@ class MainActivity : FlutterActivity() {
             // Both write the YAML to run/candidate.yaml and return the core's error, or null.
             "validate" -> coreRequest(CoreProtocol.MSG_VALIDATE, call, result)
             "reload" -> coreRequest(CoreProtocol.MSG_RELOAD, call, result)
+            "updateDeploymentIdentity" -> updateDeploymentIdentity(call, result)
             "call" -> toolsCall(call, result)
             "abi" -> result.success(android.os.Build.SUPPORTED_ABIS.firstOrNull())
             "setBootConnect" -> {
@@ -786,6 +787,30 @@ class MainActivity : FlutterActivity() {
                     "error" to "core process is not reachable: ${e.message}",
                 )
             )
+        }
+    }
+
+    /**
+     * F4-07: forwards updated deploymentId and configHash to the running `:core`
+     * service after reload/rollback so MSG_GET_STATE always reflects full identity.
+     */
+    private fun updateDeploymentIdentity(call: MethodCall, result: MethodChannel.Result) {
+        val svc = service ?: return result.success("core service not bound")
+        val id = nextReqId++
+        pending[id] = result
+        val msg = Message.obtain(null, CoreProtocol.MSG_UPDATE_IDENTITY).apply {
+            data = Bundle().apply {
+                putInt(CoreProtocol.KEY_REQ_ID, id)
+                putString(CoreProtocol.KEY_DEPLOYMENT_ID, call.argument<String>("deploymentId"))
+                putString(CoreProtocol.KEY_CONFIG_HASH, call.argument<String>("configHash"))
+            }
+            replyTo = incoming
+        }
+        try {
+            svc.send(msg)
+        } catch (e: android.os.RemoteException) {
+            pending.remove(id)
+            result.success("core process is not reachable: ${e.message}")
         }
     }
 

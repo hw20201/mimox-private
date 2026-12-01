@@ -104,6 +104,7 @@ class _CoreStub extends CoreController {
     String? expectedInstanceId,
     String? expectedDeploymentId,
     String? expectedConfigHash,
+    int? expectedGeneration,
   }) async {
     if (!running) return (healthy: false, error: 'core not running');
     if (expectedInstanceId != null && expectedInstanceId != instId) {

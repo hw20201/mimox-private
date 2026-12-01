@@ -162,6 +162,8 @@ class _PersistentTunService extends TunService {
       owner: owner,
       leaseId: leaseId,
       deploymentId: deploymentId,
+      coreInstanceId: coreInstanceId,
+      configHash: configHash,
       generation: generation ?? 0,
       capabilities: const ['lease'],
     );
