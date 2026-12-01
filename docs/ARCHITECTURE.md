@@ -1,127 +1,104 @@
-# MimoX 项目架构方案（概览）
+# MimoX 架构设计书
 
-> 定位：一款现代 UI、开箱即用，但能深度定制的代理客户端。
-> 覆盖 v2rayNG（单节点导入/编辑/分享）与 Clash 系（订阅、策略组、规则、覆写）的功能。
-> 首发 Android，同一套代码后续扩展 Windows / macOS / Linux。
-> 许可证：GPL-3.0。
+**第 2 版 · 2026-12-01 · Windows / Android**
 
-## 1. 已确定的关键决策
+**实施状态**　本文规定目标结构与迁移约束。下述新接口、状态机与发布门槛均须通过对应工单验收后，才能标记为已实现。审计基线为 [f6e2cd9](https://github.com/seweratian/mimox/tree/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e)。
 
-| 决策 | 结论 | 理由 |
-|---|---|---|
-| 主内核 | **mihomo** | Clash YAML 是订阅事实标准；策略组（select / url-test / fallback / load-balance）、规则集、fake-ip DNS 最完善；external-controller API 可直接驱动 UI；已支持 VLESS + Reality / Vision / **XHTTP**、Hysteria2、TUIC、AnyTLS、WireGuard 等 |
-| 插件内核 | **Xray（可选，独立进程）** | mihomo 已支持 XHTTP，Xray 只用来兜底 Xray 独有或尚未跟进的新特性（如 finalmask、XHTTP 的特殊模式等），以及与最新 Xray 服务端的兼容问题 |
-| UI 框架 | **Flutter + Material 3** | 要做桌面端；参考 FlClash 已经验证过「Flutter UI + Go 内核」在四个平台都可行 |
-| 许可证 | GPL-3.0 | 与 mihomo、FlClash、CMFA、v2rayNG 一致，可以合法参考和复用它们的代码 |
+## 怎样用这本设计书
 
-## 2. 总体分层
+| 你要做的决定 | 权威章节 |
+| --- | --- |
+| 程序应提供什么用户行为 | [产品规格](SPEC.md)、现有产品入口与回归测试。历史里程碑用作上下文 |
+| 模块归属、进程拓扑、架构取舍 | 本页。第一版仓库概览保存在[历史文档](ARCHITECTURE-v1.md) |
+| 连接、重载、接管、旧服务、进程重启与恢复 | [运行时契约](architecture/runtime-contract.md) |
+| 节点身份、编译、插件能力、DB、归档与恢复 | [资料与配置契约](architecture/data-contract.md) |
+| 编写、测试、审查和发布代码 | [工程与代码规范](architecture/coding-standards.md) |
+| 本次做哪一片、怎样证明、如何退出 | [实施路线与验收矩阵](architecture/implementation.md) |
+| 为什么改动第一版方案、证据有多强 | [设计复审记录](architecture/design-review.md) |
 
-```
-┌──────────────────────── Flutter UI（Dart）────────────────────────┐
-│ features/  仪表盘 · 订阅 · 策略组/节点 · 节点编辑 · 规则 · 覆写 ·     │
-│            连接 · 日志 · 设置                                       │
-│ state/     Riverpod                                                │
-├──────────────────────── 领域层（纯 Dart，可单测）────────────────────┤
-│ model/     统一节点 / 分组 / 规则 / 覆写模型（IR）                    │
-│ importer/  链接 · Base64 · Clash YAML · sing-box JSON · Xray JSON    │
-│ exporter/  链接 · 二维码 · Clash YAML                                │
-│ generator/ IR → mihomo 配置（+ Xray 插件配置 + 链式出站）             │
-├──────────────────────── 数据层 ─────────────────────────────────────┤
-│ Drift（SQLite）存 IR；订阅原文缓存；设置存 SharedPreferences          │
-├──────────────────────── 内核桥接层 ─────────────────────────────────┤
-│ CoreController（Dart 接口）                                         │
-│   ├─ 生命周期：start / stop / reload     → 平台适配（见 §4）          │
-│   └─ 运行时：策略组/测速/连接/流量/日志   → mihomo REST + WebSocket   │
-│                                          （所有平台共用同一份客户端） │
-└────────────────────────────────────────────────────────────────────┘
-          │                                   │
-   ┌──────┴───────┐                    ┌──────┴──────┐
-   │ mihomo（Go） │ ── socks 链式 ───→ │ Xray（可选）│
-   └──────────────┘                    └─────────────┘
-```
+若旧文档的技术路径与本书冲突，渐进迁移遵循本书；若落地会改变产品已有可见行为，先把差异变成具名样例并记录产品决定。协议、数据字段与错误只在各自契约维护一份。本文中的接口名是职责名称，实际标识符应尽量复用仓库词汇。
 
-核心原则：**内核配置是生成出来的，不是保存下来的**。用户数据全在 IR 里，所以：
-- 订阅更新只替换「订阅来源」的节点，用户的覆写、自定义规则、手动节点都不会丢；
-- 任意节点都能表单编辑，也能导出为链接或二维码；
-- generator 是独立的接口，但不承诺以后接 sing-box 时模型和 UI 不用改（见 SPEC §3.10）。
+## 1. 从产品行为确定边界
 
-> 本文只是总体概览，细节以 [SPEC.md](SPEC.md) 为准（v0.3 起：节点库、永久 ID 引用、生效事务、控制端点托管等）。
+MimoX 同时是一个可离线编辑的网络配置工具和一个控制设备网络入口的客户端。一份配置可以被保存却没有运行；运行中的本机代理可以工作，但用户所选的进程接管仍在等驱动安装；Flutter 退出时 Android 的通知卡片仍可切换节点。这三件事决定了不同事实的所有者。
 
-## 3. 统一配置模型（IR）
+| 谁回答 | 需要回答的问题 | 不变量 |
+| --- | --- | --- |
+| 资料目录 | 用户保存了哪个节点、规则和引擎偏好？ | 重命名、更新、借用时仍能辨认持久引用。不能确认身份时保留用户改动并提示复核 |
+| 配置编译器 | 对这一组冻结输入，哪些引擎与规则可以执行？ | 同一有效输入的输出可比较、可解释；插件缺失和不支持的组合有定位信息 |
+| 会话执行者 | 这次请求到底做了什么，当前能确认什么？ | 每个资源有唯一写入者。同代的成功回执才能改变当前状态；无证据标为未知 |
+| 系统适配器 | Windows 或 Android 真的在接管哪些流量？ | 区分未申请、未安装、被撤销、可用、已生效及外部修改。恢复时仅处置确认属于自己的资源 |
+| 界面与外部入口 | 页面、托盘、卡片当前显示什么，用户还能采取什么操作？ | 从同一会话快照投影；延迟／网速变化不触发全页资料重查或内核重载 |
 
-```
-Profile        订阅或本地配置：url, ua, 更新间隔, subscription-userinfo（流量/到期）
-  └─ Node      协议节点：type + 通用字段（server/port/name）+ 传输层 + TLS/Reality + 协议特有字段
-               source = subscription | manual | imported；engine = mihomo | xray
-  └─ Group     策略组：select / url-test / fallback / load-balance / relay
-  └─ RuleSet   规则与 rule-provider
-Override       覆写层（全局或按 Profile）：
-               - 可视化：追加/前置规则、增改分组、DNS、嗅探、TUN 参数
-               - 高级：YAML 深度合并（参考 Clash Verge Rev 的 Merge）
-               - 专家：原始配置编辑器
+## 2. 决策与成本
+
+采用**本地优先的模块化单体，按权限与生命周期划分进程**。编辑和预览留在普通权限的 Dart，业务算法按可测接口组织。运行宿主掌握内核及会话状态，平台端掌握系统授权和资源事实。继续使用一个仓库和现有两平台发布形式。
+
+| 候选 | 有利条件 | 在 MimoX 的代价和结论 |
+| --- | --- | --- |
+| 所有操作由 Flutter 页面进程串行控制 | 单前端，所有操作均在前台 | Android 卡片、磁贴和重建后的 UI 已超出这个假设；保留前台的编辑优势 |
+| 模块化客户端 + 平台宿主 | 离线编辑、无界面连接、受限接管同时存在 | 要维护跨进程契约与崩溃对账。采用，以可重放测试控制这部分成本 |
+| 业务全下沉到常驻跨平台守护进程 | 未来多个独立客户端都需编辑资料、后台编译任意新订阅 | 增加常驻成本、升级面和第二套资料迁移。出现该需求后以端到端原型重新评审 |
+
+首阶段保持既有执行者。先证明 Windows 上的回执、精确回退和资源所有权，再将可跨平台复用的状态转换逐片移入 Go；Android 授权和 FD 的拥有者始终由平台契约决定。**共享状态机是目标，不是首个 PR 的前置条件。**
+
+## 3. 运行拓扑
+
+```mermaid
+flowchart TD
+    UI["页面、托盘与设置"] --> Catalog["资料用例 · Drift / 私有文件"]
+    Catalog --> Compiler["冻结输入 → 策略解析 / 编译 → 计划包"]
+    Compiler --> Host["每个运行作用域的会话执行者"]
+    UI --> Host
+    Tile["Android 磁贴 / 卡片 / 开机入口"] --> Host
+    Host --> Engine["普通权限内核适配 · mihomo / Xray"]
+    Host --> Win["Windows 用户态系统代理 / 受限服务"]
+    Host --> Android["Android :core / VpnService"]
+    Host --> View["状态快照 / 命令回执"]
+    View --> UI
 ```
 
-生成顺序：`基础模板 → Profile（节点/分组/规则）→ Override → 平台注入（TUN、controller、secret、绑定地址）→ 校验`。
+上图展示控制流。Windows 的 TUN 数据从受限服务经本机受控监听进入用户内核；进程捕获仅处理选定程序。Android 纳入 VPN 的流量从系统接口进入核心。Xray 只承担分配给它的出站。数据包不经过 UI、资料库、命令日志或消息总线。
 
-## 4. 各平台的内核运行方式
+| 执行环境 | 当下可以复用的实现 | 目标职责及退出语义 |
+| --- | --- | --- |
+| Windows 用户会话 | [DesktopCore](../lib/core_bridge/desktop_core.dart)、[core 子进程](../core/cmd/mimox-core/main.go)、[桌面托盘](../lib/app/desktop_shell.dart) | 启动、探活、运行回执、系统代理回读；隐藏到托盘与显式退出分别处理。子进程意外退出也必须对账 |
+| Windows 提权服务 | [服务协议和看门狗](../core/svc/server.go)、[接管参数验证](../core/svc/config.go) | 只执行受限命令。用户态选择配置；特权服务持有机器接管资源。多登录用户的冲突按资源仲裁，禁止静默接管 |
+| Android 普通 UI 与原生服务 | [AndroidCore](../lib/core_bridge/android_core.dart)、[CoreVpnService](../android/app/src/main/kotlin/io/github/seweratian/mimox/core/CoreVpnService.kt) | UI 负责交互授权，服务在系统允许的生命周期内运行。通知选点可在无 Flutter 时执行；恢复页面时先查询再订阅 |
+| 内核与插件 | [engine](../core/engine/engine.go)、[Xray 监督](../core/xrayplug/xrayplug.go)、[wgbridge](../core/wgbridge/bridge.go) | 保留真实内核验收；路由引擎、出站插件与 WireGuard 单 peer 原型各自声明能力。原型晋级需经过默认路由等价性和故障回退测试 |
 
-| 平台 | mihomo | Xray 插件 | UI ↔ 内核 |
-|---|---|---|---|
-| Android | Go 编译为 `c-shared` .so，跑在 VpnService 所在的 `:core` 独立进程；TUN fd 由 Kotlin 交给 Go | 打包为 `jniLibs/<abi>/libxray.so`（可执行文件），从 `nativeLibraryDir` 启动子进程 | 生命周期走 MethodChannel → Kotlin Service；运行时走 mihomo controller（本地 socket + secret） |
-| Windows | 独立 core 可执行文件；TUN 需要管理员权限，提供「安装为服务」的选项 | 同目录下的独立 exe | 命名管道 / 回环地址 + secret |
-| macOS / Linux | 独立 core 可执行文件 + 特权 helper | 独立二进制 | Unix socket |
+## 4. 模块、接口与依赖
 
-防回环：
-- Android：`addDisallowedApplication(自身包名)`，内核和 Xray 自己的流量都不走 TUN；
-- 桌面：mihomo 规则 `PROCESS-NAME,xray → DIRECT`，或者 Xray 用 sockopt 绑定物理网卡。
+| 逻辑模块 | 调用者拿到什么 | 应集中在模块内的变化 | 迁移起点 |
+| --- | --- | --- | --- |
+| 资料目录与订阅 | 更新报告、稳定节点标识、带修订的读模型 | 匹配、用户补丁、原文引用、条件提交 | ProfileRepo、node_identity、import_analyzer |
+| 策略与配置编译 | 确定的有效策略、所需能力、诊断和来源 | 借用、固定选择、覆写、托管字段、内核后端 | borrow、member_ref、generator、ConfigApplier.build |
+| 会话 | 提交、查结果、读快照、订阅变更 | 串行写入、代次、幂等、精确恢复和部分接管 | AppState 的连接路径、ConfigApplier.apply、两端桥接 |
+| 接管与内核 | 有明确所有者的资源证据 | 权限、端口、FD、子进程、模式切换与异常退出 | tun_service、sysproxy、CoreVpnService、engine |
+| 功能视图 | 首页摘要、节点与组、连接列表、流量和日志流 | 分页、失效刷新、取消订阅、本地化 | app/providers、lib/ui 下按功能逐片迁移 |
+| 资料维护与分发 | 可移植归档、恢复结果、制品验证与更新结果 | 归档格式、WebDAV 传输、下载校验、安装器回退 | backup、webdav、updater、打包工具 |
 
-Xray 链式：节点 `engine = xray` 时，generator 为它生成一份 Xray 配置（socks 入站 127.0.0.1:随机端口，带认证），并在 mihomo 里生成同名的 `socks5` 代理指向该端口。对 UI 来说它就是一个普通节点，可以参与策略组和测速。
+**依赖方向。** UI 依赖用例与只读模型，持久化适配器把表行翻成领域值，运行适配器把平台回执翻成会话事件。纯编译代码仅消费不可变值和已冻结的外部结果。组合入口可以创建具体适配器。传输、存储或 UI 变更不得反向要求领域层认识 Riverpod、Flutter、SQLite、JNI 或某个具体内核实例。
 
-## 5. 易用性分层
+**实施粒度。** 表格给出所有权，并不要求每行建立独立包。先在当前目录把一条可观察行为收进小接口；只有独立构建、依赖隔离或第二个真实调用方值得付出成本时再拆包。首批依赖检查以新增或已迁移代码为边界，存量导入逐步消除。
 
-1. **简单模式（默认）**：一个开关 + 当前节点 + 实时速率 + 订阅流量/到期进度条；粘贴或扫码自动识别格式。
-2. **标准模式**：订阅卡片、策略组卡片网格 + 一键测速、规则/连接/日志页、分应用代理。
-3. **高级模式**：完整协议表单（高级字段默认折叠）、覆写层、链式代理、DNS/fake-ip/嗅探/TUN 参数、原始配置编辑器。
+## 5. 两条端到端样例
 
-## 6. 目录结构（计划）
+**切换 A→B，C 是时间最近的历史成功记录。** 捕获正在服务的 A 及其绑定；验证 B；按用户本次命令的失败语义激活。若核心切换失败，恢复 A 并实测；若恢复也失败，暴露两次失败与实际资源状态。不能只把 UI 的当前配置改回 A。首次连接时本机核心健康、驱动缺失的既有可用路径则须保留，界面明确显示哪些流量尚未接管。详见[运行时契约](architecture/runtime-contract.md)。
 
-```
-/                    Flutter 工程根
-├─ lib/
-│  ├─ features/      各页面
-│  ├─ domain/        model · importer · exporter · generator（纯 Dart）
-│  ├─ data/          Drift 数据库、仓库
-│  ├─ core_bridge/   CoreController 接口 + 各平台实现 + mihomo REST 客户端
-│  └─ common/        主题、组件、i18n（中/英）
-├─ android/          Kotlin：VpnService、快捷设置开关、小部件、JNI 加载
-├─ windows/ macos/ linux/
-├─ core/             Go：mihomo 封装（启动、配置热重载、TUN fd 接入、控制 API）
-├─ plugins/xray/     Xray 构建脚本与配置模板
-├─ test/             importer / generator 的单测与样例（大量真实链接/YAML 用例）
-└─ docs/
-```
+**订阅刷新与恢复备份交错。** 刷新取得输入修订后在写事务外完成慢验证；恢复提升资料世代并使旧快照及待完成操作失效。迟到的刷新只能重读或被丢弃。若 UI 尚未打开，Android 的开机入口也须遵守恢复栅栏。详见[资料与配置契约](architecture/data-contract.md)。
 
-## 7. 里程碑
+## 6. 扩展方式与运行成本
 
-| 版本 | 内容 |
-|---|---|
-| M0 骨架 | Flutter 工程、Go core 能在 Android 启动 mihomo 并接管 TUN；能看到流量 |
-| M1 导入 | 全格式 importer（vless/vmess/ss/trojan/hy2/tuic/wireguard/anytls 链接、Base64、Clash YAML）+ 单测；订阅管理 + 流量/到期解析 |
-| M2 核心 UI | 仪表盘、策略组/节点页、测速、节点表单编辑、导出链接/二维码、分应用代理 |
-| M3 深度 | 覆写层、规则编辑、DNS/嗅探设置、连接/日志页、原始配置编辑器 |
-| M4 插件 | Xray 插件与链式出站 |
-| M5 桌面 | Windows 优先，然后 macOS/Linux；托盘、系统代理、TUN 服务模式 |
-| 持续 | 快捷设置开关、桌面小部件、WebDAV 备份、i18n |
+| 变更 | 最小落点 | 证明功能完整性的样例 |
+| --- | --- | --- |
+| 新订阅或分享格式 | 解析器和资料草稿转换 | 未识别字段可保留，重复导入不复制永久身份，导入失败不破坏旧资料 |
+| 新协议参数或引擎 | 对应后端能力判定、生成和运行适配 | 手动锁定、自动回退、资源不支持和插件缺失均得到明确结果 |
+| 新页面、皮肤或地球交互 | 使用同一用例和视图投影 | 页面重建、窄屏、键盘／触摸操作、语言切换不改变运行代次 |
+| 新平台 | 宿主传输、接管资源适配与打包 | 权限否决、后台重连、系统撤权、退出清理和升级握手 |
 
-## 8. 参考项目
+控制事件必须可恢复；网速样本和高频日志采用有界缓冲、采样与丢弃计数。界面后台暂停其消费，订阅者重新附着时先接快照。诊断包只带定位故障所需的允许字段，默认本机导出。性能度量在固定设备、核心版本、规则缓存和样本集上分别记录冷连、热载、首屏、内存及后台唤醒；网络耗时单列。基线与重复性足以区分噪声后，再确定回归阈值。第一版的 15% 是讨论起点，仓库目前没有实测的跨平台 SLO。
 
-| 项目 | 参考点 |
-|---|---|
-| chen08209/FlClash | Flutter + mihomo 的整体架构、Go core 封装、跨平台构建流程、UI 交互 |
-| MetaCubeX/ClashMetaForAndroid | Android 上 mihomo 的 TUN fd、多进程、VpnService |
-| MetaCubeX/mihomo + 官方 wiki | 配置字段（尤其 VLESS/XHTTP/Reality）、REST API |
-| 2dust/v2rayNG | 分享链接解析/生成、二维码、Xray 子进程调用 |
-| xchacha20-poly1305/husi、NekoBox | 节点编辑表单的字段组织、链式代理 |
-| clash-verge-rev | 覆写（Merge/Script）与订阅管理 |
-| hiddify-app | 新手引导、导入格式自动识别 |
-| tindy2013/subconverter | 各订阅格式的字段映射，用作 importer 的对照 |
+## 7. 设计约束的演进
+
+新增一种存储、权限、进程、公共协议或产品降级行为时，在对应契约记录选择、备选、兼容窗口、回退条件和验收样例。普通模块内部重构按代码规范进行，无需重复写架构决策。每次发布根据已完成的切片更新实施状态。新模型首次接手，从 [M0 与 M1](architecture/implementation.md) 开始。

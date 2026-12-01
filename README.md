@@ -118,7 +118,7 @@ build\windows\x64\runner\Release\mimox.exe --demo --tour <输出目录>
 python tools/make_demo_gif.py <输出目录> docs/images/resize.gif
 ```
 
-设计说明和进度：[`docs/SPEC.md`](docs/SPEC.md)，以及 [`docs/`](docs/) 里每个里程碑的文档。
+架构与开发入口：[架构设计书](docs/ARCHITECTURE.md) · [工程与代码规范](docs/architecture/coding-standards.md) · [实施路线与验收用例](docs/architecture/implementation.md)。产品行为见[功能规格](docs/SPEC.md)，历史进度见[里程碑文档](docs/)。
 
 ## 发布（应用内更新读取的内容）
 
