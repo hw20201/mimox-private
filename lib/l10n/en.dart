@@ -1416,4 +1416,12 @@ const en = <String, String>{
   '{0} 端口无效：{1}': 'Invalid port for {0}: {1}',
   '本地端口 {0} 冲突：{1} 与 {2} 共用了同一端口': 'Local port {0} collision: {1} and {2} share the same port',
   'Xray 节点「{0}」缺少运行期本地端口绑定': 'Xray node "{0}" is missing a runtime local port binding',
+  // ---- M5: Consistent export, preflight checks & crash-safe restore
+  '导出失败：缺少原文文件 {0}': 'Export failed: missing raw file {0}',
+  '备份文件数量超过上限（{0}）': 'Backup file count exceeds limit ({0})',
+  '备份里有重复的目标路径：{0}': 'Backup contains duplicate target path: {0}',
+  '备份中的文件「{0}」超过体积上限': 'Backup member "{0}" exceeds size limit',
+  '备份解压总大小超过上限': 'Backup total uncompressed size exceeds limit',
+  '备份文件校验失败：{0}': 'Backup member integrity check failed: {0}',
+  '恢复中断的备份失败：{0}': 'Failed to recover interrupted backup restore: {0}',
 };

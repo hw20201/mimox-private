@@ -271,6 +271,18 @@ class $ProfilesTable extends Profiles with TableInfo<$ProfilesTable, Profile> {
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _refreshSeqMeta = const VerificationMeta(
+    'refreshSeq',
+  );
+  @override
+  late final GeneratedColumn<int> refreshSeq = GeneratedColumn<int>(
+    'refresh_seq',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -296,6 +308,7 @@ class $ProfilesTable extends Profiles with TableInfo<$ProfilesTable, Profile> {
     sortOrder,
     isActive,
     soloNode,
+    refreshSeq,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -475,6 +488,12 @@ class $ProfilesTable extends Profiles with TableInfo<$ProfilesTable, Profile> {
         soloNode.isAcceptableOrUnknown(data['solo_node']!, _soloNodeMeta),
       );
     }
+    if (data.containsKey('refresh_seq')) {
+      context.handle(
+        _refreshSeqMeta,
+        refreshSeq.isAcceptableOrUnknown(data['refresh_seq']!, _refreshSeqMeta),
+      );
+    }
     return context;
   }
 
@@ -576,6 +595,10 @@ class $ProfilesTable extends Profiles with TableInfo<$ProfilesTable, Profile> {
         DriftSqlType.int,
         data['${effectivePrefix}solo_node'],
       ),
+      refreshSeq: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}refresh_seq'],
+      )!,
     );
   }
 
@@ -614,6 +637,10 @@ class Profile extends DataClass implements Insertable<Profile> {
   /// Library only (docs/M3.3.md R6): run just this own node instead of the
   /// whole library. Not a foreign key: a deleted node simply stops matching.
   final int? soloNode;
+
+  /// M5 (DATA-01): monotonically incremented per subscription refresh attempt
+  /// so an older in-flight refresh can never commit over a newer one.
+  final int refreshSeq;
   const Profile({
     required this.id,
     required this.kind,
@@ -638,6 +665,7 @@ class Profile extends DataClass implements Insertable<Profile> {
     required this.sortOrder,
     required this.isActive,
     this.soloNode,
+    required this.refreshSeq,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -695,6 +723,7 @@ class Profile extends DataClass implements Insertable<Profile> {
     if (!nullToAbsent || soloNode != null) {
       map['solo_node'] = Variable<int>(soloNode);
     }
+    map['refresh_seq'] = Variable<int>(refreshSeq);
     return map;
   }
 
@@ -751,6 +780,7 @@ class Profile extends DataClass implements Insertable<Profile> {
       soloNode: soloNode == null && nullToAbsent
           ? const Value.absent()
           : Value(soloNode),
+      refreshSeq: Value(refreshSeq),
     );
   }
 
@@ -783,6 +813,7 @@ class Profile extends DataClass implements Insertable<Profile> {
       sortOrder: serializer.fromJson<int>(json['sortOrder']),
       isActive: serializer.fromJson<bool>(json['isActive']),
       soloNode: serializer.fromJson<int?>(json['soloNode']),
+      refreshSeq: serializer.fromJson<int>(json['refreshSeq']),
     );
   }
   @override
@@ -812,6 +843,7 @@ class Profile extends DataClass implements Insertable<Profile> {
       'sortOrder': serializer.toJson<int>(sortOrder),
       'isActive': serializer.toJson<bool>(isActive),
       'soloNode': serializer.toJson<int?>(soloNode),
+      'refreshSeq': serializer.toJson<int>(refreshSeq),
     };
   }
 
@@ -839,6 +871,7 @@ class Profile extends DataClass implements Insertable<Profile> {
     int? sortOrder,
     bool? isActive,
     Value<int?> soloNode = const Value.absent(),
+    int? refreshSeq,
   }) => Profile(
     id: id ?? this.id,
     kind: kind ?? this.kind,
@@ -867,6 +900,7 @@ class Profile extends DataClass implements Insertable<Profile> {
     sortOrder: sortOrder ?? this.sortOrder,
     isActive: isActive ?? this.isActive,
     soloNode: soloNode.present ? soloNode.value : this.soloNode,
+    refreshSeq: refreshSeq ?? this.refreshSeq,
   );
   Profile copyWithCompanion(ProfilesCompanion data) {
     return Profile(
@@ -919,6 +953,9 @@ class Profile extends DataClass implements Insertable<Profile> {
       sortOrder: data.sortOrder.present ? data.sortOrder.value : this.sortOrder,
       isActive: data.isActive.present ? data.isActive.value : this.isActive,
       soloNode: data.soloNode.present ? data.soloNode.value : this.soloNode,
+      refreshSeq: data.refreshSeq.present
+          ? data.refreshSeq.value
+          : this.refreshSeq,
     );
   }
 
@@ -947,7 +984,8 @@ class Profile extends DataClass implements Insertable<Profile> {
           ..write('primaryGroup: $primaryGroup, ')
           ..write('sortOrder: $sortOrder, ')
           ..write('isActive: $isActive, ')
-          ..write('soloNode: $soloNode')
+          ..write('soloNode: $soloNode, ')
+          ..write('refreshSeq: $refreshSeq')
           ..write(')'))
         .toString();
   }
@@ -977,6 +1015,7 @@ class Profile extends DataClass implements Insertable<Profile> {
     sortOrder,
     isActive,
     soloNode,
+    refreshSeq,
   ]);
   @override
   bool operator ==(Object other) =>
@@ -1004,7 +1043,8 @@ class Profile extends DataClass implements Insertable<Profile> {
           other.primaryGroup == this.primaryGroup &&
           other.sortOrder == this.sortOrder &&
           other.isActive == this.isActive &&
-          other.soloNode == this.soloNode);
+          other.soloNode == this.soloNode &&
+          other.refreshSeq == this.refreshSeq);
 }
 
 class ProfilesCompanion extends UpdateCompanion<Profile> {
@@ -1031,6 +1071,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
   final Value<int> sortOrder;
   final Value<bool> isActive;
   final Value<int?> soloNode;
+  final Value<int> refreshSeq;
   const ProfilesCompanion({
     this.id = const Value.absent(),
     this.kind = const Value.absent(),
@@ -1055,6 +1096,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
     this.sortOrder = const Value.absent(),
     this.isActive = const Value.absent(),
     this.soloNode = const Value.absent(),
+    this.refreshSeq = const Value.absent(),
   });
   ProfilesCompanion.insert({
     this.id = const Value.absent(),
@@ -1080,6 +1122,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
     this.sortOrder = const Value.absent(),
     this.isActive = const Value.absent(),
     this.soloNode = const Value.absent(),
+    this.refreshSeq = const Value.absent(),
   }) : kind = Value(kind),
        name = Value(name);
   static Insertable<Profile> custom({
@@ -1106,6 +1149,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
     Expression<int>? sortOrder,
     Expression<bool>? isActive,
     Expression<int>? soloNode,
+    Expression<int>? refreshSeq,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -1131,6 +1175,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
       if (sortOrder != null) 'sort_order': sortOrder,
       if (isActive != null) 'is_active': isActive,
       if (soloNode != null) 'solo_node': soloNode,
+      if (refreshSeq != null) 'refresh_seq': refreshSeq,
     });
   }
 
@@ -1158,6 +1203,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
     Value<int>? sortOrder,
     Value<bool>? isActive,
     Value<int?>? soloNode,
+    Value<int>? refreshSeq,
   }) {
     return ProfilesCompanion(
       id: id ?? this.id,
@@ -1183,6 +1229,7 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
       sortOrder: sortOrder ?? this.sortOrder,
       isActive: isActive ?? this.isActive,
       soloNode: soloNode ?? this.soloNode,
+      refreshSeq: refreshSeq ?? this.refreshSeq,
     );
   }
 
@@ -1258,6 +1305,9 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
     if (soloNode.present) {
       map['solo_node'] = Variable<int>(soloNode.value);
     }
+    if (refreshSeq.present) {
+      map['refresh_seq'] = Variable<int>(refreshSeq.value);
+    }
     return map;
   }
 
@@ -1286,7 +1336,8 @@ class ProfilesCompanion extends UpdateCompanion<Profile> {
           ..write('primaryGroup: $primaryGroup, ')
           ..write('sortOrder: $sortOrder, ')
           ..write('isActive: $isActive, ')
-          ..write('soloNode: $soloNode')
+          ..write('soloNode: $soloNode, ')
+          ..write('refreshSeq: $refreshSeq')
           ..write(')'))
         .toString();
   }
@@ -6850,6 +6901,263 @@ class ProxifierRulesCompanion extends UpdateCompanion<ProxifierRule> {
   }
 }
 
+class $CatalogMetaTable extends CatalogMeta
+    with TableInfo<$CatalogMetaTable, CatalogMetaRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CatalogMetaTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _catalogEpochMeta = const VerificationMeta(
+    'catalogEpoch',
+  );
+  @override
+  late final GeneratedColumn<String> catalogEpoch = GeneratedColumn<String>(
+    'catalog_epoch',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant('epoch-1'),
+  );
+  static const VerificationMeta _catalogRevisionMeta = const VerificationMeta(
+    'catalogRevision',
+  );
+  @override
+  late final GeneratedColumn<int> catalogRevision = GeneratedColumn<int>(
+    'catalog_revision',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [id, catalogEpoch, catalogRevision];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'catalog_meta';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<CatalogMetaRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('catalog_epoch')) {
+      context.handle(
+        _catalogEpochMeta,
+        catalogEpoch.isAcceptableOrUnknown(
+          data['catalog_epoch']!,
+          _catalogEpochMeta,
+        ),
+      );
+    }
+    if (data.containsKey('catalog_revision')) {
+      context.handle(
+        _catalogRevisionMeta,
+        catalogRevision.isAcceptableOrUnknown(
+          data['catalog_revision']!,
+          _catalogRevisionMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  CatalogMetaRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CatalogMetaRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      catalogEpoch: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}catalog_epoch'],
+      )!,
+      catalogRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}catalog_revision'],
+      )!,
+    );
+  }
+
+  @override
+  $CatalogMetaTable createAlias(String alias) {
+    return $CatalogMetaTable(attachedDatabase, alias);
+  }
+}
+
+class CatalogMetaRow extends DataClass implements Insertable<CatalogMetaRow> {
+  final int id;
+  final String catalogEpoch;
+  final int catalogRevision;
+  const CatalogMetaRow({
+    required this.id,
+    required this.catalogEpoch,
+    required this.catalogRevision,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['catalog_epoch'] = Variable<String>(catalogEpoch);
+    map['catalog_revision'] = Variable<int>(catalogRevision);
+    return map;
+  }
+
+  CatalogMetaCompanion toCompanion(bool nullToAbsent) {
+    return CatalogMetaCompanion(
+      id: Value(id),
+      catalogEpoch: Value(catalogEpoch),
+      catalogRevision: Value(catalogRevision),
+    );
+  }
+
+  factory CatalogMetaRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CatalogMetaRow(
+      id: serializer.fromJson<int>(json['id']),
+      catalogEpoch: serializer.fromJson<String>(json['catalogEpoch']),
+      catalogRevision: serializer.fromJson<int>(json['catalogRevision']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'catalogEpoch': serializer.toJson<String>(catalogEpoch),
+      'catalogRevision': serializer.toJson<int>(catalogRevision),
+    };
+  }
+
+  CatalogMetaRow copyWith({
+    int? id,
+    String? catalogEpoch,
+    int? catalogRevision,
+  }) => CatalogMetaRow(
+    id: id ?? this.id,
+    catalogEpoch: catalogEpoch ?? this.catalogEpoch,
+    catalogRevision: catalogRevision ?? this.catalogRevision,
+  );
+  CatalogMetaRow copyWithCompanion(CatalogMetaCompanion data) {
+    return CatalogMetaRow(
+      id: data.id.present ? data.id.value : this.id,
+      catalogEpoch: data.catalogEpoch.present
+          ? data.catalogEpoch.value
+          : this.catalogEpoch,
+      catalogRevision: data.catalogRevision.present
+          ? data.catalogRevision.value
+          : this.catalogRevision,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CatalogMetaRow(')
+          ..write('id: $id, ')
+          ..write('catalogEpoch: $catalogEpoch, ')
+          ..write('catalogRevision: $catalogRevision')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, catalogEpoch, catalogRevision);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CatalogMetaRow &&
+          other.id == this.id &&
+          other.catalogEpoch == this.catalogEpoch &&
+          other.catalogRevision == this.catalogRevision);
+}
+
+class CatalogMetaCompanion extends UpdateCompanion<CatalogMetaRow> {
+  final Value<int> id;
+  final Value<String> catalogEpoch;
+  final Value<int> catalogRevision;
+  const CatalogMetaCompanion({
+    this.id = const Value.absent(),
+    this.catalogEpoch = const Value.absent(),
+    this.catalogRevision = const Value.absent(),
+  });
+  CatalogMetaCompanion.insert({
+    this.id = const Value.absent(),
+    this.catalogEpoch = const Value.absent(),
+    this.catalogRevision = const Value.absent(),
+  });
+  static Insertable<CatalogMetaRow> custom({
+    Expression<int>? id,
+    Expression<String>? catalogEpoch,
+    Expression<int>? catalogRevision,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (catalogEpoch != null) 'catalog_epoch': catalogEpoch,
+      if (catalogRevision != null) 'catalog_revision': catalogRevision,
+    });
+  }
+
+  CatalogMetaCompanion copyWith({
+    Value<int>? id,
+    Value<String>? catalogEpoch,
+    Value<int>? catalogRevision,
+  }) {
+    return CatalogMetaCompanion(
+      id: id ?? this.id,
+      catalogEpoch: catalogEpoch ?? this.catalogEpoch,
+      catalogRevision: catalogRevision ?? this.catalogRevision,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (catalogEpoch.present) {
+      map['catalog_epoch'] = Variable<String>(catalogEpoch.value);
+    }
+    if (catalogRevision.present) {
+      map['catalog_revision'] = Variable<int>(catalogRevision.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CatalogMetaCompanion(')
+          ..write('id: $id, ')
+          ..write('catalogEpoch: $catalogEpoch, ')
+          ..write('catalogRevision: $catalogRevision')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDb extends GeneratedDatabase {
   _$AppDb(QueryExecutor e) : super(e);
   $AppDbManager get managers => $AppDbManager(this);
@@ -6865,6 +7173,7 @@ abstract class _$AppDb extends GeneratedDatabase {
   late final $AppliedConfigsTable appliedConfigs = $AppliedConfigsTable(this);
   late final $LibraryPicksTable libraryPicks = $LibraryPicksTable(this);
   late final $ProxifierRulesTable proxifierRules = $ProxifierRulesTable(this);
+  late final $CatalogMetaTable catalogMeta = $CatalogMetaTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -6882,6 +7191,7 @@ abstract class _$AppDb extends GeneratedDatabase {
     appliedConfigs,
     libraryPicks,
     proxifierRules,
+    catalogMeta,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -6996,6 +7306,7 @@ typedef $$ProfilesTableCreateCompanionBuilder = ProfilesCompanion Function({
   Value<int> sortOrder,
   Value<bool> isActive,
   Value<int?> soloNode,
+  Value<int> refreshSeq,
 });
 typedef $$ProfilesTableUpdateCompanionBuilder = ProfilesCompanion Function({
   Value<int> id,
@@ -7021,6 +7332,7 @@ typedef $$ProfilesTableUpdateCompanionBuilder = ProfilesCompanion Function({
   Value<int> sortOrder,
   Value<bool> isActive,
   Value<int?> soloNode,
+  Value<int> refreshSeq,
 });
 
 final class $$ProfilesTableReferences
@@ -7349,6 +7661,11 @@ class $$ProfilesTableFilterComposer extends Composer<_$AppDb, $ProfilesTable> {
 
   ColumnFilters<int> get soloNode => $composableBuilder(
     column: $table.soloNode,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get refreshSeq => $composableBuilder(
+    column: $table.refreshSeq,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -7751,6 +8068,11 @@ class $$ProfilesTableOrderingComposer
     column: $table.soloNode,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get refreshSeq => $composableBuilder(
+    column: $table.refreshSeq,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$ProfilesTableAnnotationComposer
@@ -7856,6 +8178,11 @@ class $$ProfilesTableAnnotationComposer
 
   GeneratedColumn<int> get soloNode =>
       $composableBuilder(column: $table.soloNode, builder: (column) => column);
+
+  GeneratedColumn<int> get refreshSeq => $composableBuilder(
+    column: $table.refreshSeq,
+    builder: (column) => column,
+  );
 
   Expression<T> nodesRefs<T extends Object>(
     Expression<T> Function($$NodesTableAnnotationComposer a) f,
@@ -8196,6 +8523,7 @@ class $$ProfilesTableTableManager
                 Value<int> sortOrder = const Value.absent(),
                 Value<bool> isActive = const Value.absent(),
                 Value<int?> soloNode = const Value.absent(),
+                Value<int> refreshSeq = const Value.absent(),
               }) => ProfilesCompanion(
                 id: id,
                 kind: kind,
@@ -8220,6 +8548,7 @@ class $$ProfilesTableTableManager
                 sortOrder: sortOrder,
                 isActive: isActive,
                 soloNode: soloNode,
+                refreshSeq: refreshSeq,
               ),
           createCompanionCallback:
               ({
@@ -8246,6 +8575,7 @@ class $$ProfilesTableTableManager
                 Value<int> sortOrder = const Value.absent(),
                 Value<bool> isActive = const Value.absent(),
                 Value<int?> soloNode = const Value.absent(),
+                Value<int> refreshSeq = const Value.absent(),
               }) => ProfilesCompanion.insert(
                 id: id,
                 kind: kind,
@@ -8270,6 +8600,7 @@ class $$ProfilesTableTableManager
                 sortOrder: sortOrder,
                 isActive: isActive,
                 soloNode: soloNode,
+                refreshSeq: refreshSeq,
               ),
           withReferenceMapper: (p0) => p0
               .map(
@@ -12790,6 +13121,175 @@ typedef $$ProxifierRulesTableProcessedTableManager =
       ProxifierRule,
       PrefetchHooks Function({bool targetProfileId})
     >;
+typedef $$CatalogMetaTableCreateCompanionBuilder =
+    CatalogMetaCompanion Function({
+      Value<int> id,
+      Value<String> catalogEpoch,
+      Value<int> catalogRevision,
+    });
+typedef $$CatalogMetaTableUpdateCompanionBuilder =
+    CatalogMetaCompanion Function({
+      Value<int> id,
+      Value<String> catalogEpoch,
+      Value<int> catalogRevision,
+    });
+
+class $$CatalogMetaTableFilterComposer
+    extends Composer<_$AppDb, $CatalogMetaTable> {
+  $$CatalogMetaTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get catalogEpoch => $composableBuilder(
+    column: $table.catalogEpoch,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get catalogRevision => $composableBuilder(
+    column: $table.catalogRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$CatalogMetaTableOrderingComposer
+    extends Composer<_$AppDb, $CatalogMetaTable> {
+  $$CatalogMetaTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get catalogEpoch => $composableBuilder(
+    column: $table.catalogEpoch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get catalogRevision => $composableBuilder(
+    column: $table.catalogRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$CatalogMetaTableAnnotationComposer
+    extends Composer<_$AppDb, $CatalogMetaTable> {
+  $$CatalogMetaTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get catalogEpoch => $composableBuilder(
+    column: $table.catalogEpoch,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get catalogRevision => $composableBuilder(
+    column: $table.catalogRevision,
+    builder: (column) => column,
+  );
+}
+
+class $$CatalogMetaTableTableManager
+    extends
+        RootTableManager<
+          _$AppDb,
+          $CatalogMetaTable,
+          CatalogMetaRow,
+          $$CatalogMetaTableFilterComposer,
+          $$CatalogMetaTableOrderingComposer,
+          $$CatalogMetaTableAnnotationComposer,
+          $$CatalogMetaTableCreateCompanionBuilder,
+          $$CatalogMetaTableUpdateCompanionBuilder,
+          (
+            CatalogMetaRow,
+            BaseReferences<_$AppDb, $CatalogMetaTable, CatalogMetaRow>,
+          ),
+          CatalogMetaRow,
+          PrefetchHooks Function()
+        > {
+  $$CatalogMetaTableTableManager(_$AppDb db, $CatalogMetaTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CatalogMetaTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CatalogMetaTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CatalogMetaTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> catalogEpoch = const Value.absent(),
+                Value<int> catalogRevision = const Value.absent(),
+              }) => CatalogMetaCompanion(
+                id: id,
+                catalogEpoch: catalogEpoch,
+                catalogRevision: catalogRevision,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> catalogEpoch = const Value.absent(),
+                Value<int> catalogRevision = const Value.absent(),
+              }) => CatalogMetaCompanion.insert(
+                id: id,
+                catalogEpoch: catalogEpoch,
+                catalogRevision: catalogRevision,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$CatalogMetaTable, CatalogMetaRow>(table),
+                  BaseReferences<_$AppDb, $CatalogMetaTable, CatalogMetaRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$CatalogMetaTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDb,
+      $CatalogMetaTable,
+      CatalogMetaRow,
+      $$CatalogMetaTableFilterComposer,
+      $$CatalogMetaTableOrderingComposer,
+      $$CatalogMetaTableAnnotationComposer,
+      $$CatalogMetaTableCreateCompanionBuilder,
+      $$CatalogMetaTableUpdateCompanionBuilder,
+      (
+        CatalogMetaRow,
+        BaseReferences<_$AppDb, $CatalogMetaTable, CatalogMetaRow>,
+      ),
+      CatalogMetaRow,
+      PrefetchHooks Function()
+    >;
 
 class $AppDbManager {
   final _$AppDb _db;
@@ -12818,4 +13318,6 @@ class $AppDbManager {
       $$LibraryPicksTableTableManager(_db, _db.libraryPicks);
   $$ProxifierRulesTableTableManager get proxifierRules =>
       $$ProxifierRulesTableTableManager(_db, _db.proxifierRules);
+  $$CatalogMetaTableTableManager get catalogMeta =>
+      $$CatalogMetaTableTableManager(_db, _db.catalogMeta);
 }

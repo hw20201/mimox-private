@@ -231,7 +231,23 @@ class AppState extends ChangeNotifier {
   bool get running => status.state == CoreState.running;
 
   Future<void> _init({bool checkUpdateNotice = true}) async {
+    // M5 (DATA-07): complete or roll back any backup restore interrupted by a crash
+    // before reading profiles or starting background tasks.
+    try {
+      await recoverInterruptedRestore(
+        db: db,
+        dataDir: dataDir,
+        mihomoHome: mihomoHome(this),
+        settings: settings,
+      );
+    } catch (e) {
+      lastError = tr('恢复中断的备份失败：{0}', ['$e']);
+    }
     await session.open();
+    final meta = await repo.catalogMeta();
+    if (session.catalogEpoch != meta.catalogEpoch) {
+      await session.advanceCatalogEpoch(meta.catalogEpoch);
+    }
     // A receipt left behind means the last run crashed with the proxy set.
     // Reconcile ownership before touching OS settings (R3).
     try {
@@ -2303,7 +2319,13 @@ class AppState extends ChangeNotifier {
   /// Writes a backup to a temp file and returns it; encrypted when
   /// [passphrase] is given.
   Future<File> exportBackup({String? passphrase}) async {
-    final zip = await buildBackup(db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings.export());
+    final zip = await buildBackup(
+      db: db,
+      dataDir: dataDir,
+      mihomoHome: mihomoHome(this),
+      settings: settings.export(),
+      repo: repo,
+    );
     final dir = Directory('${dataDir.path}/backup');
     if (await dir.exists()) await dir.delete(recursive: true);
     await dir.create(recursive: true);
@@ -2351,37 +2373,56 @@ class AppState extends ChangeNotifier {
     return readBackup(zip);
   }
 
-  /// Replaces everything with the backup. The core is stopped first.
+  /// Replaces everything with the backup. The core is stopped first and
+  /// Android background entry points are frozen via the restore barrier (R6 / DATA-07).
   Future<void> restore(BackupContents c) => _guard(() async {
         repo.invalidateInFlight();
-        if (_sysProxyPort != null) {
-          try {
-            await core.setSystemProxy(false);
-            _sysProxyPort = null;
-          } catch (_) {}
-        }
-        await _stopTun(force: true);
-        if (core.isRunning) {
-          await core.stop();
-          _detach();
-        }
-        await ensureGeodata(mihomoHome(this));
-        await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
-        repo.invalidateInFlight();
-        await session.advanceCatalogEpoch('epoch-${DateTime.now().millisecondsSinceEpoch}');
         if (core is AndroidCore) {
-          await (core as AndroidCore).clearSnapshot();
+          await (core as AndroidCore).setRestoreBarrier(true);
         }
-        applier.xrayPorts.reset();
-        _tunPorts.reset();
-        _xrayTriedAt.clear();
-        _cardSent = null;
-        gen = null;
-        libraryId = await repo.libraryId();
-        await refreshProfiles();
-        if (active == null && libraryId != null) {
-          await repo.setActive(libraryId!);
+        try {
+          if (_sysProxyPort != null) {
+            try {
+              await core.setSystemProxyDetailed(false);
+              _sysProxyPort = null;
+            } catch (_) {}
+          }
+          await _stopTun(force: true);
+          if (core.isRunning) {
+            await core.stop();
+            _detach();
+          }
+          await ensureGeodata(mihomoHome(this));
+          final targetEpoch = 'epoch-${DateTime.now().millisecondsSinceEpoch}';
+          await restoreBackup(
+            c,
+            db: db,
+            dataDir: dataDir,
+            mihomoHome: mihomoHome(this),
+            settings: settings,
+            targetEpoch: targetEpoch,
+          );
+          repo.invalidateInFlight();
+          await session.advanceCatalogEpoch(targetEpoch);
+          if (core is AndroidCore) {
+            await (core as AndroidCore).clearSnapshot();
+          }
+          activeDeployment = null;
+          applier.xrayPorts.reset();
+          _tunPorts.reset();
+          _xrayTriedAt.clear();
+          _cardSent = null;
+          gen = null;
+          libraryId = await repo.libraryId();
           await refreshProfiles();
+          if (active == null && libraryId != null) {
+            await repo.setActive(libraryId!);
+            await refreshProfiles();
+          }
+        } finally {
+          if (core is AndroidCore) {
+            await (core as AndroidCore).setRestoreBarrier(false);
+          }
         }
       });
 

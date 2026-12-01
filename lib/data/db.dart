@@ -34,6 +34,22 @@ class Profiles extends Table {
   /// Library only (docs/M3.3.md R6): run just this own node instead of the
   /// whole library. Not a foreign key: a deleted node simply stops matching.
   IntColumn get soloNode => integer().nullable()();
+
+  /// M5 (DATA-01): monotonically incremented per subscription refresh attempt
+  /// so an older in-flight refresh can never commit over a newer one.
+  IntColumn get refreshSeq => integer().withDefault(const Constant(0))();
+}
+
+/// M5 (DATA-01 / DATA-07): singleton catalog metadata row (`id = 1`) holding
+/// the durable restore epoch (`catalog_epoch`) and edit revision (`catalog_revision`).
+@DataClassName('CatalogMetaRow')
+class CatalogMeta extends Table {
+  IntColumn get id => integer()();
+  TextColumn get catalogEpoch => text().withDefault(const Constant('epoch-1'))();
+  IntColumn get catalogRevision => integer().withDefault(const Constant(1))();
+
+  @override
+  Set<Column> get primaryKey => {id};
 }
 
 /// source: 'subscription' | 'user'; engine: 'auto' | 'auto:xray' | 'mihomo' | 'xray'
@@ -188,13 +204,13 @@ class ProxifierRules extends Table {
 
 @DriftDatabase(tables: [
   Profiles, Nodes, Groups, GroupAdditions, Selections, Rules, Providers, Overrides, BorrowGroupMap, AppliedConfigs, LibraryPicks,
-  ProxifierRules,
+  ProxifierRules, CatalogMeta,
 ])
 class AppDb extends _$AppDb {
   AppDb(super.e);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   /// Schema 4 (M3.4): the library runs exactly its picks. Data from before
   /// (an upgrade or an older backup) had every own node in it implicitly.
@@ -205,9 +221,34 @@ class AppDb extends _$AppDb {
         "WHERE p.kind = 'library' AND n.mihomo_spec IS NOT NULL");
   }
 
+  /// Ensures the singleton `catalog_meta` row (`id = 1`) exists and returns it.
+  Future<CatalogMetaRow> ensureCatalogMeta() async {
+    final existing = await (select(catalogMeta)..where((m) => m.id.equals(1))).getSingleOrNull();
+    if (existing != null) return existing;
+    await into(catalogMeta).insert(
+      const CatalogMetaCompanion(
+        id: Value(1),
+        catalogEpoch: Value('epoch-1'),
+        catalogRevision: Value(1),
+      ),
+      mode: InsertMode.insertOrIgnore,
+    );
+    return (select(catalogMeta)..where((m) => m.id.equals(1))).getSingle();
+  }
+
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onCreate: (m) => m.createAll(),
+        onCreate: (m) async {
+          await m.createAll();
+          await into(catalogMeta).insert(
+            const CatalogMetaCompanion(
+              id: Value(1),
+              catalogEpoch: Value('epoch-1'),
+              catalogRevision: Value(1),
+            ),
+            mode: InsertMode.insertOrIgnore,
+          );
+        },
         onUpgrade: (m, from, to) async {
           if (from < 2) await m.createTable(libraryPicks);
           if (from < 3) await m.addColumn(profiles, profiles.soloNode);
@@ -217,6 +258,18 @@ class AppDb extends _$AppDb {
           // F-PRX-12: nodes nobody pinned to mihomo get the auto engine.
           if (from < 5) await customStatement("UPDATE nodes SET engine = 'auto' WHERE engine = 'mihomo'");
           if (from < 6) await m.createTable(proxifierRules);
+          if (from < 7) {
+            await m.createTable(catalogMeta);
+            await m.addColumn(profiles, profiles.refreshSeq);
+            await into(catalogMeta).insert(
+              const CatalogMetaCompanion(
+                id: Value(1),
+                catalogEpoch: Value('epoch-1'),
+                catalogRevision: Value(1),
+              ),
+              mode: InsertMode.insertOrIgnore,
+            );
+          }
         },
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON');
