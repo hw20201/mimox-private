@@ -1,4 +1,10 @@
+import 'dart:convert';
+
 import '../domain/generator.dart';
+import '../domain/plan_compiler.dart';
+
+Map<String, Object?> _cloneJsonMap(Map<String, Object?> src) =>
+    Map<String, Object?>.from(jsonDecode(jsonEncode(src)) as Map);
 
 /// Observed state of an individual runtime resource (runtime-contract §3).
 enum ResourceState {
@@ -167,6 +173,152 @@ class ResourceFact {
       };
 }
 
+/// Immutable deployed semantic snapshot persisted alongside [PersistedDeploymentRecord]
+/// so startup reconciliation restores the EXACT deployed configuration A rather than
+/// recompiling editable DB profile B (AUD-09).
+class ImmutableDeploymentSnapshot {
+  const ImmutableDeploymentSnapshot({
+    this.snapshotVersion = currentVersion,
+    required this.planId,
+    required this.profileId,
+    required this.profileRevision,
+    required this.catalogEpoch,
+    this.generatorVersion = planGeneratorVersion,
+    required this.canonicalConfig,
+    this.bindingSlots = const [],
+    this.canonicalXrayPlugin,
+    this.nameByNodeId = const {},
+    this.matchTarget,
+    this.xrayNodeIds = const [],
+    required this.deployedConfigHash,
+  });
+
+  static const currentVersion = 1;
+
+  final int snapshotVersion;
+  final String planId;
+  final int profileId;
+  final int profileRevision;
+  final String catalogEpoch;
+  final int generatorVersion;
+  final Map<String, Object?> canonicalConfig;
+  final List<Map<String, Object?>> bindingSlots;
+  final Map<String, Object?>? canonicalXrayPlugin;
+  final Map<int, String> nameByNodeId;
+  final String? matchTarget;
+  final List<int> xrayNodeIds;
+  final String deployedConfigHash;
+
+  factory ImmutableDeploymentSnapshot.fromPlan({
+    required SemanticPlan plan,
+    required String deployedConfigHash,
+  }) =>
+      ImmutableDeploymentSnapshot(
+        snapshotVersion: currentVersion,
+        planId: plan.planId,
+        profileId: plan.profileId,
+        profileRevision: plan.catalogRevision,
+        catalogEpoch: plan.catalogEpoch,
+        generatorVersion: planGeneratorVersion,
+        canonicalConfig: _cloneJsonMap(plan.canonicalConfig),
+        bindingSlots: [for (final s in plan.bindingSlots) s.toJson()],
+        canonicalXrayPlugin: plan.canonicalXrayPlugin == null ? null : _cloneJsonMap(plan.canonicalXrayPlugin!),
+        nameByNodeId: Map<int, String>.from(plan.gen.nameByNodeId),
+        matchTarget: plan.gen.matchTarget,
+        xrayNodeIds: plan.gen.xrayNodeIds.toList()..sort(),
+        deployedConfigHash: deployedConfigHash,
+      );
+
+  /// Reconstructs an in-memory [GenResult] strictly from this immutable deployed
+  /// snapshot and its hash-verified YAML — never reading mutable DB profile B!
+  GenResult toRestoredGenResult(String verifiedYaml) {
+    final g = GenResult()
+      ..yaml = verifiedYaml
+      ..config = _cloneJsonMap(canonicalConfig)
+      ..matchTarget = matchTarget
+      ..xrayPlugin = canonicalXrayPlugin == null ? null : _cloneJsonMap(canonicalXrayPlugin!);
+    for (final e in nameByNodeId.entries) {
+      g.nameByNodeId[e.key] = e.value;
+      g.nodeIdByName[e.value] = e.key;
+    }
+    g.xrayNodeIds.addAll(xrayNodeIds);
+    return g;
+  }
+
+  Map<String, Object?> toJson() => {
+        'snapshotVersion': snapshotVersion,
+        'planId': planId,
+        'profileId': profileId,
+        'profileRevision': profileRevision,
+        'catalogEpoch': catalogEpoch,
+        'generatorVersion': generatorVersion,
+        'canonicalConfig': canonicalConfig,
+        'bindingSlots': bindingSlots,
+        if (canonicalXrayPlugin != null) 'canonicalXrayPlugin': canonicalXrayPlugin,
+        'nameByNodeId': {for (final e in nameByNodeId.entries) '${e.key}': e.value},
+        if (matchTarget != null) 'matchTarget': matchTarget,
+        'xrayNodeIds': xrayNodeIds,
+        'deployedConfigHash': deployedConfigHash,
+      };
+
+  static ImmutableDeploymentSnapshot? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final m = Map<String, Object?>.from(raw);
+    final sv = m['snapshotVersion'];
+    final planId = m['planId'];
+    final profileId = m['profileId'];
+    final profileRevision = m['profileRevision'];
+    final catalogEpoch = m['catalogEpoch'];
+    final generatorVersion = m['generatorVersion'];
+    final canonicalConfig = m['canonicalConfig'];
+    final deployedConfigHash = m['deployedConfigHash'];
+    if (sv is! int ||
+        planId is! String ||
+        planId.isEmpty ||
+        profileId is! int ||
+        profileRevision is! int ||
+        catalogEpoch is! String ||
+        catalogEpoch.isEmpty ||
+        generatorVersion is! int ||
+        canonicalConfig is! Map ||
+        deployedConfigHash is! String ||
+        deployedConfigHash.isEmpty) {
+      return null;
+    }
+    final rawSlots = m['bindingSlots'];
+    final slots = rawSlots is List
+        ? [for (final s in rawSlots) if (s is Map) Map<String, Object?>.from(s)]
+        : const <Map<String, Object?>>[];
+    final rawNames = m['nameByNodeId'];
+    final names = <int, String>{};
+    if (rawNames is Map) {
+      for (final e in rawNames.entries) {
+        final id = int.tryParse('${e.key}');
+        if (id != null && e.value is String) names[id] = e.value as String;
+      }
+    }
+    final rawXrayIds = m['xrayNodeIds'];
+    final xrayIds = rawXrayIds is List ? [for (final x in rawXrayIds) if (x is int) x] : const <int>[];
+    return ImmutableDeploymentSnapshot(
+      snapshotVersion: sv,
+      planId: planId,
+      profileId: profileId,
+      profileRevision: profileRevision,
+      catalogEpoch: catalogEpoch,
+      generatorVersion: generatorVersion,
+      canonicalConfig: Map<String, Object?>.from(canonicalConfig),
+      bindingSlots: slots,
+      canonicalXrayPlugin: m['canonicalXrayPlugin'] is Map
+          ? Map<String, Object?>.from(m['canonicalXrayPlugin'] as Map)
+          : null,
+      nameByNodeId: names,
+      matchTarget: m['matchTarget'] as String?,
+      xrayNodeIds: xrayIds,
+      deployedConfigHash: deployedConfigHash,
+    );
+  }
+}
+
 /// Exact evidence of the deployment currently serving in the core (runtime-contract §2 & §4).
 ///
 /// Rollback during a live switch (A -> B) targets THIS exact record rather than
@@ -188,6 +340,7 @@ class ActiveDeployment {
     this.selections = const {},
     required this.confirmedAt,
     this.catalogEpoch,
+    this.snapshot,
   });
 
   final String deploymentId;
@@ -205,6 +358,7 @@ class ActiveDeployment {
   final Map<String, String> selections;
   final DateTime confirmedAt;
   final String? catalogEpoch;
+  final ImmutableDeploymentSnapshot? snapshot;
 }
 
 /// Result of an explicit rollback attempt after a failed live switch (R1).

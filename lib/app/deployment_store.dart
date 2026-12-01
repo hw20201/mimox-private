@@ -35,9 +35,10 @@ class PersistedDeploymentRecord {
     required this.deployedAtMs,
     required this.updatedAtMs,
     this.recoveryEvidence = const {},
+    this.deploymentSnapshot,
   });
 
-  static const currentVersion = 1;
+  static const currentVersion = 2;
 
   final int version;
   final String deploymentId;
@@ -67,6 +68,7 @@ class PersistedDeploymentRecord {
   final int deployedAtMs;
   final int updatedAtMs;
   final Map<String, Object?> recoveryEvidence;
+  final ImmutableDeploymentSnapshot? deploymentSnapshot;
 
   PersistedDeploymentRecord copyWith({
     DeploymentPhase? phase,
@@ -85,6 +87,7 @@ class PersistedDeploymentRecord {
     String? processFilterHash,
     int? updatedAtMs,
     Map<String, Object?>? recoveryEvidence,
+    ImmutableDeploymentSnapshot? deploymentSnapshot,
   }) =>
       PersistedDeploymentRecord(
         version: version,
@@ -113,6 +116,7 @@ class PersistedDeploymentRecord {
         deployedAtMs: deployedAtMs,
         updatedAtMs: updatedAtMs ?? DateTime.now().millisecondsSinceEpoch,
         recoveryEvidence: recoveryEvidence ?? this.recoveryEvidence,
+        deploymentSnapshot: deploymentSnapshot ?? this.deploymentSnapshot,
       );
 
   Map<String, Object?> _canonicalBody() => {
@@ -142,6 +146,7 @@ class PersistedDeploymentRecord {
         'deployedAtMs': deployedAtMs,
         'updatedAtMs': updatedAtMs,
         'recoveryEvidence': _canonicalize(recoveryEvidence),
+        if (deploymentSnapshot != null) 'deploymentSnapshot': _canonicalize(deploymentSnapshot!.toJson()),
       };
 
   Map<String, Object?> toJson() {
@@ -173,7 +178,8 @@ class PersistedDeploymentRecord {
     final updatedAtMs = m['updatedAtMs'];
     final checksum = m['checksum'];
     if (ver is! int ||
-        ver != currentVersion ||
+        ver < 1 ||
+        ver > currentVersion ||
         deploymentId is! String ||
         deploymentId.isEmpty ||
         profileId is! int ||
@@ -221,6 +227,7 @@ class PersistedDeploymentRecord {
       recoveryEvidence: m['recoveryEvidence'] is Map
           ? Map<String, Object?>.from(m['recoveryEvidence'] as Map)
           : const {},
+      deploymentSnapshot: ImmutableDeploymentSnapshot.tryParse(m['deploymentSnapshot']),
     );
     final expected = sha256.convert(utf8.encode(jsonEncode(rec._canonicalBody()))).toString();
     if (expected != checksum) return null;

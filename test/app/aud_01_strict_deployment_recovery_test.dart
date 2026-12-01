@@ -177,6 +177,14 @@ void main() {
         processFilterHash: processFilterHash ?? hashRuleA,
         deployedAtMs: DateTime.now().millisecondsSinceEpoch,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        deploymentSnapshot: ImmutableDeploymentSnapshot(
+          planId: 'plan-1',
+          profileId: profileId,
+          profileRevision: 1,
+          catalogEpoch: catalogEpoch ?? epoch,
+          canonicalConfig: const {'mode': 'rule', 'proxies': [], 'proxy-groups': [], 'rules': []},
+          deployedConfigHash: contentHash ?? sampleHash,
+        ),
       );
 
   TunStatus matchingTunStatus() => TunStatus(

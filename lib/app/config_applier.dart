@@ -351,6 +351,10 @@ class ConfigApplier {
     } finally {
       api!.close();
     }
+    final snapshot = ImmutableDeploymentSnapshot.fromPlan(
+      plan: plan,
+      deployedConfigHash: hash,
+    );
     final deployment = ActiveDeployment(
       deploymentId: deployId,
       planId: planId ?? plan.planId,
@@ -367,6 +371,7 @@ class ConfigApplier {
       selections: Map<String, String>.unmodifiable(sels),
       confirmedAt: DateTime.now(),
       catalogEpoch: epoch,
+      snapshot: snapshot,
     );
     return ApplyOutcome.ok(gen, warnings, scriptLogs: logs, deployment: deployment);
   }

@@ -24,6 +24,7 @@ import '../data/profile_repo.dart';
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
 import '../domain/generator.dart';
+import '../domain/plan_compiler.dart' show planGeneratorVersion;
 import '../domain/import_analyzer.dart';
 import '../domain/member_ref.dart';
 import '../domain/share_link.dart';
@@ -761,29 +762,48 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    // 6. Immutable deployment snapshot check (AUD-09): startup recovery MUST
+    // restore from the persisted immutable snapshot of deployed config A, NEVER
+    // by recompiling mutable DB profile B!
+    final snap = rec.deploymentSnapshot;
+    if (snap == null) {
+      identityFailed = true;
+      mismatches.add('immutable deployment snapshot missing');
+    } else if (snap.snapshotVersion != ImmutableDeploymentSnapshot.currentVersion) {
+      identityFailed = true;
+      mismatches.add('incompatible deployment snapshot version ${snap.snapshotVersion}');
+    } else if (snap.generatorVersion != planGeneratorVersion) {
+      identityFailed = true;
+      mismatches.add('incompatible generator version ${snap.generatorVersion}');
+    } else if (snap.profileId != rec.profileId ||
+        snap.catalogEpoch != rec.catalogEpoch ||
+        snap.deployedConfigHash != rec.contentHash ||
+        (rec.planId != null && snap.planId != rec.planId)) {
+      identityFailed = true;
+      mismatches.add('immutable deployment snapshot metadata mismatch');
+    }
+
     // 7. Decide final startup state: Verified Active ONLY if every check passed!
-    if (mismatches.isEmpty && activeRecoveryBarrier == null) {
-      // Rebuild in-memory ActiveDeployment from verified persisted evidence
-      GenResult restoredGen = GenResult();
-      try {
-        final built = await applier.build(rec.profileId, managed: settings.managed);
-        if (built.ok && built.gen != null) restoredGen = built.gen!;
-      } catch (_) {}
+    if (mismatches.isEmpty && activeRecoveryBarrier == null && snap != null) {
+      // AUD-09: Reconstruct ActiveDeployment & GenResult strictly from the
+      // immutable deployed snapshot A — NEVER recompile current DB profile B!
+      final restoredGen = snap.toRestoredGenResult(verifiedYaml!);
       gen = restoredGen;
       activeDeployment = ActiveDeployment(
         deploymentId: rec.deploymentId,
-        planId: rec.planId,
-        profileId: rec.profileId,
+        planId: snap.planId,
+        profileId: snap.profileId,
         soloNode: rec.soloNode,
-        configYaml: verifiedYaml!,
+        configYaml: verifiedYaml,
         contentHash: rec.contentHash,
         configRelPath: rec.configRelPath,
-        configVersion: rec.configVersion,
+        configVersion: snap.profileRevision,
         coreInstanceId: rec.coreInstanceId,
         gen: restoredGen,
         managed: settings.managed,
         confirmedAt: DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs),
-        catalogEpoch: rec.catalogEpoch,
+        catalogEpoch: snap.catalogEpoch,
+        snapshot: snap,
       );
       status = const CoreStatus(CoreState.running);
       connectedSince ??= DateTime.fromMillisecondsSinceEpoch(rec.deployedAtMs);
@@ -1678,6 +1698,7 @@ class AppState extends ChangeNotifier {
           deployedAtMs: prevDeployment.confirmedAt.millisecondsSinceEpoch,
           updatedAtMs: DateTime.now().millisecondsSinceEpoch,
           recoveryEvidence: {'rolledBackFrom': pendingDeployId},
+          deploymentSnapshot: prevDeployment.snapshot,
         );
         await deploymentStore.save(persistedDeployment!);
         _updateRuntimeFacts(
@@ -1825,6 +1846,7 @@ class AppState extends ChangeNotifier {
         processFilterHash: filterHash,
         deployedAtMs: dep.confirmedAt.millisecondsSinceEpoch,
         updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+        deploymentSnapshot: dep.snapshot,
       );
       persistedDeployment = verifyingRecord;
       await deploymentStore.save(verifyingRecord);
