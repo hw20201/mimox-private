@@ -22,7 +22,8 @@ class ApplyOutcome {
   ApplyOutcome.ok(this.gen, this.warnings, {this.scriptLogs = const {}})
       : ok = true,
         layer = null,
-        error = null;
+        error = null,
+        rollbackError = null;
   ApplyOutcome.fail(this.layer, this.error, {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.rollbackError})
       : ok = false;
 
