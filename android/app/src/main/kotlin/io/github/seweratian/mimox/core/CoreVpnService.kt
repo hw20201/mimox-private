@@ -70,7 +70,11 @@ class CoreVpnService : VpnService() {
                         CoreProtocol.MSG_CALL ->
                             if (callIn == null || callOut == null) "bad call" else NativeCore.nativeCall(callIn, callOut)
                         CoreProtocol.MSG_VALIDATE ->
-                            NativeCore.nativeValidate(CoreProtocol.homeDir(this).absolutePath, candidate.absolutePath)
+                            NativeCore.nativeValidate(
+                                CoreProtocol.homeDir(this).absolutePath,
+                                candidate.absolutePath,
+                                xrayBinary(),
+                            )
                         else -> if (!coreRunning) {
                             "core is not running"
                         } else {
@@ -336,6 +340,13 @@ class CoreVpnService : VpnService() {
             return "allow-list is empty"
         }
 
+        // Snapshot the real underlying non-VPN network (DNS + NAT64 prefix) BEFORE
+        // establishing the VPN interface so `cm.activeNetwork` cannot return our own TUN.
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val underlying = findUnderlyingNetwork(cm)
+        val initialDns = collectSystemDns(cm, underlying)
+        val nat64Prefix = collectNat64Prefix(cm, underlying)
+
         val builder = Builder()
             .setSession("MimoX")
             .setMtu(mtu)
@@ -347,12 +358,18 @@ class CoreVpnService : VpnService() {
         if (o.bypassLan) {
             // Private, link-local and multicast ranges stay on the real
             // network (printers, NAS, casting); everything else, the fake-ip
-            // range included, goes into the TUN. IPv6: global unicast only.
+            // range included, goes into the TUN. IPv6: global unicast + NAT64.
             PUBLIC_V4.forEach { r -> r.split('/').let { builder.addRoute(it[0], it[1].toInt()) } }
             builder.addRoute("172.19.0.0", 30) // the TUN's own subnet (DNS)
             if (o.ipv6) {
                 builder.addRoute("2000::", 3)
                 builder.addRoute("fdfe:dcba:9876::", 126)
+                // RFC 6052 Well-Known NAT64 Prefix (IPv6-only cellular networks).
+                builder.addRoute("64:ff9b::", 96)
+                // Also include any carrier-specific NAT64 prefix reported by Android 11+.
+                if (nat64Prefix != null) {
+                    runCatching { builder.addRoute(nat64Prefix.first, nat64Prefix.second) }
+                }
             }
         } else {
             builder.addRoute("0.0.0.0", 0)
@@ -377,11 +394,6 @@ class CoreVpnService : VpnService() {
         if (applyAppMode(builder, mode, apps) == 0 && mode == AppMode.ALLOW) {
             return "none of the apps in the allow list is installed any more: choose the apps again"
         }
-
-        // Snapshot the real underlying non-VPN network's DNS BEFORE establishing
-        // the VPN interface so `cm.activeNetwork` cannot return our own TUN.
-        val cm = getSystemService(ConnectivityManager::class.java)
-        val initialDns = collectSystemDns(cm, findUnderlyingNetwork(cm))
 
         val pfd: ParcelFileDescriptor = builder.establish()
             ?: return "VPN permission was revoked or another VPN is always-on"
@@ -533,6 +545,13 @@ class CoreVpnService : VpnService() {
     private fun collectSystemDns(cm: ConnectivityManager, network: Network?): String {
         val lp = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() } ?: return ""
         return formatLinkDns(lp)
+    }
+
+    private fun collectNat64Prefix(cm: ConnectivityManager, network: Network?): Pair<java.net.InetAddress, Int>? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val lp = network?.let { runCatching { cm.getLinkProperties(it) }.getOrNull() } ?: return null
+        val p = lp.nat64Prefix ?: return null
+        return p.address to p.prefixLength
     }
 
     private fun formatLinkDns(lp: LinkProperties): String =

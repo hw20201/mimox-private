@@ -59,10 +59,16 @@ var (
 	running    bool
 	current    Options
 	currentTun = config.General{}.Tun
+	activeWGs  []*dualStackWG
 )
 
 // ErrNotRunning is returned by Reload when Start has not succeeded.
 var ErrNotRunning = errors.New("engine is not running")
+
+// ErrTunRestartRequired is returned by Reload when an Android VpnService TUN
+// address-family setting (such as IPv6) changed and requires rebuilding the
+// VpnService interface instead of hot-reloading.
+var ErrTunRestartRequired = errors.New("tun configuration changed: vpn restart required")
 
 // Start parses configYAML, applies the managed layer and starts mihomo.
 // Calling Start while running acts like Reload with new options.
@@ -104,6 +110,7 @@ func Start(opts Options, configYAML []byte) error {
 		}
 		return err
 	}
+	wgs := installWireGuardDualStack(cfg, configYAML)
 	applyManaged(cfg, opts)
 	applySelections(cfg, sel)
 	hub.ApplyConfig(cfg)
@@ -111,6 +118,7 @@ func Start(opts Options, configYAML []byte) error {
 
 	current = opts
 	currentTun = cfg.General.Tun
+	activeWGs = wgs
 	running = true
 	return nil
 }
@@ -137,16 +145,21 @@ func Reload(configYAML []byte) error {
 	applyManaged(cfg, current)
 	// On Android VpnService (TunFd > 0), changing any TUN field causes mihomo's
 	// ReCreateTun to close the existing TunFd and try to reopen that same closed
-	// fd. Keep the active Tun config unchanged across hot reloads; TUN changes on
-	// Android go through a full VpnService restart (SPEC §6.1).
+	// fd. Reject IPv6 TUN topology mismatches explicitly so callers rebuild the
+	// VpnService instead of silently drifting out of sync (SPEC §6.1).
 	if current.TunFd > 0 {
+		if tunIPv6Changed(currentTun.Inet6Address, cfg.General.Tun.Inet6Address) {
+			return ErrTunRestartRequired
+		}
 		cfg.General.Tun = currentTun
 	}
+	wgs := installWireGuardDualStack(cfg, configYAML)
 	applySelections(cfg, sel)
 	// Keep the managed controller servers running instead of tearing down and
 	// recreating them asynchronously on every reload.
 	executor.ApplyConfig(cfg, true)
 	applySelections(cfg, sel)
+	activeWGs = wgs
 	return nil
 }
 
@@ -179,6 +192,7 @@ func Stop() {
 	}
 	executor.Shutdown()
 	xrayplug.Default.Stop()
+	activeWGs = nil
 	running = false
 }
 
@@ -192,6 +206,13 @@ func Running() bool {
 // Validate parses the config the same way Start would, without applying it.
 // It is the in-process equivalent of `mihomo -t` (SPEC §3.9 step ⑧).
 func Validate(homeDir string, configYAML []byte) error {
+	return ValidateWithXray(homeDir, "", configYAML)
+}
+
+// ValidateWithXray is like Validate, but explicitly specifies the Xray binary
+// path (needed on Android where libxray.so lives in nativeLibraryDir rather
+// than next to os.Executable()).
+func ValidateWithXray(homeDir, xrayBin string, configYAML []byte) error {
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -209,13 +230,28 @@ func Validate(homeDir string, configYAML []byte) error {
 	if err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
 	}
-	if err := xrayplug.ValidateWithBinary(defaultXrayBin(), x); err != nil {
+	if xrayBin == "" {
+		xrayBin = defaultXrayBin()
+	}
+	if err := xrayplug.ValidateWithBinary(xrayBin, x); err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
 	}
 	if _, err := extractSelections(configYAML); err != nil {
 		return err
 	}
 	return nil
+}
+
+func tunIPv6Changed(prev, next []netip.Prefix) bool {
+	if len(prev) != len(next) {
+		return true
+	}
+	for i := range prev {
+		if prev[i] != next[i] {
+			return true
+		}
+	}
+	return false
 }
 
 func defaultXrayBin() string {
@@ -236,13 +272,26 @@ func defaultXrayBin() string {
 	return ""
 }
 
-// CloseConnections closes all active tracked connections (e.g. on Android
-// network switch, SPEC F-RUN-9 / §6.1).
+// CloseConnections closes all active tracked connections and resets cached
+// WireGuard dual-stack endpoints so the next connection re-probes A/AAAA on
+// the new network (e.g. on Android Wi-Fi <-> cellular switch, SPEC F-RUN-9 / §6.1).
 func CloseConnections() {
+	ResetWireGuardEndpoints()
 	statistic.DefaultManager.Range(func(t statistic.Tracker) bool {
 		_ = t.Close()
 		return true
 	})
+}
+
+// ResetWireGuardEndpoints clears cached outer WireGuard endpoints across all
+// active dual-stack WireGuard adapters so they re-resolve and re-probe.
+func ResetWireGuardEndpoints() {
+	mu.Lock()
+	wgs := append([]*dualStackWG(nil), activeWGs...)
+	mu.Unlock()
+	for _, w := range wgs {
+		w.ResetEndpoints()
+	}
 }
 
 // Traffic returns the current per-second rates and the totals since start.

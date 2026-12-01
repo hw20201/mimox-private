@@ -242,11 +242,11 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
       if (mtu == null || mtu <= 0) {
         spec['mtu'] = 1280;
       }
-      final hasV4 = '${spec['ip'] ?? ''}'.trim().isNotEmpty;
-      final hasV6 = '${spec['ipv6'] ?? ''}'.trim().isNotEmpty;
-      if (hasV4 && !hasV6 && '${spec['ip-version'] ?? ''}'.trim().isEmpty) {
-        spec['ip-version'] = 'ipv4';
-      }
+      // Note: Do NOT auto-lock `ip-version: ipv4` on IPv4-only tunnels here,
+      // because Mihomo applies `ip-version` to outer endpoint resolution too
+      // (which would break IPv6-only or dual-stack failover endpoints). Inner
+      // tunnel IPv4/IPv6 isolation and outer dual-stack failover are enforced
+      // independently in Go (`core/engine/wg_dualstack.go`).
     }
     proxies.add(spec);
   }

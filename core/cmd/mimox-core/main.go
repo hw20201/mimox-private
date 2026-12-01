@@ -209,12 +209,16 @@ func cmdValidate(args []string) error {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
 	home := fs.String("home", "", "mihomo home dir")
 	cfgPath := fs.String("config", "", "config file")
+	xray := fs.String("xray", "", "Xray plugin executable (default: xray next to mimox-core)")
 	_ = fs.Parse(args)
+	if *xray == "" {
+		*xray = defaultXray()
+	}
 	buf, err := os.ReadFile(*cfgPath)
 	if err != nil {
 		return err
 	}
-	if err := engine.Validate(*home, buf); err != nil {
+	if err := engine.ValidateWithXray(*home, *xray, buf); err != nil {
 		return err
 	}
 	fmt.Println("OK")

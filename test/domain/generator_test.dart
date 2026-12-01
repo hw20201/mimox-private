@@ -364,7 +364,9 @@ void main() {
           .cast<Map>()
           .firstWhere((p) => p['name'] == 'WG-Surfshark');
       expect(wgOut['mtu'], 1280);
-      expect(wgOut['ip-version'], 'ipv4');
+      // Do not force-lock outer endpoint resolution to IPv4; Go engine isolates
+      // inner tunnel family from outer dual-stack endpoint failover.
+      expect(wgOut.containsKey('ip-version'), isFalse);
       final dns = r.config['dns'] as Map;
       expect(dns['proxy-server-nameserver'], ['system']);
       final policy = dns['proxy-server-nameserver-policy'] as Map;

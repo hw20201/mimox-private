@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -135,5 +137,83 @@ x-mimox-xray:
 	}
 	if cfg.General.Tun.Stack.String() != "gVisor" {
 		t.Fatalf("android stack=%v, want gVisor", cfg.General.Tun.Stack)
+	}
+}
+
+func TestReloadRejectsAndroidTunIPv6Change(t *testing.T) {
+	cfgV6On, err := parse([]byte("mixed-port: 0\nipv6: true\nmode: rule\nrules:\n  - MATCH,DIRECT\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgV6Off, err := parse([]byte("mixed-port: 0\nipv6: false\nmode: rule\nrules:\n  - MATCH,DIRECT\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyManaged(cfgV6On, Options{TunFd: 42})
+	applyManaged(cfgV6Off, Options{TunFd: 42})
+
+	if !tunIPv6Changed(cfgV6On.General.Tun.Inet6Address, cfgV6Off.General.Tun.Inet6Address) {
+		t.Fatal("expected tunIPv6Changed=true when Android TUN IPv6 flips true -> false")
+	}
+	if !tunIPv6Changed(cfgV6Off.General.Tun.Inet6Address, cfgV6On.General.Tun.Inet6Address) {
+		t.Fatal("expected tunIPv6Changed=true when Android TUN IPv6 flips false -> true")
+	}
+	if tunIPv6Changed(cfgV6On.General.Tun.Inet6Address, cfgV6On.General.Tun.Inet6Address) {
+		t.Fatal("expected tunIPv6Changed=false when Android TUN IPv6 is unchanged")
+	}
+
+	// Simulate an active Android VpnService state and confirm Reload rejects IPv6 flip.
+	mu.Lock()
+	prevRunning, prevCurrent, prevTun := running, current, currentTun
+	running = true
+	current = Options{HomeDir: t.TempDir(), TunFd: 42}
+	currentTun = cfgV6On.General.Tun
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		running, current, currentTun = prevRunning, prevCurrent, prevTun
+		mu.Unlock()
+	}()
+
+	err = Reload([]byte("mixed-port: 0\nipv6: false\nmode: rule\nrules:\n  - MATCH,DIRECT\n"))
+	if err != ErrTunRestartRequired {
+		t.Fatalf("Reload with flipped Android TUN ipv6 got err=%v, want ErrTunRestartRequired", err)
+	}
+}
+
+func TestValidateWithXrayExplicitBinary(t *testing.T) {
+	dir := t.TempDir()
+	var fakeBin string
+	if runtime.GOOS == "windows" {
+		fakeBin = filepath.Join(dir, "fake-xray.cmd")
+		if err := os.WriteFile(fakeBin, []byte("@echo off\r\necho fake xray rejection\r\nexit /b 1\r\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		fakeBin = filepath.Join(dir, "fake-xray.sh")
+		if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\necho fake xray rejection\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Structurally valid Xray config that passes xrayplug.Validate(), so only
+	// running the explicitly provided binary can reject it.
+	cfg := `mixed-port: 0
+mode: rule
+rules:
+  - MATCH,DIRECT
+x-mimox-xray:
+  inbounds:
+    - tag: in-1
+      listen: 127.0.0.1
+      port: 20001
+      protocol: socks
+  outbounds:
+    - tag: out-1
+      protocol: freedom
+`
+	err := ValidateWithXray(dir, fakeBin, []byte(cfg))
+	if err == nil || !strings.Contains(err.Error(), "fake xray rejection") {
+		t.Fatalf("ValidateWithXray(explicit bin) got err=%v, want fake xray rejection", err)
 	}
 }

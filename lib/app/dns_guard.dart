@@ -41,7 +41,9 @@ bool isLikelyCommercialVpnHost(String host) {
   return false;
 }
 
-/// Snapshot of direct (non-proxied) DNS health for a failing node's host.
+/// Snapshot of direct (non-proxied) dual-stack DNS health for a failing node's host.
+/// A (IPv4) and AAAA (IPv6) records are probed independently so IPv6-only
+/// node hostnames are not misclassified as DNS failures.
 class DnsProbeResult {
   const DnsProbeResult({
     required this.host,
@@ -50,6 +52,11 @@ class DnsProbeResult {
     required this.cnDohIps,
     required this.overseasDohIps,
     required this.overseasDohReachable,
+    this.systemIpsV6 = const [],
+    this.systemErrorV6 = false,
+    this.cnDohIpsV6 = const [],
+    this.overseasDohIpsV6 = const [],
+    this.overseasDohReachableV6 = false,
   });
 
   final String host;
@@ -58,6 +65,45 @@ class DnsProbeResult {
   final List<String> cnDohIps;
   final List<String> overseasDohIps;
   final bool overseasDohReachable;
+
+  final List<String> systemIpsV6;
+  final bool systemErrorV6;
+  final List<String> cnDohIpsV6;
+  final List<String> overseasDohIpsV6;
+  final bool overseasDohReachableV6;
+
+  List<String> get allSystemIps => [...systemIps, ...systemIpsV6];
+  List<String> get allCnDohIps => [...cnDohIps, ...cnDohIpsV6];
+  List<String> get allOverseasDohIps => [...overseasDohIps, ...overseasDohIpsV6];
+
+  bool get anyOverseasDohReachable => overseasDohReachable || overseasDohReachableV6;
+
+  /// True when the system resolver returned at least one usable real IP
+  /// (either A or AAAA) without failing across all queried families.
+  bool get hasUsableSystemIps => systemIps.isNotEmpty || systemIpsV6.isNotEmpty;
+
+  /// True when system DNS failed to resolve any usable record across all
+  /// families (e.g. both A and AAAA failed, or A failed when AAAA wasn't present).
+  bool get systemFailedAll => !hasUsableSystemIps && (systemError || systemErrorV6);
+
+  /// True when two resolvers disagree on at least one shared address family,
+  /// or when [lhs] has no usable IPs while [rhs] does.
+  static bool familiesDisagree({
+    required List<String> lhsV4,
+    required List<String> lhsV6,
+    required List<String> rhsV4,
+    required List<String> rhsV6,
+  }) {
+    final lhsAny = lhsV4.isNotEmpty || lhsV6.isNotEmpty;
+    final rhsAny = rhsV4.isNotEmpty || rhsV6.isNotEmpty;
+    if (!rhsAny) return false;
+    if (!lhsAny) return true;
+    final v4Compared = lhsV4.isNotEmpty && rhsV4.isNotEmpty;
+    final v6Compared = lhsV6.isNotEmpty && rhsV6.isNotEmpty;
+    if (v4Compared && !_hasOverlap(lhsV4, rhsV4)) return true;
+    if (v6Compared && !_hasOverlap(lhsV6, rhsV6)) return true;
+    return false;
+  }
 }
 
 typedef DnsProbeFn = Future<DnsProbeResult> Function(String host);
@@ -190,28 +236,45 @@ DnsRemediationPlan planDnsRemediation({
   final isCommercial = isLikelyCommercialVpnHost(host);
   final logDnsErr = logsShowDnsError(recentLogLines, host);
 
+  final overseasReachable = probe.anyOverseasDohReachable;
+  final hasOverseasIps = probe.allOverseasDohIps.isNotEmpty;
+  final hasCnIps = probe.allCnDohIps.isNotEmpty;
+  final sysDisagreesOverseas = DnsProbeResult.familiesDisagree(
+    lhsV4: probe.systemIps,
+    lhsV6: probe.systemIpsV6,
+    rhsV4: probe.overseasDohIps,
+    rhsV6: probe.overseasDohIpsV6,
+  );
+  final sysDisagreesCn = DnsProbeResult.familiesDisagree(
+    lhsV4: probe.systemIps,
+    lhsV6: probe.systemIpsV6,
+    rhsV4: probe.cnDohIps,
+    rhsV6: probe.cnDohIpsV6,
+  );
+  final cnDisagreesOverseas = DnsProbeResult.familiesDisagree(
+    lhsV4: probe.cnDohIps,
+    lhsV6: probe.cnDohIpsV6,
+    rhsV4: probe.overseasDohIps,
+    rhsV6: probe.overseasDohIpsV6,
+  );
+
   final trials = <DnsPreset>[];
   if (canAutoSwitchPreset) {
     // Case A: Direct overseas DoH works (flipped router / overseas network),
-    // but system DNS errored or returned a conflicting IP (e.g. static ISP DNS).
-    final overseasDisagrees = probe.overseasDohReachable &&
-        probe.overseasDohIps.isNotEmpty &&
-        (probe.systemError ||
-            logDnsErr ||
-            (probe.systemIps.isNotEmpty && !_hasOverlap(probe.systemIps, probe.overseasDohIps)));
+    // but system DNS errored across all families or disagreed on A/AAAA.
+    final overseasDisagrees = overseasReachable &&
+        hasOverseasIps &&
+        (probe.systemFailedAll || logDnsErr || sysDisagreesOverseas);
     if (overseasDisagrees) {
       trials.add(DnsPreset.overseasDoh);
     }
 
     // Case B: Direct overseas DoH is blocked/unreachable (mainland China),
-    // while AliDNS DoH returned valid IPs and system UDP/53 failed, errored,
-    // or disagreed (classic ISP / campus UDP/53 hijack or outage).
-    final cnDohMightFix = !probe.overseasDohReachable &&
-        probe.cnDohIps.isNotEmpty &&
-        (probe.systemError ||
-            logDnsErr ||
-            probe.systemIps.isEmpty ||
-            !_hasOverlap(probe.systemIps, probe.cnDohIps));
+    // while AliDNS DoH returned valid A/AAAA IPs and system UDP/53 failed
+    // across all families or disagreed (classic ISP / campus UDP/53 hijack).
+    final cnDohMightFix = !overseasReachable &&
+        hasCnIps &&
+        (probe.systemFailedAll || logDnsErr || !probe.hasUsableSystemIps || sysDisagreesCn);
     if (cnDohMightFix) {
       trials.add(DnsPreset.cnDoh);
     }
@@ -219,7 +282,7 @@ DnsRemediationPlan planDnsRemediation({
 
   // Advisory when automatic remediation cannot fix the node:
   DnsAdvisory? advisory;
-  if (!probe.overseasDohReachable && (isTunnelVpn || isCommercial)) {
+  if (!overseasReachable && (isTunnelVpn || isCommercial)) {
     advisory = DnsAdvisory(
       kind: DnsAdvisoryKind.needsChainedProxy,
       nodeId: node.id,
@@ -228,11 +291,11 @@ DnsRemediationPlan planDnsRemediation({
       host: host,
       hasFrontCandidates: hasFrontCandidates,
     );
-  } else if (probe.overseasDohReachable &&
+  } else if (overseasReachable &&
       usingCustomCnDoh &&
-      probe.overseasDohIps.isNotEmpty &&
-      probe.cnDohIps.isNotEmpty &&
-      !_hasOverlap(probe.overseasDohIps, probe.cnDohIps)) {
+      hasOverseasIps &&
+      hasCnIps &&
+      cnDisagreesOverseas) {
     advisory = DnsAdvisory(
       kind: DnsAdvisoryKind.customDnsPoisoned,
       nodeId: node.id,
@@ -289,49 +352,74 @@ Future<DnsGuardOutcome> runDnsGuard({
   return const DnsGuardOutcome.none();
 }
 
-/// Performs lightweight direct (non-proxied) DNS health probes against:
-/// 1. OS / router DNS (`InternetAddress.lookup`)
-/// 2. Mainland China DoH (`223.5.5.5` / `223.6.6.6`)
-/// 3. Overseas DoH (`1.1.1.1` / `8.8.8.8`)
+/// Performs lightweight direct (non-proxied) dual-stack (A + AAAA) DNS health
+/// probes against:
+/// 1. OS / router DNS (`InternetAddress.lookup` for IPv4 and IPv6 independently)
+/// 2. Mainland China DoH (`223.5.5.5` / `223.6.6.6`, A & AAAA)
+/// 3. Overseas DoH (`1.1.1.1` / `8.8.8.8`, A & AAAA)
 Future<DnsProbeResult> probeDnsHealth(String host) async {
-  final sysFuture = _lookupSystemDirect(host);
-  final cnFuture = _lookupDohDirect(host, const [
+  const cnEndpoints = [
     ('223.5.5.5', '/resolve'),
     ('223.6.6.6', '/resolve'),
-  ]);
-  final overseasFuture = _lookupDohDirect(host, const [
+  ];
+  const overseasEndpoints = [
     ('1.1.1.1', '/dns-query'),
     ('8.8.8.8', '/resolve'),
+  ];
+
+  final results = await Future.wait([
+    _lookupSystemDirect(host, InternetAddressType.IPv4),
+    _lookupSystemDirect(host, InternetAddressType.IPv6),
+    _lookupDohDirect(host, cnEndpoints, recordType: 'A', dnsTypeCode: 1),
+    _lookupDohDirect(host, cnEndpoints, recordType: 'AAAA', dnsTypeCode: 28),
+    _lookupDohDirect(host, overseasEndpoints, recordType: 'A', dnsTypeCode: 1),
+    _lookupDohDirect(host, overseasEndpoints, recordType: 'AAAA', dnsTypeCode: 28),
   ]);
 
-  final results = await Future.wait([sysFuture, cnFuture, overseasFuture]);
-  final sys = results[0] as ({List<String> ips, bool error});
-  final cn = results[1] as ({List<String> ips, bool reachable});
-  final ov = results[2] as ({List<String> ips, bool reachable});
+  final sysV4 = results[0] as ({List<String> ips, bool error});
+  final sysV6 = results[1] as ({List<String> ips, bool error});
+  final cnV4 = results[2] as ({List<String> ips, bool reachable});
+  final cnV6 = results[3] as ({List<String> ips, bool reachable});
+  final ovV4 = results[4] as ({List<String> ips, bool reachable});
+  final ovV6 = results[5] as ({List<String> ips, bool reachable});
 
   return DnsProbeResult(
     host: host,
-    systemIps: sys.ips,
-    systemError: sys.error,
-    cnDohIps: cn.ips,
-    overseasDohIps: ov.ips,
-    overseasDohReachable: ov.reachable,
+    systemIps: sysV4.ips,
+    systemError: sysV4.error,
+    systemIpsV6: sysV6.ips,
+    systemErrorV6: sysV6.error,
+    cnDohIps: cnV4.ips,
+    cnDohIpsV6: cnV6.ips,
+    overseasDohIps: ovV4.ips,
+    overseasDohReachable: ovV4.reachable,
+    overseasDohIpsV6: ovV6.ips,
+    overseasDohReachableV6: ovV6.reachable,
   );
 }
 
-Future<({List<String> ips, bool error})> _lookupSystemDirect(String host) async {
+Future<({List<String> ips, bool error})> _lookupSystemDirect(
+  String host,
+  InternetAddressType type,
+) async {
   try {
-    final addrs = await InternetAddress.lookup(host, type: InternetAddressType.IPv4)
+    final addrs = await InternetAddress.lookup(host, type: type)
         .timeout(const Duration(seconds: 2));
     final real = <String>[];
     var sawFakeIp = false;
     for (final a in addrs) {
+      if (a.type != type) continue;
       if (HostResolver.isUsableRealIp(a)) {
         if (!real.contains(a.address)) real.add(a.address);
       } else if (a.type == InternetAddressType.IPv4 &&
           a.rawAddress.length == 4 &&
           a.rawAddress[0] == 198 &&
           (a.rawAddress[1] == 18 || a.rawAddress[1] == 19)) {
+        sawFakeIp = true;
+      } else if (a.type == InternetAddressType.IPv6 &&
+          a.rawAddress.length == 16 &&
+          a.rawAddress[0] == 0xfc &&
+          a.rawAddress[1] == 0x00) {
         sawFakeIp = true;
       }
     }
@@ -344,15 +432,19 @@ Future<({List<String> ips, bool error})> _lookupSystemDirect(String host) async 
 
 Future<({List<String> ips, bool reachable})> _lookupDohDirect(
   String host,
-  List<(String, String)> endpoints,
-) async {
+  List<(String, String)> endpoints, {
+  required String recordType,
+  required int dnsTypeCode,
+}) async {
+  final expectedAddrType =
+      dnsTypeCode == 28 ? InternetAddressType.IPv6 : InternetAddressType.IPv4;
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 2)
     ..findProxy = (_) => 'DIRECT';
   try {
     for (final (ip, path) in endpoints) {
       try {
-        final uri = Uri.https(ip, path, {'name': host, 'type': 'A'});
+        final uri = Uri.https(ip, path, {'name': host, 'type': recordType});
         final req = await client.getUrl(uri).timeout(const Duration(seconds: 2));
         req.headers.set(HttpHeaders.acceptHeader, 'application/dns-json');
         final resp = await req.close().timeout(const Duration(seconds: 2));
@@ -367,9 +459,12 @@ Future<({List<String> ips, bool reachable})> _lookupDohDirect(
         final ips = <String>[];
         if (ans is List) {
           for (final a in ans) {
-            if (a is Map && a['type'] == 1 && a['data'] is String) {
+            if (a is Map && a['type'] == dnsTypeCode && a['data'] is String) {
               final parsed = InternetAddress.tryParse(a['data'] as String);
-              if (parsed != null && HostResolver.isUsableRealIp(parsed) && !ips.contains(parsed.address)) {
+              if (parsed != null &&
+                  parsed.type == expectedAddrType &&
+                  HostResolver.isUsableRealIp(parsed) &&
+                  !ips.contains(parsed.address)) {
                 ips.add(parsed.address);
               }
             }

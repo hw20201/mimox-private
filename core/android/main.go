@@ -92,12 +92,12 @@ func mimoxStop() {
 }
 
 //export mimoxValidate
-func mimoxValidate(homeDir, configPath *C.char) *C.char {
+func mimoxValidate(homeDir, configPath, xrayBin *C.char) *C.char {
 	buf, err := os.ReadFile(C.GoString(configPath))
 	if err != nil {
 		return errOrNil(err)
 	}
-	return errOrNil(engine.Validate(C.GoString(homeDir), buf))
+	return errOrNil(engine.ValidateWithXray(C.GoString(homeDir), C.GoString(xrayBin), buf))
 }
 
 //export mimoxTraffic

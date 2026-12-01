@@ -33,7 +33,7 @@ object NativeCore {
     /** Pushes underlying network DNS servers (comma-separated IPs) into mihomo's system DNS resolver. */
     external fun nativeUpdateSystemDns(servers: String)
 
-    external fun nativeValidate(homeDir: String, configPath: String): String?
+    external fun nativeValidate(homeDir: String, configPath: String, xrayBin: String): String?
 
     /** Tools request file -> response file (core/tools/call.go). */
     external fun nativeCall(inPath: String, outPath: String): String?

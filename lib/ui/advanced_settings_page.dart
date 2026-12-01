@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -390,8 +392,22 @@ class AdvancedSettingsPage extends ConsumerWidget {
     final st = ref.watch(settingsProvider);
     final m = Mimo.of(context);
 
-    Future<void> applied({bool reconnect = false}) async {
+    Future<void> applied({bool reconnect = false, bool vpnRestart = false}) async {
       if (!s.running) return;
+      if (vpnRestart && Platform.isAndroid) {
+        if (await confirm(
+          context,
+          tr('重新连接？'),
+          tr('这个设置要重建 VPN 才生效，会断开几秒。'),
+          ok: tr('重新连接'),
+        )) {
+          await s.disconnect();
+          await s.connect();
+        } else if (context.mounted) {
+          snack(context, tr('重新连接后生效'));
+        }
+        return;
+      }
       if (reconnect) {
         snack(context, tr('重新连接后生效'));
         return;
@@ -414,8 +430,9 @@ class AdvancedSettingsPage extends ConsumerWidget {
                 tr('这里的设置全部清除，改用订阅或内核自己的值。'),
                 ok: tr('恢复'),
               )) {
+                final prevIpv6 = st.ipv6;
                 await st.resetAdvanced();
-                await applied();
+                await applied(vpnRestart: Platform.isAndroid && prevIpv6 != st.ipv6);
               }
             },
             child: Text(tr('全部恢复默认')),
@@ -458,7 +475,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
                 value: st.ipv6,
                 onChanged: (v) async {
                   st.ipv6 = v;
-                  await applied();
+                  await applied(vpnRestart: Platform.isAndroid);
                 },
               ),
               SwitchListTile(

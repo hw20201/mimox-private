@@ -233,4 +233,76 @@ void main() {
       isFalse,
     );
   });
+
+  test('AAAA-only node with healthy IPv6 system DNS does not falsely trigger DNS switch', () async {
+    final applied = <DnsPreset?>[];
+    final node = _node(name: 'US-v6', type: 'vless', spec: {'server': 'v6only.example.com'});
+    final outcome = await runDnsGuard(
+      nodeName: 'US-v6',
+      node: node,
+      host: 'v6only.example.com',
+      canAutoSwitchPreset: true,
+      usingCustomCnDoh: false,
+      hasFrontCandidates: false,
+      recentLogLines: const [],
+      probe: (_) async => const DnsProbeResult(
+        host: 'v6only.example.com',
+        systemIps: [],
+        systemError: true, // No A record on IPv6-only host
+        systemIpsV6: ['2001:db8::42'],
+        systemErrorV6: false,
+        cnDohIps: [],
+        cnDohIpsV6: ['2001:db8::42'],
+        overseasDohIps: [],
+        overseasDohReachable: true,
+        overseasDohIpsV6: ['2001:db8::42'],
+        overseasDohReachableV6: true,
+      ),
+      applyPreset: (p) async {
+        applied.add(p);
+        return true;
+      },
+      delay: (_) async => -1,
+    );
+
+    expect(applied, isEmpty);
+    expect(outcome.switchedPreset, isNull);
+    expect(outcome.advisory, isNull);
+  });
+
+  test('AAAA-only node with poisoned IPv6 system DNS auto-switches to overseasDoh', () async {
+    final applied = <DnsPreset?>[];
+    final node = _node(name: 'US-v6', type: 'vless', spec: {'server': 'v6only.example.com'});
+    final outcome = await runDnsGuard(
+      nodeName: 'US-v6',
+      node: node,
+      host: 'v6only.example.com',
+      canAutoSwitchPreset: true,
+      usingCustomCnDoh: false,
+      hasFrontCandidates: false,
+      recentLogLines: const [],
+      probe: (_) async => const DnsProbeResult(
+        host: 'v6only.example.com',
+        systemIps: [],
+        systemError: true,
+        systemIpsV6: ['2001:db8:bad::1'],
+        systemErrorV6: false,
+        cnDohIps: [],
+        cnDohIpsV6: ['2001:db8:bad::1'],
+        overseasDohIps: [],
+        overseasDohReachable: false,
+        overseasDohIpsV6: ['2001:db8:good::42'],
+        overseasDohReachableV6: true,
+      ),
+      applyPreset: (p) async {
+        applied.add(p);
+        return true;
+      },
+      delay: (_) async => 120,
+    );
+
+    expect(applied, [DnsPreset.overseasDoh]);
+    expect(outcome.switchedPreset, DnsPreset.overseasDoh);
+    expect(outcome.delayMs, 120);
+  });
 }

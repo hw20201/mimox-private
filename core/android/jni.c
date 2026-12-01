@@ -92,10 +92,10 @@ JNIEXPORT void JNICALL NATIVE(nativeStop)(JNIEnv *env, jobject thiz) {
     mimoxStop();
 }
 
-JNIEXPORT jstring JNICALL NATIVE(nativeValidate)(JNIEnv *env, jobject thiz, jstring home, jstring config) {
-    char *h = dup_jstring(env, home), *c = dup_jstring(env, config);
-    char *err = mimoxValidate(h, c);
-    free(h); free(c);
+JNIEXPORT jstring JNICALL NATIVE(nativeValidate)(JNIEnv *env, jobject thiz, jstring home, jstring config, jstring xray) {
+    char *h = dup_jstring(env, home), *c = dup_jstring(env, config), *x = dup_jstring(env, xray);
+    char *err = mimoxValidate(h, c, x);
+    free(h); free(c); free(x);
     return take_cstring(env, err);
 }
 
