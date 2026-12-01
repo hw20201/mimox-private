@@ -51,9 +51,61 @@ class CoreVpnService : VpnService() {
             CoreProtocol.MSG_REGISTER -> msg.replyTo?.let { clients += it; pushState(it) }
             CoreProtocol.MSG_UNREGISTER -> msg.replyTo?.let { clients -= it }
             CoreProtocol.MSG_VALIDATE, CoreProtocol.MSG_RELOAD, CoreProtocol.MSG_CALL -> handleRequest(msg)
+            CoreProtocol.MSG_STOP -> handleStopRequest(msg)
+            CoreProtocol.MSG_CLEAR_SNAPSHOT -> handleClearSnapshotRequest(msg)
         }
         true
     })
+
+    private fun sendReply(replyTo: Messenger?, what: Int, reqId: Int, error: String?) {
+        if (replyTo == null) return
+        val reply = Message.obtain(null, what + CoreProtocol.REPLY_OFFSET).apply {
+            data = Bundle().apply {
+                putInt(CoreProtocol.KEY_REQ_ID, reqId)
+                putString(CoreProtocol.KEY_ERROR, error)
+            }
+        }
+        try {
+            replyTo.send(reply)
+        } catch (_: RemoteException) {
+            // client went away
+        }
+    }
+
+    /**
+     * AUD-03: synchronous stop acknowledgement. Waits until [NativeCore.nativeStop]
+     * and VpnService cleanup have completed on [worker] + [main] before replying.
+     */
+    private fun handleStopRequest(msg: Message) {
+        val reqId = msg.data.getInt(CoreProtocol.KEY_REQ_ID)
+        val replyTo = msg.replyTo
+        stop(error = null, revoked = false, ackWhat = CoreProtocol.MSG_STOP, ackReqId = reqId, ackReplyTo = replyTo)
+    }
+
+    /**
+     * AUD-03: serialized snapshot cleanup & disk verification in `:core`.
+     */
+    private fun handleClearSnapshotRequest(msg: Message) {
+        val reqId = msg.data.getInt(CoreProtocol.KEY_REQ_ID)
+        val replyTo = msg.replyTo
+        worker.execute {
+            val err = runCatching { CoreProtocol.clearSnapshotVerified(this) }
+                .exceptionOrNull()?.let { it.message ?: it.toString() }
+            main.post {
+                cardNode = null
+                activeNode = null
+                refreshTiles(this)
+                if (state == State.IDLE || state == State.ERROR) {
+                    showingNotification = false
+                    runCatching { getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID) }
+                    session?.isActive = false
+                    runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                    stopSelf()
+                }
+                sendReply(replyTo, CoreProtocol.MSG_CLEAR_SNAPSHOT, reqId, err)
+            }
+        }
+    }
 
     /** Validate / reload run on [worker] (they can block); the reply goes to msg.replyTo. */
     private fun handleRequest(msg: Message) {
@@ -191,9 +243,13 @@ class CoreVpnService : VpnService() {
             CoreProtocol.ACTION_START -> {
                 // Must enter the foreground quickly after startForegroundService().
                 enterForeground()
-                val o = Options.from(intent)
-                o.save(this)
-                start(o)
+                if (CoreProtocol.isRestoreInProgress(this)) {
+                    stop("backup restore is in progress")
+                } else {
+                    val o = Options.from(intent)
+                    o.save(this)
+                    start(o)
+                }
             }
             CoreProtocol.ACTION_START_LAST -> {
                 enterForeground()
@@ -317,6 +373,10 @@ class CoreVpnService : VpnService() {
 
     /** Starting while running is a full restart: per-app changes need a new TUN. */
     private fun start(o: Options) {
+        if (CoreProtocol.isRestoreInProgress(this)) {
+            stop("backup restore is in progress")
+            return
+        }
         val seq = ++runSeq
         lastRevoked = false
         lastEvent = "normal"
@@ -363,6 +423,7 @@ class CoreVpnService : VpnService() {
      */
     private fun startCore(o: Options, seq: Int): String? {
         if (seq != runSeq) return "VPN start superseded or revoked"
+        if (CoreProtocol.isRestoreInProgress(this)) return "backup restore is in progress"
         val mode = o.mode
         val apps = o.apps
         val config = CoreProtocol.configFile(this)
@@ -461,16 +522,25 @@ class CoreVpnService : VpnService() {
             runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
             return err
         }
-        // Native core now owns fd. If revoke/stop arrived concurrently while
-        // nativeStart was executing, tear down immediately via nativeStop()
-        // (which closes fd once) so a revoked VPN never stays active.
-        if (seq != runSeq) {
-            runCatching { NativeCore.nativeStop() }
+        // Native core now owns fd. If revoke/stop or restore barrier arrived concurrently
+        // while nativeStart was executing, tear down immediately via nativeStop()
+        // (which closes fd once) so a revoked or barrier-blocked VPN never stays active.
+        if (seq != runSeq || CoreProtocol.isRestoreInProgress(this)) {
+            runCatching { performNativeStop() }
             coreRunning = false
-            return "VPN was revoked during start"
+            return if (CoreProtocol.isRestoreInProgress(this)) "backup restore started during VPN start" else "VPN was revoked during start"
         }
         coreRunning = true
         return null
+    }
+
+    private fun performNativeStop() {
+        val hook = testNativeStop
+        if (hook != null) {
+            hook()
+        } else {
+            NativeCore.nativeStop()
+        }
     }
 
     /** SPEC §6.4: libxray.so is an executable, extracted with the other native libraries. */
@@ -509,9 +579,15 @@ class CoreVpnService : VpnService() {
         false // uninstalled since the list was saved; skipped
     }
 
-    private fun stop(error: String?, revoked: Boolean = false) {
-        if (!revoked && state == State.STOPPING) return
-        if (!revoked && state == State.IDLE && error == null) return
+    private fun stop(
+        error: String?,
+        revoked: Boolean = false,
+        ackWhat: Int? = null,
+        ackReqId: Int = 0,
+        ackReplyTo: Messenger? = null,
+    ) {
+        if (!revoked && ackReplyTo == null && state == State.STOPPING) return
+        if (!revoked && ackReplyTo == null && state == State.IDLE && error == null) return
         val seq = ++runSeq
         lastRevoked = revoked
         lastEvent = if (revoked) "revoked" else "stopped"
@@ -523,29 +599,37 @@ class CoreVpnService : VpnService() {
         main.removeCallbacks(trafficTick)
         unregisterNetworkCallback()
         worker.execute {
-            if (coreRunning) {
-                NativeCore.nativeStop()
-                coreRunning = false
+            val stopErr = if (coreRunning) {
+                runCatching { performNativeStop() }
+                    .onSuccess { coreRunning = false }
+                    .exceptionOrNull()?.let { it.message ?: it.toString() }
+            } else {
+                null
             }
             main.post {
-                if (seq != runSeq) return@post
-                lastError = error
-                setState(if (error == null) State.IDLE else State.ERROR)
-                if (cardMode != CoreProtocol.CARD_MODE_PLAIN) {
-                    // Both native control card and media card stay on screen
-                    // with a 1-tap Connect action until the user taps 隐藏.
-                    if (cardMode != CoreProtocol.CARD_MODE_MEDIA) session?.isActive = false
-                    showingNotification = true
-                    ensureChannels()
-                    runCatching {
-                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildIdleNotification(error))
+                if (seq == runSeq) {
+                    val effectiveError = error ?: stopErr
+                    lastError = effectiveError
+                    setState(if (effectiveError == null) State.IDLE else State.ERROR)
+                    if (cardMode != CoreProtocol.CARD_MODE_PLAIN) {
+                        // Both native control card and media card stay on screen
+                        // with a 1-tap Connect action until the user taps 隐藏.
+                        if (cardMode != CoreProtocol.CARD_MODE_MEDIA) session?.isActive = false
+                        showingNotification = true
+                        ensureChannels()
+                        runCatching {
+                            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildIdleNotification(effectiveError))
+                        }
+                    } else {
+                        // The plain notification goes with the connection.
+                        showingNotification = false
+                        session?.isActive = false
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
                     }
-                } else {
-                    // The plain notification goes with the connection.
-                    showingNotification = false
-                    session?.isActive = false
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                }
+                if (ackWhat != null && ackReplyTo != null) {
+                    sendReply(ackReplyTo, ackWhat, ackReqId, stopErr)
                 }
             }
         }
@@ -975,7 +1059,9 @@ class CoreVpnService : VpnService() {
      * to ask for it and connect (ACTION_TILE_CONNECT).
      */
     private fun buildIdleNotification(error: String?): Notification {
-        val connect = if (VpnService.prepare(this) == null && CoreProtocol.configFile(this).exists()) {
+        val connect = if (CoreProtocol.isRestoreInProgress(this)) {
+            null
+        } else if (VpnService.prepare(this) == null && CoreProtocol.configFile(this).exists()) {
             PendingIntent.getForegroundService(
                 this, 2, Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_START_LAST),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -1002,6 +1088,8 @@ class CoreVpnService : VpnService() {
         @Volatile var current: State = State.IDLE
         @Volatile var activeSecret: String = ""
         @Volatile var activeNode: String? = null
+        /** Test hook for JVM Robolectric unit tests (never set in production). */
+        @Volatile internal var testNativeStop: (() -> Unit)? = null
 
         fun refreshTiles(ctx: android.content.Context) {
             runCatching { TileService.requestListeningState(ctx, ComponentName(ctx, CoreTileService::class.java)) }

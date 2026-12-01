@@ -3569,10 +3569,10 @@ class AppState extends ChangeNotifier {
           message: 'backup restore in progress',
           source: 'restore',
         );
-        if (core is AndroidCore) {
-          await (core as AndroidCore).setRestoreBarrier(true);
-        }
         try {
+          if (core is AndroidCore) {
+            await (core as AndroidCore).setRestoreBarrier(true);
+          }
           if (_sysProxyPort != null) {
             final res = await core.setSystemProxyDetailed(false);
             lastSystemProxyResult = res;
@@ -3672,6 +3672,9 @@ class AppState extends ChangeNotifier {
           }
           if (core.isRunning) {
             await core.stop();
+            if (core.isRunning) {
+              throw BackupException('core is still running after stop acknowledgement');
+            }
             _detach();
           }
           await ensureGeodata(mihomoHome(this));
@@ -3735,9 +3738,31 @@ class AppState extends ChangeNotifier {
           );
           rethrow;
         } finally {
-          // Release Android restore barrier ONLY after verified restore completion (P1-04).
+          // Release Android restore barrier ONLY after verified restore completion (P1-04 / AUD-03).
           if (restoreVerified && core is AndroidCore) {
-            await (core as AndroidCore).setRestoreBarrier(false);
+            try {
+              await (core as AndroidCore).setRestoreBarrier(false);
+            } catch (e) {
+              activeRecoveryBarrier = await recoveryBarrier.activate(
+                reason: 'ANDROID_BARRIER_CLEAR_FAILED',
+                message: 'Failed to release Android restore barrier: $e',
+                source: 'restore',
+              );
+              _updateRuntimeFacts(
+                errors: [
+                  StructuredRuntimeError(
+                    stage: 'recovery',
+                    resource: 'restore',
+                    code: 'ANDROID_BARRIER_CLEAR_FAILED',
+                    message: '$e',
+                    userAction: 'verify_recovery',
+                  ),
+                ],
+                recoveryRequired: true,
+                deploymentPhase: DeploymentPhase.recoveryRequired,
+              );
+              rethrow;
+            }
           }
         }
       });

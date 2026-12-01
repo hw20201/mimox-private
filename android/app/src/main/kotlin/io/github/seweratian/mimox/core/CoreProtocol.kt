@@ -41,6 +41,9 @@ object CoreProtocol {
     const val MSG_RELOAD = 21      // hot-reload run/candidate.yaml; on success it becomes config.yaml
     // Tools call (script override, backup seal/open): data = {req_id, in, out}; files in run/
     const val MSG_CALL = 22
+    // AUD-03: synchronous stop & snapshot clear acknowledgements over Messenger.
+    const val MSG_STOP = 23
+    const val MSG_CLEAR_SNAPSHOT = 24
     const val KEY_IN = "in"
     const val KEY_OUT = "out"
     const val REPLY_OFFSET = 100
@@ -81,12 +84,54 @@ object CoreProtocol {
 
     fun isRestoreInProgress(ctx: Context): Boolean = restoreBarrierFile(ctx).exists()
 
+    /**
+     * Fail-closed cross-process restore barrier write/clear (AUD-03).
+     * Throws [java.io.IOException] if the barrier file cannot be created,
+     * deleted, or verified on disk.
+     */
     fun setRestoreBarrier(ctx: Context, active: Boolean) {
         val f = restoreBarrierFile(ctx)
         if (active) {
-            runCatching { f.writeText(System.currentTimeMillis().toString()) }
+            val parent = f.parentFile
+            if (parent != null && !parent.exists() && !parent.mkdirs()) {
+                throw java.io.IOException("Failed to create restore barrier directory: ${parent.absolutePath}")
+            }
+            val tmp = File(f.parentFile, "${f.name}.tmp")
+            tmp.writeText(System.currentTimeMillis().toString())
+            if (!tmp.renameTo(f)) {
+                tmp.delete()
+                f.writeText(System.currentTimeMillis().toString())
+            }
+            if (!f.exists() || !f.isFile || f.length() <= 0L) {
+                throw java.io.IOException("Restore barrier write could not be verified: ${f.absolutePath}")
+            }
         } else {
-            runCatching { f.delete() }
+            if (f.exists() && !f.delete()) {
+                throw java.io.IOException("Failed to delete restore barrier: ${f.absolutePath}")
+            }
+            if (f.exists()) {
+                throw java.io.IOException("Restore barrier still exists after delete: ${f.absolutePath}")
+            }
+        }
+    }
+
+    /**
+     * Deletes all cached VPN startup snapshots and verifies every file and
+     * preference entry is gone (AUD-03). Throws [java.io.IOException] on failure.
+     */
+    fun clearSnapshotVerified(ctx: Context) {
+        val targets = listOf(configFile(ctx), CardNodes.file(ctx), CardNodes.pickFile(ctx))
+        for (f in targets) {
+            if (f.exists() && !f.delete()) {
+                throw java.io.IOException("Failed to delete snapshot file: ${f.name}")
+            }
+            if (f.exists()) {
+                throw java.io.IOException("Snapshot file still exists after delete: ${f.name}")
+            }
+        }
+        val committed = lastStart(ctx).edit().clear().commit()
+        if (!committed) {
+            throw java.io.IOException("Failed to commit cleared last-start preferences")
         }
     }
 

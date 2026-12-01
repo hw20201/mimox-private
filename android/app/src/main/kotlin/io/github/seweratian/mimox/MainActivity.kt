@@ -251,10 +251,7 @@ class MainActivity : FlutterActivity() {
     private fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "start" -> start(call, result)
-            "stop" -> {
-                startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_STOP))
-                result.success(null)
-            }
+            "stop" -> stopCoreAndWait(result)
             "controller" -> result.success(
                 mapOf(
                     "unixSocket" to CoreProtocol.controllerSocket(this).absolutePath,
@@ -308,19 +305,14 @@ class MainActivity : FlutterActivity() {
             "exitUiKeepCore" -> result.success(exitUiKeepCore())
             "setRestoreBarrier" -> {
                 val active = call.argument<Boolean>("active") == true
-                CoreProtocol.setRestoreBarrier(this, active)
-                result.success(null)
-            }
-            "clearSnapshot" -> {
-                runCatching { CoreProtocol.configFile(this).delete() }
-                runCatching { CardNodes.file(this).delete() }
-                runCatching { CardNodes.pickFile(this).delete() }
-                runCatching { CoreProtocol.lastStart(this).edit().clear().commit() }
-                runCatching {
-                    startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_CLEAR_SNAPSHOT))
+                try {
+                    CoreProtocol.setRestoreBarrier(this, active)
+                    result.success(true)
+                } catch (e: Throwable) {
+                    result.error("barrier_failed", e.message ?: e.toString(), null)
                 }
-                result.success(null)
             }
+            "clearSnapshot" -> clearSnapshotAndWait(result)
             "peekCardPick" -> {
                 val pick = CardNodes.peekPick(this)
                 result.success(
@@ -641,8 +633,128 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /**
+     * AUD-03: waits for real `:core` stop acknowledgement (NativeCore.nativeStop
+     * + VpnService cleanup) before returning success to Flutter.
+     */
+    private fun stopCoreAndWait(result: MethodChannel.Result) {
+        val svc = service
+        if (svc == null) {
+            if (lastState["state"] == CoreProtocol.State.IDLE.name) {
+                result.success(null)
+            } else {
+                runCatching { startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_STOP)) }
+                result.error("stop_unconfirmed", "core service not bound; stop cannot be confirmed", null)
+            }
+            return
+        }
+        val id = nextReqId++
+        var settled = false
+        val timeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            pending.remove(id)
+            result.error("stop_timeout", "core stop acknowledgement timed out", null)
+        }
+        pending[id] = object : MethodChannel.Result {
+            override fun success(error: Any?) {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                val err = error as? String
+                if (err == null) result.success(null) else result.error("stop_failed", err, null)
+            }
+            override fun error(code: String, message: String?, details: Any?) {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.error(code, message, details)
+            }
+            override fun notImplemented() {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.notImplemented()
+            }
+        }
+        val msg = Message.obtain(null, CoreProtocol.MSG_STOP).apply {
+            data = Bundle().apply { putInt(CoreProtocol.KEY_REQ_ID, id) }
+            replyTo = incoming
+        }
+        try {
+            svc.send(msg)
+            main.postDelayed(timeout, 10_000)
+        } catch (e: android.os.RemoteException) {
+            settled = true
+            pending.remove(id)
+            result.error("stop_failed", "core process is not reachable: ${e.message}", null)
+        }
+    }
+
+    /**
+     * AUD-03: deletes and verifies all startup snapshot files locally AND in `:core`.
+     */
+    private fun clearSnapshotAndWait(result: MethodChannel.Result) {
+        try {
+            CoreProtocol.clearSnapshotVerified(this)
+        } catch (e: Throwable) {
+            result.error("snapshot_clear_failed", e.message ?: e.toString(), null)
+            return
+        }
+        val svc = service
+        if (svc == null) {
+            result.success(true)
+            return
+        }
+        val id = nextReqId++
+        var settled = false
+        val timeout = Runnable {
+            if (settled) return@Runnable
+            settled = true
+            pending.remove(id)
+            result.error("snapshot_clear_timeout", "core snapshot clear acknowledgement timed out", null)
+        }
+        pending[id] = object : MethodChannel.Result {
+            override fun success(error: Any?) {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                val err = error as? String
+                if (err == null) result.success(true) else result.error("snapshot_clear_failed", err, null)
+            }
+            override fun error(code: String, message: String?, details: Any?) {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.error(code, message, details)
+            }
+            override fun notImplemented() {
+                if (settled) return
+                settled = true
+                main.removeCallbacks(timeout)
+                result.notImplemented()
+            }
+        }
+        val msg = Message.obtain(null, CoreProtocol.MSG_CLEAR_SNAPSHOT).apply {
+            data = Bundle().apply { putInt(CoreProtocol.KEY_REQ_ID, id) }
+            replyTo = incoming
+        }
+        try {
+            svc.send(msg)
+            main.postDelayed(timeout, 5_000)
+        } catch (e: android.os.RemoteException) {
+            settled = true
+            pending.remove(id)
+            result.error("snapshot_clear_failed", "core process is not reachable: ${e.message}", null)
+        }
+    }
+
     /** args: config (YAML string), appMode (ALL|DENY|ALLOW), apps (List<String>) */
     private fun start(call: MethodCall, result: MethodChannel.Result) {
+        if (CoreProtocol.isRestoreInProgress(this)) {
+            result.error("restore_barrier", "backup restore is in progress", null)
+            return
+        }
         val config = call.argument<String>("config")
         if (config.isNullOrBlank()) {
             result.error("bad_args", "config is empty", null)
@@ -685,6 +797,10 @@ class MainActivity : FlutterActivity() {
         pendingStart = null
         pendingResult = null
         if (resultCode == RESULT_OK && intent != null) {
+            if (CoreProtocol.isRestoreInProgress(this)) {
+                result?.error("restore_barrier", "backup restore is in progress", null)
+                return
+            }
             val ok = runCatching { startForegroundService(intent) }.isSuccess
             result?.success(ok)
         } else {

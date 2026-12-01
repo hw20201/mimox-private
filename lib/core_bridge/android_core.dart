@@ -57,7 +57,13 @@ class AndroidCore extends CoreController {
   }
 
   @override
-  Future<void> stop() => _method.invokeMethod('stop');
+  Future<void> stop() async {
+    final err = await _method.invokeMethod<Object?>('stop');
+    if (err is String && err.isNotEmpty) {
+      throw StateError('Android core stop failed: $err');
+    }
+    _running = false;
+  }
 
   @override
   Future<String?> validate(String configYaml) =>
@@ -94,14 +100,25 @@ class AndroidCore extends CoreController {
   bool get supportsPerApp => true;
 
   /// Invalidates cached native VPN config/options so tile/boot never start a
-  /// stale pre-restore snapshot.
-  Future<void> clearSnapshot() => _method.invokeMethod('clearSnapshot').catchError((_) => null);
+  /// stale pre-restore snapshot. Fail-closed (AUD-03): throws if deletion or
+  /// verification fails.
+  Future<void> clearSnapshot() async {
+    final ok = await _method.invokeMethod<bool>('clearSnapshot');
+    if (ok == false) {
+      throw StateError('Android snapshot clear returned false');
+    }
+  }
 
   /// Activates or releases the cross-process restore barrier on Android so
-  /// BootReceiver, CoreTileService, and notification card Connect stay frozen
-  /// during backup restore (R6 / DATA-07).
-  Future<void> setRestoreBarrier(bool active) =>
-      _method.invokeMethod('setRestoreBarrier', {'active': active}).catchError((_) => null);
+  /// BootReceiver, CoreTileService, notification card, and ACTION_START stay
+  /// blocked during backup restore (R6 / DATA-07 / AUD-03). Fail-closed: throws
+  /// on write/clear/verification failure!
+  Future<void> setRestoreBarrier(bool active) async {
+    final ok = await _method.invokeMethod<bool>('setRestoreBarrier', {'active': active});
+    if (ok == false) {
+      throw StateError('Android restore barrier update ($active) returned false');
+    }
+  }
 
   /// The notification card's ◀ ▶ cycle through [nodes] of [group] (null:
   /// no buttons). Read by the VPN process, so it works with the app closed.
