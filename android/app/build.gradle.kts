@@ -50,6 +50,18 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.isReturnDefaultValues = true
         unitTests.all {
+            // Use Google's official Maven Central GCS mirror by default so CI
+            // avoids Maven Central HTTP 429 rate limits when fetching Robolectric
+            // android-all-instrumented jars.
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                System.getProperty("robolectric.dependency.repo.url")
+                    ?: "https://maven-central.storage-download.googleapis.com/maven2",
+            )
+            it.systemProperty(
+                "robolectric.dependency.repo.id",
+                System.getProperty("robolectric.dependency.repo.id") ?: "google-maven-central",
+            )
             it.testLogging {
                 events("passed", "skipped", "failed")
                 exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
