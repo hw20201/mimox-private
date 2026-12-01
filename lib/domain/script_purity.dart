@@ -494,6 +494,13 @@ ScriptPurityReport analyzeScriptPurity(String script) {
 
     // 2a. Explicit decoded string checks (catches hex/unicode escapes like '\x6dixed-port')
     if (t.kind == _TokKind.string || t.kind == _TokKind.templatePlain) {
+      // F4-08: Tagged template literals (`tag`...``) invoke an arbitrary function with raw segments.
+      if (t.kind == _TokKind.templatePlain &&
+          prev != null &&
+          ((prev.kind == _TokKind.ident && !_jsKeywords.contains(prev.value)) ||
+              (prev.kind == _TokKind.punct && (prev.value == ')' || prev.value == ']')))) {
+        unprovable.add('tagged template literal at ${t.pos} cannot be statically proven');
+      }
       final lower = t.value.toLowerCase();
       for (final bad in _forbiddenKeys) {
         if (lower == bad || lower.contains('127.0.0.1') || lower.contains('x-mimox-')) {
@@ -503,6 +510,25 @@ ScriptPurityReport analyzeScriptPurity(String script) {
       }
       if (RegExp(r'\$\{[A-Za-z_][A-Za-z0-9_]*\}|%[A-Za-z_][A-Za-z0-9_]*%').hasMatch(t.value)) {
         unprovable.add('environment-like expansion pattern in literal at ${t.pos}');
+      }
+    }
+
+    // F4-08: Validate optional chaining `?.` syntax — must be followed by ident, `[`, or `(`.
+    if (t.kind == _TokKind.punct && t.value == '?.') {
+      final validNext = next != null &&
+          (next.kind == _TokKind.ident ||
+              (next.kind == _TokKind.punct && (next.value == '[' || next.value == '(')));
+      if (!validNext) {
+        unprovable.add('malformed optional chaining "?." at ${t.pos}');
+      }
+      // Indirect optional call `expr?.()` after `)` or `]` cannot be statically proven.
+      if (next != null &&
+          next.kind == _TokKind.punct &&
+          next.value == '(' &&
+          prev != null &&
+          prev.kind == _TokKind.punct &&
+          (prev.value == ')' || prev.value == ']')) {
+        unprovable.add('indirect optional call "?.()" at ${t.pos} cannot be statically proven');
       }
     }
 
@@ -534,8 +560,15 @@ ScriptPurityReport analyzeScriptPurity(String script) {
           unprovable.add('accesses reflective/unprovable property ".${t.value}" at ${t.pos}');
           continue;
         }
-        // Check method calls on objects: `.foo(...)` must be a known pure method
-        if (next != null && next.kind == _TokKind.punct && next.value == '(') {
+        // Check method calls on objects: `.foo(...)` and `.foo?.(...)` must be a known pure method
+        final isMethodCall = next != null &&
+            next.kind == _TokKind.punct &&
+            (next.value == '(' ||
+                (next.value == '?.' &&
+                    i + 2 < tokens.length &&
+                    tokens[i + 2].kind == _TokKind.punct &&
+                    tokens[i + 2].value == '('));
+        if (isMethodCall) {
           if (!_safeMethods.contains(t.value)) {
             unprovable.add('calls unverified method ".${t.value}()" at ${t.pos}');
           }
@@ -565,8 +598,15 @@ ScriptPurityReport analyzeScriptPurity(String script) {
         continue;
       }
 
-      // Direct function calls `foo(...)`: only safe globals or locally defined helper functions
-      if (next != null && next.kind == _TokKind.punct && next.value == '(') {
+      // Direct function calls `foo(...)` or `foo?.(...)`: only safe globals or locally defined helper functions
+      final isDirectCall = next != null &&
+          next.kind == _TokKind.punct &&
+          (next.value == '(' ||
+              (next.value == '?.' &&
+                  i + 2 < tokens.length &&
+                  tokens[i + 2].kind == _TokKind.punct &&
+                  tokens[i + 2].value == '('));
+      if (isDirectCall) {
         if (!_jsKeywords.contains(t.value) && !_safeGlobals.contains(t.value) && !isDeclaredInScope(t.value)) {
           unprovable.add('calls unknown/external function "${t.value}()" at ${t.pos}');
         } else if (isDeclaredInScope(t.value) && prev?.value != 'function') {
@@ -590,11 +630,14 @@ ScriptPurityReport analyzeScriptPurity(String script) {
       }
     }
 
-    // 2c. Bracket indexing `expr[ ... ]` — distinguish array literal `[1, 2]` from property subscript!
+    // 2c. Bracket indexing `expr[ ... ]` AND optional-chaining bracket indexing `expr?.[ ... ]` (F4-08)
+    // Distinguish array literal `[1, 2]` from property subscript!
     if (t.kind == _TokKind.punct && t.value == '[') {
       final isSubscript = prev != null &&
-          (prev.kind == _TokKind.ident && !_jsKeywords.contains(prev.value) ||
-              prev.kind == _TokKind.punct && (prev.value == ')' || prev.value == ']'));
+          ((prev.kind == _TokKind.ident && !_jsKeywords.contains(prev.value)) ||
+              prev.kind == _TokKind.string ||
+              prev.kind == _TokKind.templatePlain ||
+              (prev.kind == _TokKind.punct && (prev.value == ')' || prev.value == ']' || prev.value == '?.')));
       if (isSubscript) {
         final closeIdx = _findMatchingBracket(tokens, i);
         if (closeIdx < 0) {
@@ -602,7 +645,7 @@ ScriptPurityReport analyzeScriptPurity(String script) {
         } else {
           final innerLen = closeIdx - i - 1;
           if (innerLen != 1) {
-            // e.g. config['mixed-' + 'port'], config[a || b], config[fn()] -> UNPROVABLE!
+            // e.g. config['mixed-' + 'port'], config?.['po' + 'rt'], config?.[obj?.[key]] -> UNPROVABLE!
             unprovable.add('computed bracket expression at ${t.pos} cannot be statically proven');
           } else {
             final inner = tokens[i + 1];
@@ -616,7 +659,7 @@ ScriptPurityReport analyzeScriptPurity(String script) {
             } else if (inner.kind == _TokKind.number) {
               // Constant numeric index into an array (e.g. rules[0]) — safe!
             } else {
-              // Variable index `config[k]` — indirect key access cannot be statically proven!
+              // Variable index `config[k]` / `config?.[k]` — indirect key access cannot be statically proven!
               unprovable.add('indirect variable bracket access "[${inner.value}]" at ${inner.pos}');
             }
           }
@@ -920,8 +963,14 @@ List<_Tok> _tokenize(String src) {
         continue;
       }
     }
-    // Single-char punctuation
-    out.add(_Tok(_TokKind.punct, src[i], i));
+    // Single-char punctuation — reject unknown/unparseable characters fail-closed (F4-08).
+    const validSinglePunct = '(){}[];,.:?+-*/%<>=!&|^~';
+    final chStr = src[i];
+    if (!validSinglePunct.contains(chStr)) {
+      out.add(_Tok(_TokKind.error, 'unrecognized character "$chStr"', i));
+    } else {
+      out.add(_Tok(_TokKind.punct, chStr, i));
+    }
     i++;
   }
   return out;

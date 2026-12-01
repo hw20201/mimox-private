@@ -309,5 +309,92 @@ function main(config) {
 ''';
       expect(analyzeScriptPurity(safeLocalVar).purity, ScriptPurity.provenPure);
     });
+
+    test('F4-08: optional-chaining computed access, nested chains, optional calls, tagged templates, and unparseable syntax fail closed', () {
+      // F4-08-A: config?.[key] (dynamic variable optional bracket) -> unprovable
+      const optVar = '''
+function main(config) {
+  const key = 'rules';
+  const v = config?.[key];
+  return config;
+}
+''';
+      expect(analyzeScriptPurity(optVar).purity, ScriptPurity.unprovable);
+
+      // F4-08-B: config?.['port'] (forbidden key via optional bracket) -> violatesPurity
+      const optForbidden = '''
+function main(config) {
+  const p = config?.['port'];
+  return config;
+}
+''';
+      expect(analyzeScriptPurity(optForbidden).purity, ScriptPurity.violatesPurity);
+
+      // F4-08-C: config?.['po' + 'rt'] (computed string concat inside optional bracket) -> unprovable
+      const optConcat = '''
+function main(config) {
+  const p = config?.['po' + 'rt'];
+  return config;
+}
+''';
+      expect(analyzeScriptPurity(optConcat).purity, ScriptPurity.unprovable);
+
+      // F4-08-D: config?.[obj?.[key]] (nested optional chaining computed access) -> unprovable
+      const optNested = '''
+function main(config) {
+  const obj = { k: 'rules' };
+  const key = 'k';
+  const v = config?.[obj?.[key]];
+  return config;
+}
+''';
+      expect(analyzeScriptPurity(optNested).purity, ScriptPurity.unprovable);
+
+      // F4-08-E: optional-chaining unverified method/call, reflective optional key, tagged templates
+      const optUnverifiedMethod = '''
+function main(config) {
+  config.rules?.evilMethod?.();
+  return config;
+}
+''';
+      const optReflective = '''
+function main(config) {
+  return config?.['__proto__'];
+}
+''';
+      const taggedTpl = '''
+function main(config) {
+  function tag(s) { return s; }
+  tag`port`;
+  return config;
+}
+''';
+      for (final s in [optUnverifiedMethod, optReflective, taggedTpl]) {
+        final r = analyzeScriptPurity(s);
+        expect(r.isPure, isFalse, reason: 'must NOT be classified provenPure:\n$s');
+      }
+
+      // F4-08-F: unparseable / malformed JS syntax NEVER defaults to provenPure
+      for (final bad in [
+        'function main(config) { config?. + 1; return config; }',
+        'function main(config) { @@invalid; return config; }',
+        'function main(config) { config.rules.push("a"; return config; }',
+        'function main(config) { #privateField; return config; }',
+      ]) {
+        final r = analyzeScriptPurity(bad);
+        expect(r.purity, ScriptPurity.unprovable, reason: 'malformed syntax must be unprovable:\n$bad');
+      }
+
+      // Sanity: legitimate pure optional chaining still proves pure!
+      const pureOpt = '''
+function main(config) {
+  config?.rules?.unshift('DOMAIN,example.com,DIRECT');
+  const first = config?.['rules']?.[0];
+  if (first) config.rules.push('DOMAIN,ok.com,DIRECT');
+  return config;
+}
+''';
+      expect(analyzeScriptPurity(pureOpt).purity, ScriptPurity.provenPure);
+    });
   });
 }
