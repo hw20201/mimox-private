@@ -540,7 +540,7 @@ rules:
       final restoredRawRel = (await db2.select(db2.profiles).get()).single.rawRelPath!;
       expect(File('${dir2.path}/$restoredRawRel').existsSync(), isTrue);
 
-      // --- Hard crash #3: crash AFTER file swap (before settings import) -> rolls forward settings cleanly! ---
+      // --- Hard crash #3: crash AFTER file swap (before settings import & DB commit) -> rolls back cleanly! ---
       final dir3 = await Directory.systemTemp.createTemp('mimox-m5-crash3-');
       addTearDown(() => dir3.delete(recursive: true));
       final db3 = AppDb(NativeDatabase.memory());
@@ -565,8 +565,9 @@ rules:
         throwsA(anything),
       );
       final rec3 = await recoverInterruptedRestore(db: db3, dataDir: dir3, mihomoHome: home3, settings: settings3, verifySystemState: () async => null);
-      expect(rec3, RestoreRecoveryOutcome.rolledForward);
-      expect(settings3.runMode, 'global');
+      expect(rec3, RestoreRecoveryOutcome.rolledBack);
+      expect(settings3.runMode, 'direct');
+      expect(await db3.select(db3.profiles).get(), isEmpty);
     });
 
     test('DATA-08: preflight rejects future format, oversized member, duplicate target paths, and tampered SHA-256 without touching data', () {

@@ -153,10 +153,53 @@ void main() {
     });
 
     for (final stage in [
-      'after_db_commit',
       'during_files_swap',
       'after_files_swap',
       'during_settings_import',
+      'after_settings_import',
+      'before_db_commit',
+    ]) {
+      test('Phase A crash at $stage rolls back DB, files, and settings cleanly on restart', () async {
+        final env = await _makeLiveEnv();
+        final backup = await _makeTargetBackup(Directory.systemTemp);
+
+        await expectLater(
+          restoreBackup(
+            backup,
+            db: env.db,
+            dataDir: env.dir,
+            mihomoHome: env.home,
+            settings: env.settings,
+            targetEpoch: 'epoch-a-$stage',
+            verifySystemState: () async => null,
+            injectCrashAt: (s) {
+              if (s == stage) simulateRestoreCrash(s);
+            },
+          ),
+          throwsA(anything),
+        );
+        expect(await RecoveryBarrier(env.dir).isActive(), isTrue);
+
+        final report = await recoverInterruptedRestoreDetailed(
+          db: env.db,
+          dataDir: env.dir,
+          mihomoHome: env.home,
+          settings: env.settings,
+          verifySystemState: () async => null,
+        );
+        expect(report.outcome, RestoreRecoveryOutcome.rolledBack);
+        expect(await RecoveryBarrier(env.dir).isActive(), isFalse);
+        final profiles = await env.db.select(env.db.profiles).get();
+        expect(profiles.any((p) => p.name == 'OrigSub'), isTrue);
+        expect(File('${env.dir.path}/${env.origRawRel}').existsSync(), isTrue);
+        expect(File('${env.home.path}/cache.mrs').readAsStringSync(), 'old-cache-v1');
+        expect(env.settings.mixedPort, 7890);
+        expect(env.settings.runMode, 'rule');
+      });
+    }
+
+    for (final stage in [
+      'after_db_commit',
       'before_committed_journal',
       'before_journal_delete',
       'before_barrier_clear',

@@ -224,13 +224,18 @@ void main() {
       throwsA(anything),
     );
 
-    // Corrupt a staged raw file on disk to simulate storage corruption
+    // Corrupt restored/staged raw file on disk to simulate storage corruption
     final jf = File('${dir.path}/restore-journal.json');
     final j = Map<String, Object?>.from(jsonDecode(await jf.readAsString()) as Map);
+    final rawDir = Directory('${dir.path}/raw');
     final stagedRaw = Directory(j['stagedRawPath'] as String);
-    await for (final entity in stagedRaw.list(recursive: true)) {
-      if (entity is File) {
-        await entity.writeAsString('CORRUPTED_BYTES', flush: true);
+    for (final root in [rawDir, stagedRaw]) {
+      if (await root.exists()) {
+        await for (final entity in root.list(recursive: true)) {
+          if (entity is File) {
+            await entity.writeAsString('CORRUPTED_BYTES', flush: true);
+          }
+        }
       }
     }
 

@@ -294,7 +294,7 @@ void main() {
       await AndroidCore().setRestoreBarrier(true);
       expect(androidBarrierActive, isTrue);
 
-      // Simulate hard process death mid-file-swap after DB commit
+      // Simulate hard process death right after DB commit (before barrier clear)
       await expectLater(
         restoreBackup(
           backup,
@@ -304,7 +304,7 @@ void main() {
           targetEpoch: 'epoch-d-crash',
           verifySystemState: () async => null,
           injectCrashAt: (stage) {
-            if (stage == 'during_files_swap') simulateRestoreCrash(stage);
+            if (stage == 'after_db_commit') simulateRestoreCrash(stage);
           },
         ),
         throwsA(anything),
