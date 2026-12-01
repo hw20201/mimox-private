@@ -139,6 +139,7 @@ enum SubmitStatus {
   idConflict,
   staleGeneration,
   epochMismatch,
+  ownershipConflict,
   rejected,
 }
 
@@ -357,14 +358,19 @@ class SessionExecContext {
     required this.generation,
     required this.operationId,
     required this.isFenced,
+    this.verifyOwnership,
   });
 
   final String instanceId;
   final int generation;
   final String operationId;
 
-  /// Returns true if a newer generation or emergency revoke superseded this op.
+  /// Returns true if a newer generation, another coordinator instance, or
+  /// emergency revoke superseded this operation.
   final bool Function() isFenced;
+
+  /// Async cross-process verification against the durable journal on disk (P2-03).
+  final Future<bool> Function()? verifyOwnership;
 }
 
 /// Result returned by the side-effect executor to [SessionCoordinator].
@@ -399,17 +405,33 @@ class SessionCoordinator {
     String initialCatalogEpoch = 'epoch-1',
     this.maxEventBuffer = 256,
     this.maxRetainedReceipts = 128,
+    this.leaseDuration = const Duration(seconds: 60),
+    DateTime Function()? now,
   })  : _journalFile = File('${dataDir.path}${Platform.pathSeparator}session${Platform.pathSeparator}journal.json'),
+        _lockFile = File('${dataDir.path}${Platform.pathSeparator}session${Platform.pathSeparator}session.lock'),
         _catalogEpoch = initialCatalogEpoch,
+        _now = now ?? DateTime.now,
         instanceId = _newInstanceId();
 
   final File _journalFile;
+  final File _lockFile;
   final String scope;
   final int maxEventBuffer;
   final int maxRetainedReceipts;
+  final Duration leaseDuration;
+  final DateTime Function() _now;
 
   /// Unique ID generated on every coordinator startup (runtime-contract §2).
   final String instanceId;
+
+  /// In-process cross-instance serialization queues & live generation tracker
+  /// keyed by normalized journal path so multiple Dart instances in the same
+  /// process cannot race or bypass OS lock semantics (P2-03).
+  static final _processQueues = <String, Future<void>>{};
+  static final _liveGenerations = <String, int>{};
+  static final _liveOwners = <String, String?>{};
+
+  String get _lockKey => _journalFile.absolute.path.toLowerCase();
 
   static const _allowedCommands = {'connect', 'switch', 'reload', 'disconnect', 'revoke', 'select'};
 
@@ -419,6 +441,8 @@ class SessionCoordinator {
   int _opSeq = 0;
   String? _activeOperationId;
   String? _confirmedDeploymentId;
+  String? _activeOwnerInstanceId;
+  int _activeOwnerLeaseExpiresAtMs = 0;
   PendingJournalEntry? _pendingRecovery;
   RuntimeFactsSnapshot _snapshot = RuntimeFactsSnapshot.initial();
 
@@ -431,56 +455,150 @@ class SessionCoordinator {
   String get catalogEpoch => _catalogEpoch;
   int get generation => _generation;
   int get eventSeq => _eventSeq;
+  String? get activeOwnerInstanceId => _activeOwnerInstanceId;
   RuntimeFactsSnapshot get snapshot => _snapshot;
   PendingJournalEntry? get pendingRecovery => _pendingRecovery;
+
+  /// Executes [fn] under BOTH an in-process per-path mutex AND an OS-level
+  /// exclusive file lock (`session.lock`) so concurrent Dart instances and
+  /// separate OS processes cannot race on durable session ownership (P2-03).
+  Future<T> _withCrossInstanceLock<T>(Future<T> Function() fn) {
+    final key = _lockKey;
+    final prev = _processQueues[key] ?? Future<void>.value();
+    final completer = Completer<T>();
+    final next = prev.then((_) async {
+      await _lockFile.parent.create(recursive: true);
+      RandomAccessFile? raf;
+      try {
+        raf = await _lockFile.open(mode: FileMode.write);
+        var locked = false;
+        for (var attempt = 0; attempt < 50; attempt++) {
+          try {
+            await raf.lock(FileLock.exclusive);
+            locked = true;
+            break;
+          } on FileSystemException {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+        }
+        if (!locked) {
+          throw StateError('Unable to acquire cross-process session lock: ${_lockFile.path}');
+        }
+        final res = await fn();
+        completer.complete(res);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      } finally {
+        if (raf != null) {
+          try {
+            await raf.unlock();
+          } catch (_) {}
+          try {
+            await raf.close();
+          } catch (_) {}
+        }
+      }
+    });
+    _processQueues[key] = next.catchError((_) {});
+    return completer.future;
+  }
 
   /// Opens and loads the durable session journal; detects any uncommitted
   /// pending operation from a prior crashed instance (runtime-contract §4).
   Future<void> open() async {
     if (_loaded) return;
     _loaded = true;
+    await _withCrossInstanceLock(() async {
+      await _reloadFromDiskLocked(isInitialOpen: true);
+    });
+  }
+
+  /// Reloads durable state from `journal.json` while holding the cross-instance lock.
+  Future<void> _reloadFromDiskLocked({bool isInitialOpen = false}) async {
     if (!await _journalFile.exists()) return;
     try {
       final raw = jsonDecode(await _journalFile.readAsString());
       if (raw is! Map) return;
-      _generation = (raw['generation'] as num?)?.toInt() ?? 0;
+      final diskGen = (raw['generation'] as num?)?.toInt() ?? 0;
+      if (diskGen > _generation) _generation = diskGen;
       if (raw['catalogEpoch'] is String && (raw['catalogEpoch'] as String).isNotEmpty) {
         _catalogEpoch = raw['catalogEpoch'] as String;
       }
       _confirmedDeploymentId = raw['confirmedDeploymentId'] as String?;
+      _activeOwnerInstanceId = raw['activeOwnerInstanceId'] as String?;
+      _activeOwnerLeaseExpiresAtMs = (raw['activeOwnerLeaseExpiresAtMs'] as num?)?.toInt() ?? 0;
+      _liveGenerations[_lockKey] = _generation;
+      _liveOwners[_lockKey] = _activeOwnerInstanceId;
+
       final rawReceipts = raw['receipts'];
       if (rawReceipts is List) {
         for (final item in rawReceipts) {
           if (item is Map) {
             final rec = CommandReceipt.fromJson(Map<String, Object?>.from(item));
             final key = _dedupKey(rec.clientId, rec.requestId, rec.catalogEpoch);
+            if (!_receipts.containsKey(key)) {
+              _receiptOrder.add(key);
+            }
             _receipts[key] = rec;
-            _receiptOrder.add(key);
           }
         }
       }
       final rawPending = raw['pendingOp'];
       if (rawPending is Map) {
-        _pendingRecovery = PendingJournalEntry.fromJson(Map<String, Object?>.from(rawPending));
-        // Crash occurred before commit: mark Recovering until explicitly reconciled!
-        _snapshot = _snapshot.copyWith(
-          outcome: SessionOutcome.recovering,
-          generation: _generation,
-          catalogEpoch: _catalogEpoch,
-          confirmedDeploymentId: _confirmedDeploymentId,
-          activeOperationId: _pendingRecovery!.operationId,
-        );
+        final pending = PendingJournalEntry.fromJson(Map<String, Object?>.from(rawPending));
+        if (isInitialOpen || pending.ownerInstanceId != instanceId) {
+          _pendingRecovery = pending;
+        }
+        if (isInitialOpen) {
+          _snapshot = _snapshot.copyWith(
+            outcome: SessionOutcome.recovering,
+            generation: _generation,
+            catalogEpoch: _catalogEpoch,
+            confirmedDeploymentId: _confirmedDeploymentId,
+            activeOperationId: pending.operationId,
+          );
+        }
       } else {
-        _snapshot = _snapshot.copyWith(
-          generation: _generation,
-          catalogEpoch: _catalogEpoch,
-          confirmedDeploymentId: _confirmedDeploymentId,
-        );
+        if (isInitialOpen) {
+          _pendingRecovery = null;
+          _snapshot = _snapshot.copyWith(
+            generation: _generation,
+            catalogEpoch: _catalogEpoch,
+            confirmedDeploymentId: _confirmedDeploymentId,
+          );
+        }
       }
     } catch (_) {
-      // Corrupt journal: fail safe to unknown/degraded recovery state.
-      _snapshot = _snapshot.copyWith(outcome: SessionOutcome.degraded);
+      if (isInitialOpen) {
+        _snapshot = _snapshot.copyWith(outcome: SessionOutcome.degraded);
+      }
     }
+  }
+
+  /// Verifies against the durable journal whether this coordinator instance
+  /// still owns the active takeover lease (P2-03).
+  Future<bool> verifyOwnership({int? expectedGeneration}) async {
+    await open();
+    return _withCrossInstanceLock(() async {
+      await _reloadFromDiskLocked();
+      final nowMs = _now().millisecondsSinceEpoch;
+      if (expectedGeneration != null && _generation != expectedGeneration) return false;
+      if (_activeOwnerInstanceId != instanceId) return false;
+      if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) return false;
+      return true;
+    });
+  }
+
+  /// Renews this instance's active ownership lease if it still owns the session (P2-03).
+  Future<bool> renewLease() async {
+    await open();
+    return _withCrossInstanceLock(() async {
+      await _reloadFromDiskLocked();
+      if (_activeOwnerInstanceId != instanceId) return false;
+      _activeOwnerLeaseExpiresAtMs = _now().millisecondsSinceEpoch + leaseDuration.inMilliseconds;
+      await _persistJournalLocked(pendingOp: null);
+      return true;
+    });
   }
 
   /// Protocol handshake (runtime-contract §2).
@@ -535,23 +653,38 @@ class SessionCoordinator {
       _receipts[_dedupKey(clientId, requestId, catalogEpoch ?? _catalogEpoch)];
 
   /// Verifies whether an incoming asynchronous ACK/callback still belongs to
-  /// this coordinator instance and active generation (R4).
-  bool acceptCallback({required String fromInstanceId, required int fromGeneration}) =>
-      fromInstanceId == instanceId && fromGeneration == _generation;
+  /// this coordinator instance and active generation (R4 / P2-03).
+  bool acceptCallback({required String fromInstanceId, required int fromGeneration}) {
+    final sharedGen = _liveGenerations[_lockKey];
+    final sharedOwner = _liveOwners[_lockKey];
+    if (sharedGen != null && fromGeneration != sharedGen) return false;
+    if (sharedOwner != null && sharedOwner != fromInstanceId) return false;
+    return fromInstanceId == instanceId && fromGeneration == _generation;
+  }
 
   /// Resolves an interrupted pending operation after startup inspection (runtime-contract §4).
   Future<void> completeStartupRecovery(RuntimeFactsSnapshot reconciledSnapshot, {String? confirmedDeploymentId}) async {
     await open();
-    _pendingRecovery = null;
-    _confirmedDeploymentId = confirmedDeploymentId;
-    _snapshot = reconciledSnapshot.copyWith(
-      generation: _generation,
-      catalogEpoch: _catalogEpoch,
-      confirmedDeploymentId: confirmedDeploymentId,
-      clearConfirmed: confirmedDeploymentId == null,
-      clearOperation: true,
-    );
-    await _persistJournal(pendingOp: null);
+    await _withCrossInstanceLock(() async {
+      await _reloadFromDiskLocked();
+      _pendingRecovery = null;
+      _confirmedDeploymentId = confirmedDeploymentId;
+      if (confirmedDeploymentId == null) {
+        _activeOwnerInstanceId = null;
+        _activeOwnerLeaseExpiresAtMs = 0;
+      } else {
+        _activeOwnerInstanceId = instanceId;
+        _activeOwnerLeaseExpiresAtMs = _now().millisecondsSinceEpoch + leaseDuration.inMilliseconds;
+      }
+      _snapshot = reconciledSnapshot.copyWith(
+        generation: _generation,
+        catalogEpoch: _catalogEpoch,
+        confirmedDeploymentId: confirmedDeploymentId,
+        clearConfirmed: confirmedDeploymentId == null,
+        clearOperation: true,
+      );
+      await _persistJournalLocked(pendingOp: null);
+    });
     _emitEvent('recovered');
   }
 
@@ -559,30 +692,27 @@ class SessionCoordinator {
   /// pre-restore commands and clearing any confirmed deployment pointer (R4 / DATA-07).
   Future<void> advanceCatalogEpoch(String newEpoch) async {
     await open();
-    _catalogEpoch = newEpoch;
-    _generation++;
-    _confirmedDeploymentId = null;
-    _pendingRecovery = null;
-    _snapshot = _snapshot.copyWith(
-      catalogEpoch: newEpoch,
-      generation: _generation,
-      clearConfirmed: true,
-      clearOperation: true,
-    );
-    await _persistJournal(pendingOp: null);
+    await _withCrossInstanceLock(() async {
+      await _reloadFromDiskLocked();
+      _catalogEpoch = newEpoch;
+      _generation++;
+      _confirmedDeploymentId = null;
+      _activeOwnerInstanceId = null;
+      _activeOwnerLeaseExpiresAtMs = 0;
+      _pendingRecovery = null;
+      _snapshot = _snapshot.copyWith(
+        catalogEpoch: newEpoch,
+        generation: _generation,
+        clearConfirmed: true,
+        clearOperation: true,
+      );
+      await _persistJournalLocked(pendingOp: null);
+    });
     _emitEvent('epoch_changed');
   }
 
-  /// Submits a state-changing command through the single-writer serial loop (R4).
-  ///
-  /// Ordering per runtime-contract §2:
-  /// 1. Validate envelope command & catalogEpoch.
-  /// 2. Check idempotency key `(scope, clientId, requestId, catalogEpoch)`:
-  ///    - Same digest -> return original receipt (`deduplicated`), ZERO duplicate side effects!
-  ///    - Different digest -> return `idConflict`!
-  /// 3. For new requests only, check `expectedGeneration` CAS (bypassed for emergency `revoke`).
-  /// 4. Persist `pendingOp` + `accepted` receipt with incremented `generation` BEFORE executing.
-  /// 5. Execute and atomically commit terminal receipt + active pointer.
+  /// Submits a state-changing command through the single-writer serial loop
+  /// AND cross-instance durable file lock + ownership lease check (R4 / P2-03).
   Future<SubmitReply> submit(
     CommandEnvelope envelope,
     Future<SessionExecResult> Function(SessionExecContext ctx) execute,
@@ -602,14 +732,18 @@ class SessionCoordinator {
 
   /// Emergency system revocation (independent of client CAS, runtime-contract §2):
   /// immediately bumps generation to fence any in-flight start/switch callback
-  /// and runs cleanup.
+  /// across instances and runs cleanup.
   Future<SubmitReply> revoke({
     required String clientId,
     required String requestId,
     required Future<SessionExecResult> Function(SessionExecContext ctx) cleanup,
   }) {
-    // Fence immediately before entering serial loop so an in-flight start sees isFenced() == true.
+    // Fence immediately in shared process tracker so any in-flight op sees isFenced() == true.
     _generation++;
+    final prevShared = _liveGenerations[_lockKey] ?? 0;
+    if (_generation <= prevShared) _generation = prevShared + 1;
+    _liveGenerations[_lockKey] = _generation;
+    _liveOwners[_lockKey] = null;
     return submit(
       CommandEnvelope(
         clientId: clientId,
@@ -619,6 +753,12 @@ class SessionCoordinator {
       ),
       cleanup,
     );
+  }
+
+  bool _isOwnedByOtherLocked(int nowMs) {
+    if (_activeOwnerInstanceId == null || _activeOwnerInstanceId == instanceId) return false;
+    if (_activeOwnerLeaseExpiresAtMs > 0 && nowMs > _activeOwnerLeaseExpiresAtMs) return false;
+    return true;
   }
 
   Future<SubmitReply> _handleSubmit(
@@ -636,89 +776,146 @@ class SessionCoordinator {
       );
     }
 
-    if (env.catalogEpoch != _catalogEpoch) {
-      return SubmitReply(
-        status: SubmitStatus.epochMismatch,
-        currentGeneration: _generation,
-        currentEpoch: _catalogEpoch,
-        error: 'catalog epoch mismatch: expected $_catalogEpoch, got ${env.catalogEpoch}',
-      );
-    }
-
-    // Step 2: Check idempotency BEFORE checking expectedGeneration or dynamic state!
     final digest = env.canonicalDigest;
     final key = _dedupKey(env.clientId, env.requestId, env.catalogEpoch);
-    final existing = _receipts[key];
-    if (existing != null) {
-      if (existing.requestDigest == digest) {
+    final forceTakeover = env.payload['forceTakeover'] == true || env.payload['force'] == true;
+
+    // Phase A: Acquire cross-instance lock, reload latest disk state, check
+    // epoch/idempotency/CAS/cross-instance ownership, and persist WAL atomically!
+    late int gen;
+    late String opId;
+    late CommandReceipt receipt;
+    final earlyReply = await _withCrossInstanceLock<SubmitReply?>(() async {
+      await _reloadFromDiskLocked();
+      final nowMs = _now().millisecondsSinceEpoch;
+
+      if (env.catalogEpoch != _catalogEpoch) {
         return SubmitReply(
-          status: SubmitStatus.deduplicated,
+          status: SubmitStatus.epochMismatch,
+          currentGeneration: _generation,
+          currentEpoch: _catalogEpoch,
+          error: 'catalog epoch mismatch: expected $_catalogEpoch, got ${env.catalogEpoch}',
+        );
+      }
+
+      // Step 2: Check idempotency BEFORE checking expectedGeneration or dynamic state!
+      final existing = _receipts[key];
+      if (existing != null) {
+        if (existing.requestDigest == digest) {
+          return SubmitReply(
+            status: SubmitStatus.deduplicated,
+            receipt: existing,
+            currentGeneration: _generation,
+            currentEpoch: _catalogEpoch,
+          );
+        }
+        return SubmitReply(
+          status: SubmitStatus.idConflict,
           receipt: existing,
           currentGeneration: _generation,
           currentEpoch: _catalogEpoch,
+          error: 'requestId ${env.requestId} reused with different payload',
         );
       }
-      return SubmitReply(
-        status: SubmitStatus.idConflict,
-        receipt: existing,
-        currentGeneration: _generation,
-        currentEpoch: _catalogEpoch,
-        error: 'requestId ${env.requestId} reused with different payload',
+
+      // Step 2.5 (P2-03): Cross-instance active ownership exclusivity & release verification!
+      final ownedByOther = _isOwnedByOtherLocked(nowMs);
+      if (ownedByOther && env.command != 'revoke') {
+        if (env.command == 'disconnect' && !forceTakeover) {
+          return SubmitReply(
+            status: SubmitStatus.ownershipConflict,
+            currentGeneration: _generation,
+            currentEpoch: _catalogEpoch,
+            error: 'cannot release session owned by another instance ($_activeOwnerInstanceId)',
+          );
+        }
+        if ((env.command == 'connect' || env.command == 'switch' || env.command == 'reload') && !forceTakeover) {
+          return SubmitReply(
+            status: SubmitStatus.ownershipConflict,
+            currentGeneration: _generation,
+            currentEpoch: _catalogEpoch,
+            error: 'active takeover already owned by another instance ($_activeOwnerInstanceId)',
+          );
+        }
+      }
+
+      // Step 3: CAS check on expectedGeneration (emergency revoke bypasses client CAS).
+      if (env.command != 'revoke' && env.expectedGeneration != null && env.expectedGeneration != _generation) {
+        return SubmitReply(
+          status: SubmitStatus.staleGeneration,
+          currentGeneration: _generation,
+          currentEpoch: _catalogEpoch,
+          error: 'stale generation: expected $_generation, got ${env.expectedGeneration}',
+        );
+      }
+
+      // Step 4: Increment persisted generation, claim durable owner lease, write WAL.
+      gen = ++_generation;
+      opId = 'op-$instanceId-${++_opSeq}';
+      final prevDeploy = _confirmedDeploymentId;
+      final desiredProfile = env.payload['profileId'] is int ? env.payload['profileId'] as int : null;
+
+      if (env.command == 'revoke') {
+        _activeOwnerInstanceId = null;
+        _activeOwnerLeaseExpiresAtMs = 0;
+      } else if (env.command == 'connect' || env.command == 'switch' || env.command == 'reload') {
+        _activeOwnerInstanceId = instanceId;
+        _activeOwnerLeaseExpiresAtMs = nowMs + leaseDuration.inMilliseconds;
+      }
+
+      receipt = CommandReceipt(
+        clientId: env.clientId,
+        requestId: env.requestId,
+        catalogEpoch: env.catalogEpoch,
+        command: env.command,
+        requestDigest: digest,
+        generation: gen,
+        operationId: opId,
+        state: ReceiptState.accepted,
+        outcome: SessionOutcome.recovering,
+        previousDeploymentId: prevDeploy,
+        createdAtMs: nowMs,
       );
-    }
+      _storeReceipt(key, receipt);
+      _activeOperationId = opId;
 
-    // Step 3: CAS check on expectedGeneration (emergency revoke bypasses client CAS).
-    if (env.command != 'revoke' && env.expectedGeneration != null && env.expectedGeneration != _generation) {
-      return SubmitReply(
-        status: SubmitStatus.staleGeneration,
-        currentGeneration: _generation,
-        currentEpoch: _catalogEpoch,
-        error: 'stale generation: expected $_generation, got ${env.expectedGeneration}',
+      final pending = PendingJournalEntry(
+        operationId: opId,
+        command: env.command,
+        step: 'executing',
+        ownerInstanceId: instanceId,
+        generation: gen,
+        beforeDeploymentId: prevDeploy,
+        desiredProfileId: desiredProfile,
+        startedAtMs: nowMs,
       );
+      await _persistJournalLocked(pendingOp: pending);
+      return null;
+    });
+
+    if (earlyReply != null) {
+      return earlyReply;
     }
-
-    // Step 4: Increment persisted generation, record write-ahead pending op & accepted receipt.
-    final gen = ++_generation;
-    final opId = 'op-$instanceId-${++_opSeq}';
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final prevDeploy = _confirmedDeploymentId;
-    final desiredProfile = env.payload['profileId'] is int ? env.payload['profileId'] as int : null;
-
-    var receipt = CommandReceipt(
-      clientId: env.clientId,
-      requestId: env.requestId,
-      catalogEpoch: env.catalogEpoch,
-      command: env.command,
-      requestDigest: digest,
-      generation: gen,
-      operationId: opId,
-      state: ReceiptState.accepted,
-      outcome: SessionOutcome.recovering,
-      previousDeploymentId: prevDeploy,
-      createdAtMs: nowMs,
-    );
-    _storeReceipt(key, receipt);
-    _activeOperationId = opId;
-
-    final pending = PendingJournalEntry(
-      operationId: opId,
-      command: env.command,
-      step: 'executing',
-      ownerInstanceId: instanceId,
-      generation: gen,
-      beforeDeploymentId: prevDeploy,
-      desiredProfileId: desiredProfile,
-      startedAtMs: nowMs,
-    );
-    await _persistJournal(pendingOp: pending);
     _emitEvent('accepted', operationId: opId, receipt: receipt);
 
-    // Step 5: Execute side effects with generation fencing.
+    // Phase B: Execute side effects with both synchronous & disk-backed fencing.
+    bool checkFencedSync() {
+      if (_generation != gen) return true;
+      final sharedGen = _liveGenerations[_lockKey];
+      if (sharedGen != null && sharedGen != gen) return true;
+      if (env.command != 'revoke' && env.command != 'disconnect') {
+        final sharedOwner = _liveOwners[_lockKey];
+        if (sharedOwner != null && sharedOwner != instanceId) return true;
+      }
+      return false;
+    }
+
     final ctx = SessionExecContext(
       instanceId: instanceId,
       generation: gen,
       operationId: opId,
-      isFenced: () => _generation != gen,
+      isFenced: checkFencedSync,
+      verifyOwnership: () => verifyOwnership(expectedGeneration: gen),
     );
 
     SessionExecResult result;
@@ -751,59 +948,83 @@ class SessionCoordinator {
       );
     }
 
-    // Step 6: Fence check — if revoked/superseded during execution, never resurrect!
-    if (ctx.isFenced()) {
+    // Phase C: Re-acquire cross-instance lock, reload latest disk state, and
+    // commit ONLY if neither local generation nor disk ownership was superseded!
+    final committedReply = await _withCrossInstanceLock<SubmitReply>(() async {
+      await _reloadFromDiskLocked();
+      final doneMs = _now().millisecondsSinceEpoch;
+      final diskFenced = _generation != gen ||
+          checkFencedSync() ||
+          (env.command != 'revoke' &&
+              env.command != 'disconnect' &&
+              _activeOwnerInstanceId != null &&
+              _activeOwnerInstanceId != instanceId);
+
+      if (diskFenced) {
+        // Superseded by a newer session/instance or revoke: mark ONLY our receipt
+        // cancelled without clobbering the newer owner's state!
+        receipt = receipt.copyWith(
+          state: ReceiptState.cancelled,
+          outcome: _snapshot.outcome,
+          completedAtMs: doneMs,
+        );
+        _storeReceipt(key, receipt);
+        await _persistJournalLocked(pendingOp: _pendingRecovery);
+        return SubmitReply(
+          status: SubmitStatus.accepted,
+          receipt: receipt,
+          currentGeneration: _generation,
+          currentEpoch: _catalogEpoch,
+        );
+      }
+
       receipt = receipt.copyWith(
-        state: ReceiptState.cancelled,
-        outcome: _snapshot.outcome,
-        completedAtMs: DateTime.now().millisecondsSinceEpoch,
+        state: result.state,
+        outcome: result.snapshot.outcome,
+        deploymentId: result.deploymentId,
+        rollback: result.rollback,
+        errors: result.errors,
+        completedAtMs: doneMs,
       );
       _storeReceipt(key, receipt);
-      await _persistJournal(pendingOp: null);
+      _activeOperationId = null;
+      _pendingRecovery = null;
+      _confirmedDeploymentId = result.deploymentId;
+      if (env.command == 'disconnect' || env.command == 'revoke' || result.deploymentId == null) {
+        if (_activeOwnerInstanceId == instanceId || env.command == 'revoke') {
+          _activeOwnerInstanceId = null;
+          _activeOwnerLeaseExpiresAtMs = 0;
+        }
+      } else {
+        _activeOwnerInstanceId = instanceId;
+        _activeOwnerLeaseExpiresAtMs = doneMs + leaseDuration.inMilliseconds;
+      }
+      _snapshot = result.snapshot.copyWith(
+        generation: _generation,
+        catalogEpoch: _catalogEpoch,
+        confirmedDeploymentId: result.deploymentId,
+        clearConfirmed: result.deploymentId == null,
+        clearOperation: true,
+      );
+      await _persistJournalLocked(pendingOp: null);
       return SubmitReply(
         status: SubmitStatus.accepted,
         receipt: receipt,
         currentGeneration: _generation,
         currentEpoch: _catalogEpoch,
       );
+    });
+
+    if (committedReply.receipt?.state != ReceiptState.cancelled) {
+      _emitEvent(
+        env.command == 'revoke'
+            ? 'revoked'
+            : (result.state == ReceiptState.failed ? 'failed' : 'committed'),
+        operationId: opId,
+        receipt: committedReply.receipt,
+      );
     }
-
-    // Step 7: Atomically commit terminal receipt + active deployment pointer + clear pendingOp.
-    final doneMs = DateTime.now().millisecondsSinceEpoch;
-    receipt = receipt.copyWith(
-      state: result.state,
-      outcome: result.snapshot.outcome,
-      deploymentId: result.deploymentId,
-      rollback: result.rollback,
-      errors: result.errors,
-      completedAtMs: doneMs,
-    );
-    _storeReceipt(key, receipt);
-    _activeOperationId = null;
-    _pendingRecovery = null;
-    _confirmedDeploymentId = result.deploymentId;
-    _snapshot = result.snapshot.copyWith(
-      generation: _generation,
-      catalogEpoch: _catalogEpoch,
-      confirmedDeploymentId: result.deploymentId,
-      clearConfirmed: result.deploymentId == null,
-      clearOperation: true,
-    );
-    await _persistJournal(pendingOp: null);
-    _emitEvent(
-      env.command == 'revoke'
-          ? 'revoked'
-          : (result.state == ReceiptState.failed ? 'failed' : 'committed'),
-      operationId: opId,
-      receipt: receipt,
-    );
-
-    return SubmitReply(
-      status: SubmitStatus.accepted,
-      receipt: receipt,
-      currentGeneration: _generation,
-      currentEpoch: _catalogEpoch,
-    );
+    return committedReply;
   }
 
   String _dedupKey(String clientId, String requestId, String epoch) => '$scope\x00$clientId\x00$requestId\x00$epoch';
@@ -835,21 +1056,25 @@ class SessionCoordinator {
     }
   }
 
-  Future<void> _persistJournal({required PendingJournalEntry? pendingOp}) async {
+  Future<void> _persistJournalLocked({required PendingJournalEntry? pendingOp}) async {
     await _journalFile.parent.create(recursive: true);
+    _liveGenerations[_lockKey] = _generation;
+    _liveOwners[_lockKey] = _activeOwnerInstanceId;
     final payload = {
-      'formatVersion': 1,
+      'formatVersion': 2,
       'scope': scope,
       'catalogEpoch': _catalogEpoch,
       'generation': _generation,
       if (_confirmedDeploymentId != null) 'confirmedDeploymentId': _confirmedDeploymentId,
+      if (_activeOwnerInstanceId != null) 'activeOwnerInstanceId': _activeOwnerInstanceId,
+      if (_activeOwnerLeaseExpiresAtMs > 0) 'activeOwnerLeaseExpiresAtMs': _activeOwnerLeaseExpiresAtMs,
       if (pendingOp != null) 'pendingOp': pendingOp.toJson(),
       'receipts': [
         for (final key in _receiptOrder)
           if (_receipts[key] != null) _receipts[key]!.toJson(),
       ],
     };
-    final tmp = File('${_journalFile.path}.tmp.$instanceId');
+    final tmp = File('${_journalFile.path}.tmp.$instanceId.${DateTime.now().microsecondsSinceEpoch}');
     await tmp.writeAsString(jsonEncode(payload), flush: true);
     await tmp.rename(_journalFile.path);
   }
