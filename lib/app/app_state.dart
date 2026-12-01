@@ -41,6 +41,7 @@ import 'config_applier.dart';
 import 'geodata.dart';
 import 'rule_prefetch.dart';
 import 'runtime_facts.dart';
+import 'session_coordinator.dart';
 import 'settings.dart';
 import '../l10n/l10n.dart';
 
@@ -125,8 +126,12 @@ class AppState extends ChangeNotifier {
   /// Unified read-only projection of observed runtime facts (runtime-contract §3).
   RuntimeFactsSnapshot runtimeFacts = RuntimeFactsSnapshot.initial();
 
+  /// Single-writer user-mode session coordinator & durable journal (M3 / R4).
+  late final SessionCoordinator session = SessionCoordinator(dataDir: dataDir);
+
   int _sessionGeneration = 0;
   int _opSeq = 0;
+  int _cmdReqSeq = 0;
 
   String _nextOpId() => 'op-${++_opSeq}';
 
@@ -226,6 +231,7 @@ class AppState extends ChangeNotifier {
   bool get running => status.state == CoreState.running;
 
   Future<void> _init({bool checkUpdateNotice = true}) async {
+    await session.open();
     // A receipt left behind means the last run crashed with the proxy set.
     // Reconcile ownership before touching OS settings (R3).
     try {
@@ -812,14 +818,35 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> connect() => _guard(() async {
-        await _apply(start: true);
-        if (core.isRunning) {
-          connectedSince = DateTime.now();
-          // Through the core's own port: GitHub may not be reachable directly.
-          unawaited(updates.checkAfterConnect(settings.mixedPort));
-        } else if (lastError != null) {
-          _notices.add(lastError!);
-        }
+        final reqId = 'ui-connect-${++_cmdReqSeq}';
+        await session.submit(
+          CommandEnvelope(
+            clientId: 'ui',
+            requestId: reqId,
+            catalogEpoch: session.catalogEpoch,
+            command: 'connect',
+            payload: {'profileId': active?.id},
+          ),
+          (ctx) async {
+            final ok = await _apply(start: true);
+            if (core.isRunning) {
+              connectedSince = DateTime.now();
+              // Through the core's own port: GitHub may not be reachable directly.
+              unawaited(updates.checkAfterConnect(settings.mixedPort));
+            } else if (lastError != null) {
+              _notices.add(lastError!);
+            }
+            return SessionExecResult(
+              state: !ok
+                  ? ReceiptState.failed
+                  : (runtimeFacts.isDegraded ? ReceiptState.degraded : ReceiptState.succeeded),
+              snapshot: runtimeFacts,
+              deploymentId: activeDeployment?.deploymentId,
+              rollback: runtimeFacts.lastRollback,
+              errors: runtimeFacts.errors,
+            );
+          },
+        );
       });
 
   /// In-app updates from GitHub Releases.
@@ -2341,6 +2368,7 @@ class AppState extends ChangeNotifier {
         await ensureGeodata(mihomoHome(this));
         await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
         repo.invalidateInFlight();
+        await session.advanceCatalogEpoch('epoch-${DateTime.now().millisecondsSinceEpoch}');
         if (core is AndroidCore) {
           await (core as AndroidCore).clearSnapshot();
         }
