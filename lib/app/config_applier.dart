@@ -236,26 +236,30 @@ class ConfigApplier {
     if (!core.isRunning) return '前态核心已停止，无法执行热回滚';
     if (previous == null) return '没有找到切换前配置的已确认部署记录';
 
-    final file = File('${dataDir.path}/${previous.relPath}');
-    if (!await file.exists()) return '切换前部署文件不存在：${previous.relPath}';
-
-    final bytes = await file.readAsBytes();
-    final actualHash = sha256.convert(bytes).toString();
-    if (actualHash != previous.contentHash) return '切换前部署文件摘要不匹配';
-    final yaml = utf8.decode(bytes, allowMalformed: false);
-
-    final reloadError = await core.reload(yaml);
-    if (reloadError != null) return '恢复切换前部署失败：$reloadError';
-
-    final endpoint = await core.endpoint();
-    if (endpoint == null) return '已提交恢复请求，但无法取得核心控制端点';
-    final api = MihomoApi(endpoint);
     try {
-      if (!await _healthy(api)) return '已提交恢复请求，但核心健康检查未通过';
-    } finally {
-      api.close();
+      final file = File('${dataDir.path}/${previous.relPath}');
+      if (!await file.exists()) return '切换前部署文件不存在：${previous.relPath}';
+
+      final bytes = await file.readAsBytes();
+      final actualHash = sha256.convert(bytes).toString();
+      if (actualHash != previous.contentHash) return '切换前部署文件摘要不匹配';
+      final yaml = utf8.decode(bytes, allowMalformed: false);
+
+      final reloadError = await core.reload(yaml);
+      if (reloadError != null) return '恢复切换前部署失败：$reloadError';
+
+      final endpoint = await core.endpoint();
+      if (endpoint == null) return '已提交恢复请求，但无法取得核心控制端点';
+      final api = MihomoApi(endpoint);
+      try {
+        if (!await _healthy(api)) return '已提交恢复请求，但核心健康检查未通过';
+      } finally {
+        api.close();
+      }
+      return null;
+    } catch (error) {
+      return '恢复切换前部署时发生异常：$error';
     }
-    return null;
   }
 
   Future<String?> _startAndWait(StartRequest req) async {
