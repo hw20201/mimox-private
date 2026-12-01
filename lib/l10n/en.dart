@@ -1428,4 +1428,8 @@ const en = <String, String>{
   '正在生效': 'Active now',
   '已选择，连接后生效': 'Selected, active when connected',
   '已关闭': 'Off',
+  // ---- Post-refactor audit remediation (P1/P2)
+  '存在未完成的恢复，必须先验证并修复：{0}': 'Unfinished recovery requires verification before deploying: {0}',
+  '系统代理恢复失败：{0}': 'System proxy recovery failed: {0}',
+  'TUN 停止失败：{0}': 'Failed to stop TUN: {0}',
 };

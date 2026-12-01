@@ -8,6 +8,7 @@ import 'package:drift/drift.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../l10n/l10n.dart';
+import 'recovery_barrier.dart';
 import 'settings.dart';
 
 /// Backup and restore (SPEC F-SET-8, M5 / data-contract §4).
@@ -43,11 +44,31 @@ class BackupException implements Exception {
   String toString() => message;
 }
 
-/// Outcome of startup crash-recovery for an interrupted backup restore (DATA-07).
+/// Outcome of startup crash-recovery for an interrupted backup restore (DATA-07, P1-04).
 enum RestoreRecoveryOutcome {
   none,
   rolledBack,
   rolledForward,
+  recoveryRequired,
+}
+
+/// Detailed diagnostic result of [recoverInterruptedRestoreDetailed] (P1-04).
+class RestoreRecoveryReport {
+  const RestoreRecoveryReport({
+    required this.outcome,
+    this.reason,
+    this.message,
+    this.barrier,
+    this.journalPreserved = false,
+  });
+
+  final RestoreRecoveryOutcome outcome;
+  final String? reason;
+  final String? message;
+  final RecoveryBarrierRecord? barrier;
+  final bool journalPreserved;
+
+  bool get needsRecovery => outcome == RestoreRecoveryOutcome.recoveryRequired;
 }
 
 /// Builds a consistent backup archive (M5 / DATA-07 / DATA-08).
@@ -328,23 +349,84 @@ BackupContents readBackup(
   return BackupContents(manifest, tables, settings, files);
 }
 
+const _restoreJournalVersion = 2;
+
 File _restoreJournalFile(Directory dataDir) => File('${dataDir.path}${Platform.pathSeparator}restore-journal.json');
+
+Object? _canonicalJournalValue(Object? v) {
+  if (v is Map) {
+    final keys = v.keys.map((k) => '$k').toList()..sort();
+    return {for (final k in keys) k: _canonicalJournalValue(v[k])};
+  }
+  if (v is List) {
+    return [for (final item in v) _canonicalJournalValue(item)];
+  }
+  return v;
+}
+
+String _computeJournalChecksum(Map<String, Object?> data) {
+  final body = <String, Object?>{
+    for (final e in data.entries)
+      if (e.key != 'checksum') e.key: e.value,
+  };
+  return sha256.convert(utf8.encode(jsonEncode(_canonicalJournalValue(body)))).toString();
+}
 
 Future<void> _writeRestoreJournal(Directory dataDir, Map<String, Object?> data) async {
   final jf = _restoreJournalFile(dataDir);
   await jf.parent.create(recursive: true);
+  final stamped = <String, Object?>{
+    'version': _restoreJournalVersion,
+    ...data,
+  };
+  stamped['checksum'] = _computeJournalChecksum(stamped);
   final tmp = File('${jf.path}.tmp');
-  await tmp.writeAsString(jsonEncode(data), flush: true);
+  await tmp.writeAsString(jsonEncode(stamped), flush: true);
   await tmp.rename(jf.path);
+}
+
+/// Validates that every profile's referenced raw file exists on disk, and when
+/// [expectedRawHashes] is supplied, matches its expected SHA-256 digest (P1-04).
+Future<String?> _verifyRestoredState({
+  required AppDb db,
+  required Directory dataDir,
+  String? expectedEpoch,
+  Map<String, String>? expectedRawHashes,
+}) async {
+  if (expectedEpoch != null) {
+    final meta = await db.ensureCatalogMeta();
+    if (meta.catalogEpoch != expectedEpoch) {
+      return 'catalog epoch mismatch after restore: expected $expectedEpoch, observed ${meta.catalogEpoch}';
+    }
+  }
+  final profiles = await db.select(db.profiles).get();
+  for (final p in profiles) {
+    final rel = p.rawRelPath;
+    if (rel == null || rel.isEmpty) continue;
+    final f = File('${dataDir.path}/$rel');
+    if (!await f.exists()) {
+      return 'missing raw file after restore: $rel';
+    }
+    final expectedHash = expectedRawHashes?[rel];
+    if (expectedHash != null) {
+      final actualHash = sha256.convert(await f.readAsBytes()).toString();
+      if (actualHash != expectedHash) {
+        return 'raw file digest mismatch after restore: $rel';
+      }
+    }
+  }
+  return null;
 }
 
 /// Replaces the whole database and the backed-up files with [c], using a
 /// crash-recoverable installation-level journal (`Prepared -> Switching -> Committed`)
-/// where the SQLite transaction committing `targetEpoch` is the single atomic
-/// decision boundary (M5 / DATA-07).
+/// protected by a durable fail-closed [RecoveryBarrier] where the SQLite transaction
+/// committing `targetEpoch` is the single atomic decision boundary (M5 / DATA-07 / P1-04).
 ///
 /// [injectCrashAt] is a test hook supporting `'before_db_commit'`,
 /// `'after_db_commit'`, and `'after_files_swap'` to simulate hard process kills.
+/// [postVerify] allows callers/tests to inject additional post-restore system
+/// verification; returning a non-null error keeps the recovery barrier active.
 Future<void> restoreBackup(
   BackupContents c, {
   required AppDb db,
@@ -353,21 +435,51 @@ Future<void> restoreBackup(
   AppSettings? settings,
   String? targetEpoch,
   void Function(String stage)? injectCrashAt,
+  Future<String?> Function()? postVerify,
 }) async {
+  final barrier = RecoveryBarrier(dataDir);
   final schema = c.manifest['schema'];
   if (schema is! int || schema < 1 || schema > db.schemaVersion) {
+    await barrier.activate(
+      reason: 'BACKUP_CORRUPT',
+      message: tr('不是有效的备份文件'),
+      source: 'restore',
+      details: {'schema': schema},
+    );
     throw BackupException(tr('不是有效的备份文件'));
   }
   for (final table in _tables(db)) {
     // Tables added after schema 1.
     if (schema < 2 && table == db.libraryPicks || schema < 6 && table == db.proxifierRules) continue;
-    if (!c.tables.containsKey(table.actualTableName)) throw BackupException(tr('不是有效的备份文件'));
+    if (!c.tables.containsKey(table.actualTableName)) {
+      await barrier.activate(
+        reason: 'BACKUP_CORRUPT',
+        message: tr('不是有效的备份文件'),
+        source: 'restore',
+        details: {'missingTable': table.actualTableName},
+      );
+      throw BackupException(tr('不是有效的备份文件'));
+    }
+  }
+  // Verify every profile raw reference exists in the backup payload before mutating live data.
+  for (final p in c.tables['profiles'] ?? const <Map<String, Object?>>[]) {
+    final rel = p['rawRelPath'];
+    if (rel is String && rel.isNotEmpty && (!rel.startsWith('raw/') || !c.files.containsKey(rel))) {
+      await barrier.activate(
+        reason: 'BACKUP_CORRUPT',
+        message: tr('备份不完整：缺少文件 {0}，没有恢复', [rel]),
+        source: 'restore',
+        details: {'missingRawFile': rel},
+      );
+      throw BackupException(tr('备份不完整：缺少文件 {0}，没有恢复', [rel]));
+    }
   }
   await dataDir.create(recursive: true);
   final stage = await dataDir.createTemp('restore-');
   Directory? homeStage;
   final undo = <Future<void> Function()>[];
   var keepRecoveryFiles = false;
+  var keepBarrierActive = true;
   final nextEpoch = targetEpoch ?? 'epoch-${DateTime.now().millisecondsSinceEpoch}';
 
   // Record only directories that this restore created. Never follow a link
@@ -385,8 +497,18 @@ Future<void> restoreBackup(
 
   final stagedRaw = await Directory('${stage.path}/raw').create();
   final homeFiles = <String, File>{};
+  final expectedRawHashes = <String, String>{};
 
   try {
+    // Activate durable recovery barrier BEFORE staging/switching live state (P1-04).
+    await barrier.activate(
+      reason: 'RESTORE_IN_PROGRESS',
+      message: 'backup restore in progress',
+      source: 'restore',
+      journalPath: _restoreJournalFile(dataDir).path,
+      details: {'targetEpoch': nextEpoch},
+    );
+
     // Phase 1: Prepared — stage all files on their destination volumes first.
     for (final e in c.files.entries) {
       final parts = e.key.split('/');
@@ -399,6 +521,7 @@ Future<void> restoreBackup(
       final File file;
       if (parts.first == 'raw') {
         file = File('${stage.path}/${e.key}');
+        expectedRawHashes[e.key] = sha256.convert(e.value).toString();
       } else if (parts.first == 'mihomo') {
         if (homeStage == null) {
           var parent = mihomoHome.parent;
@@ -417,7 +540,7 @@ Future<void> restoreBackup(
       await file.writeAsBytes(e.value, flush: true);
     }
 
-    // Persist durable Prepared journal before switching.
+    // Persist durable checksummed Prepared journal before switching.
     final journalPayload = <String, Object?>{
       'phase': 'prepared',
       'targetEpoch': nextEpoch,
@@ -426,8 +549,10 @@ Future<void> restoreBackup(
       'previousRawPath': '${stage.path}/previous-raw',
       if (homeStage != null) 'homeStagePath': homeStage.path,
       'homeFiles': homeFiles.keys.toList(),
+      'expectedRawHashes': expectedRawHashes,
       'mihomoHomePath': mihomoHome.path,
       'settingsRedo': c.settings,
+      'createdAtMs': DateTime.now().millisecondsSinceEpoch,
     };
     await _writeRestoreJournal(dataDir, journalPayload);
 
@@ -507,16 +632,44 @@ Future<void> restoreBackup(
       });
     }
 
-    // Phase 3: Committed — clear journal.
+    // Phase 3: Verify restored state BEFORE clearing barrier or journal (P1-04).
+    final verifyErr = await _verifyRestoredState(
+      db: db,
+      dataDir: dataDir,
+      expectedEpoch: nextEpoch,
+      expectedRawHashes: expectedRawHashes,
+    );
+    final extraErr = verifyErr ?? (postVerify != null ? await postVerify() : null);
+    if (extraErr != null) {
+      keepRecoveryFiles = true;
+      keepBarrierActive = true;
+      await barrier.activate(
+        reason: 'RESTORE_VERIFICATION_FAILED',
+        message: extraErr,
+        source: 'restore',
+        journalPath: _restoreJournalFile(dataDir).path,
+        details: {'targetEpoch': nextEpoch},
+      );
+      throw BackupException(extraErr);
+    }
+
+    // Phase 4: Committed & verified — release barrier and delete journal.
     journalPayload['phase'] = 'committed';
     await _writeRestoreJournal(dataDir, journalPayload);
     final jf = _restoreJournalFile(dataDir);
     if (await jf.exists()) await jf.delete();
+    await barrier.clear(verified: true);
+    keepBarrierActive = false;
   } catch (e) {
-    // If a simulated hard-kill crash was injected, preserve journal + staging intact
+    // If a simulated hard-kill crash was injected, preserve journal, staging, and barrier intact
     // so startup recovery (`recoverInterruptedRestore`) handles it!
     if (injectCrashAt != null && e is _SimulatedCrash) {
       keepRecoveryFiles = true;
+      keepBarrierActive = true;
+      rethrow;
+    }
+    // If post-restore verification failed, NEVER delete journal or release barrier!
+    if (keepRecoveryFiles && keepBarrierActive) {
       rethrow;
     }
     // Otherwise try every undo, even if an external process locks one file.
@@ -531,13 +684,42 @@ Future<void> restoreBackup(
     final jf = _restoreJournalFile(dataDir);
     if (rollbackError != null) {
       keepRecoveryFiles = true;
+      keepBarrierActive = true;
+      await barrier.activate(
+        reason: 'RESTORE_ROLLBACK_FAILED',
+        message: 'Restore rollback failed: $rollbackError',
+        source: 'restore',
+        journalPath: jf.path,
+        details: {
+          'originalError': '$e',
+          'rollbackError': '$rollbackError',
+          'stagePath': stage.path,
+        },
+      );
       throw BackupException(
           'Restore rollback failed ($rollbackError). Recovery files: ${stage.path}, ${homeStage?.path ?? stage.path}');
     }
-    if (await jf.exists()) {
+    // Keep the recovery barrier ACTIVE on restore failure until caller/startup
+    // verifies the live state or completes recovery (P1-04).
+    final preVerifyErr = await _verifyRestoredState(db: db, dataDir: dataDir);
+    await barrier.activate(
+      reason: preVerifyErr == null ? 'RESTORE_FAILED' : 'RESTORE_STATE_UNVERIFIED',
+      message: preVerifyErr ?? '$e',
+      source: 'restore',
+      journalPath: await jf.exists() ? jf.path : null,
+      details: {
+        'error': '$e',
+        'rollbackSucceeded': true,
+        'preStateVerified': preVerifyErr == null,
+      },
+    );
+    keepBarrierActive = true;
+    if (preVerifyErr == null && await jf.exists()) {
       try {
         await jf.delete();
       } catch (_) {}
+    } else if (preVerifyErr != null) {
+      keepRecoveryFiles = true;
     }
     rethrow;
   } finally {
@@ -561,7 +743,8 @@ class _SimulatedCrash implements Exception {
   String toString() => 'SimulatedCrash($stage)';
 }
 
-/// Throws a simulated crash marker inside `restoreBackup(..., injectCrashAt: ...)`.
+/// Throws a simulated crash marker inside `restoreBackup(..., injectCrashAt: ...)`
+/// or `recoverInterruptedRestoreDetailed(..., injectCrashAt: ...)`.
 Never simulateRestoreCrash(String stage) => throw _SimulatedCrash(stage);
 
 Future<void> _promoteFiles({
@@ -616,63 +799,269 @@ Future<void> _promoteFiles({
   }
 }
 
-/// Checks for an unfinished installation-level `restore-journal.json` on startup
-/// and deterministically rolls back (if DB did not commit `targetEpoch`) or
-/// rolls forward (if DB committed `targetEpoch`) (M5 / DATA-07).
+/// Checks for an unfinished installation-level `restore-journal.json` or active
+/// [RecoveryBarrier] on startup and deterministically rolls back or rolls
+/// forward, preserving the barrier and original journal whenever integrity or
+/// verification fails (M5 / DATA-07 / P1-04).
 Future<RestoreRecoveryOutcome> recoverInterruptedRestore({
   required AppDb db,
   required Directory dataDir,
   required Directory mihomoHome,
   AppSettings? settings,
+  void Function(String stage)? injectCrashAt,
+  Future<String?> Function()? verifySystemState,
 }) async {
-  final jf = _restoreJournalFile(dataDir);
-  if (!await jf.exists()) return RestoreRecoveryOutcome.none;
+  final report = await recoverInterruptedRestoreDetailed(
+    db: db,
+    dataDir: dataDir,
+    mihomoHome: mihomoHome,
+    settings: settings,
+    injectCrashAt: injectCrashAt,
+    verifySystemState: verifySystemState,
+  );
+  return report.outcome;
+}
 
-  final Map<String, Object?> journal;
-  try {
-    journal = Map<String, Object?>.from(jsonDecode(await jf.readAsString()) as Map);
-  } catch (_) {
-    await jf.delete();
-    return RestoreRecoveryOutcome.none;
+/// Detailed version of [recoverInterruptedRestore] returning structured
+/// diagnostics and preserving corrupt journals & recovery barriers (P1-04).
+Future<RestoreRecoveryReport> recoverInterruptedRestoreDetailed({
+  required AppDb db,
+  required Directory dataDir,
+  required Directory mihomoHome,
+  AppSettings? settings,
+  void Function(String stage)? injectCrashAt,
+  Future<String?> Function()? verifySystemState,
+}) async {
+  final barrier = RecoveryBarrier(dataDir);
+  final jf = _restoreJournalFile(dataDir);
+
+  if (!await jf.exists()) {
+    final existingBarrier = await barrier.read();
+    if (existingBarrier != null) {
+      // No unfinished journal, but a durable barrier was left active (e.g.
+      // prior failed restore, corrupt barrier, or unverified system state).
+      // Never auto-clear without explicit verification!
+      return RestoreRecoveryReport(
+        outcome: RestoreRecoveryOutcome.recoveryRequired,
+        reason: existingBarrier.reason,
+        message: existingBarrier.message,
+        barrier: existingBarrier,
+      );
+    }
+    return const RestoreRecoveryReport(outcome: RestoreRecoveryOutcome.none);
   }
 
-  final targetEpoch = journal['targetEpoch'] as String?;
+  // Step 1: Parse and verify journal integrity. NEVER delete a corrupt journal (P1-04).
+  final Map<String, Object?> journal;
+  try {
+    final rawText = await jf.readAsString();
+    final decoded = jsonDecode(rawText);
+    if (decoded is! Map) {
+      throw const FormatException('restore journal root is not a JSON object');
+    }
+    journal = Map<String, Object?>.from(decoded);
+    final ver = journal['version'];
+    if (ver != null) {
+      if (ver is! int || ver != _restoreJournalVersion) {
+        throw FormatException('unsupported restore journal version: $ver');
+      }
+      final storedChecksum = journal['checksum'];
+      if (storedChecksum is! String || storedChecksum.isEmpty) {
+        throw const FormatException('restore journal missing checksum');
+      }
+      final expectedChecksum = _computeJournalChecksum(journal);
+      if (storedChecksum != expectedChecksum) {
+        throw const FormatException('restore journal checksum mismatch');
+      }
+    }
+    if (journal['targetEpoch'] is! String || (journal['targetEpoch'] as String).isEmpty) {
+      throw const FormatException('restore journal missing targetEpoch');
+    }
+  } catch (e) {
+    final rec = await barrier.activate(
+      reason: 'JOURNAL_CORRUPT',
+      message: 'restore journal is corrupt and was preserved: $e',
+      source: 'startup_recovery',
+      journalPath: jf.path,
+      details: {'error': '$e'},
+    );
+    return RestoreRecoveryReport(
+      outcome: RestoreRecoveryOutcome.recoveryRequired,
+      reason: rec.reason,
+      message: rec.message,
+      barrier: rec,
+      journalPreserved: true,
+    );
+  }
+
+  final targetEpoch = journal['targetEpoch'] as String;
   final stagePath = journal['stagePath'] as String?;
   final stagedRawPath = journal['stagedRawPath'] as String?;
   final previousRawPath = journal['previousRawPath'] as String?;
   final homeStagePath = journal['homeStagePath'] as String?;
   final rawHomeFiles = (journal['homeFiles'] as List? ?? const []).cast<String>();
+  final expectedRawHashes = journal['expectedRawHashes'] is Map
+      ? {
+          for (final e in (journal['expectedRawHashes'] as Map).entries) '${e.key}': '${e.value}',
+        }
+      : const <String, String>{};
   final settingsRedo = journal['settingsRedo'] is Map
       ? Map<String, Object?>.from(journal['settingsRedo'] as Map)
       : null;
 
-  final meta = await db.ensureCatalogMeta();
-  final dbCommitted = targetEpoch != null && meta.catalogEpoch == targetEpoch;
+  try {
+    final meta = await db.ensureCatalogMeta();
+    final dbCommitted = meta.catalogEpoch == targetEpoch;
 
-  if (!dbCommitted) {
-    // Crashed BEFORE SQLite commit: roll back any partial filesystem moves and remove staging.
-    if (previousRawPath != null) {
-      final prevRaw = Directory(previousRawPath);
-      final liveRaw = Directory('${dataDir.path}/raw');
-      if (await prevRaw.exists()) {
-        if (await liveRaw.exists()) await liveRaw.delete(recursive: true);
-        await prevRaw.rename(liveRaw.path);
+    if (!dbCommitted) {
+      // Crashed BEFORE SQLite commit: roll back any partial filesystem moves and remove staging.
+      if (previousRawPath != null) {
+        final prevRaw = Directory(previousRawPath);
+        final liveRaw = Directory('${dataDir.path}/raw');
+        if (await prevRaw.exists()) {
+          if (await liveRaw.exists()) await liveRaw.delete(recursive: true);
+          await prevRaw.rename(liveRaw.path);
+        }
       }
-    }
-    if (homeStagePath != null) {
-      final prevHomeDir = Directory('$homeStagePath/previous');
-      if (await prevHomeDir.exists()) {
-        for (final rel in rawHomeFiles) {
-          final prevFile = File('${prevHomeDir.path}/$rel');
-          if (await prevFile.exists()) {
-            final target = File('${mihomoHome.path}/$rel');
-            await target.parent.create(recursive: true);
-            if (await target.exists()) await target.delete();
-            await prevFile.rename(target.path);
+      if (injectCrashAt != null) {
+        injectCrashAt('during_recovery_rollback');
+      }
+      if (homeStagePath != null) {
+        final prevHomeDir = Directory('$homeStagePath/previous');
+        if (await prevHomeDir.exists()) {
+          for (final rel in rawHomeFiles) {
+            final prevFile = File('${prevHomeDir.path}/$rel');
+            if (await prevFile.exists()) {
+              final target = File('${mihomoHome.path}/$rel');
+              await target.parent.create(recursive: true);
+              if (await target.exists()) await target.delete();
+              await prevFile.rename(target.path);
+            }
           }
         }
       }
+      // Verify pre-restore DB + raw files + optional caller system verification BEFORE clearing barrier!
+      final verifyErr = await _verifyRestoredState(db: db, dataDir: dataDir);
+      final sysErr = verifyErr ?? (verifySystemState != null ? await verifySystemState() : null);
+      if (sysErr != null) {
+        final rec = await barrier.activate(
+          reason: 'RESTORE_VERIFICATION_FAILED',
+          message: sysErr,
+          source: 'startup_recovery',
+          journalPath: jf.path,
+          details: {'mode': 'rollback', 'error': sysErr},
+        );
+        return RestoreRecoveryReport(
+          outcome: RestoreRecoveryOutcome.recoveryRequired,
+          reason: rec.reason,
+          message: rec.message,
+          barrier: rec,
+          journalPreserved: true,
+        );
+      }
+      if (stagePath != null && await Directory(stagePath).exists()) {
+        await Directory(stagePath).delete(recursive: true);
+      }
+      if (homeStagePath != null && await Directory(homeStagePath).exists()) {
+        await Directory(homeStagePath).delete(recursive: true);
+      }
+      if (await jf.exists()) await jf.delete();
+      await barrier.clear(verified: true);
+      return const RestoreRecoveryReport(outcome: RestoreRecoveryOutcome.rolledBack);
     }
+
+    // Crashed AFTER SQLite commit: roll forward idempotently!
+    // First validate any staged raw files against expected SHA-256 before moving.
+    if (stagedRawPath != null && await Directory(stagedRawPath).exists()) {
+      for (final entry in expectedRawHashes.entries) {
+        final relUnderRaw = entry.key.startsWith('raw/') ? entry.key.substring(4) : entry.key;
+        final stagedFile = File('$stagedRawPath/$relUnderRaw');
+        if (!await stagedFile.exists()) {
+          final rec = await barrier.activate(
+            reason: 'BACKUP_CORRUPT',
+            message: 'staged raw file missing during recovery: ${entry.key}',
+            source: 'startup_recovery',
+            journalPath: jf.path,
+            details: {'missingFile': entry.key},
+          );
+          return RestoreRecoveryReport(
+            outcome: RestoreRecoveryOutcome.recoveryRequired,
+            reason: rec.reason,
+            message: rec.message,
+            barrier: rec,
+            journalPreserved: true,
+          );
+        }
+        final actualHash = sha256.convert(await stagedFile.readAsBytes()).toString();
+        if (actualHash != entry.value) {
+          final rec = await barrier.activate(
+            reason: 'BACKUP_CORRUPT',
+            message: 'staged raw file checksum mismatch during recovery: ${entry.key}',
+            source: 'startup_recovery',
+            journalPath: jf.path,
+            details: {'corruptFile': entry.key},
+          );
+          return RestoreRecoveryReport(
+            outcome: RestoreRecoveryOutcome.recoveryRequired,
+            reason: rec.reason,
+            message: rec.message,
+            barrier: rec,
+            journalPreserved: true,
+          );
+        }
+      }
+      final liveRaw = Directory('${dataDir.path}/raw');
+      if (await liveRaw.exists()) {
+        if (previousRawPath != null && !await Directory(previousRawPath).exists()) {
+          await liveRaw.rename(previousRawPath);
+        } else {
+          await liveRaw.delete(recursive: true);
+        }
+      }
+      await Directory(stagedRawPath).rename(liveRaw.path);
+    }
+    if (injectCrashAt != null) {
+      injectCrashAt('during_recovery_rollforward');
+    }
+    if (homeStagePath != null) {
+      for (final rel in rawHomeFiles) {
+        final stagedFile = File('$homeStagePath/new/$rel');
+        if (await stagedFile.exists()) {
+          final target = File('${mihomoHome.path}/$rel');
+          await target.parent.create(recursive: true);
+          if (await target.exists()) await target.delete();
+          await stagedFile.rename(target.path);
+        }
+      }
+    }
+    if (settings != null && settingsRedo != null) {
+      await settings.import(settingsRedo);
+    }
+    // Verify post-recovery state BEFORE deleting journal or releasing barrier (P1-04)!
+    final verifyErr = await _verifyRestoredState(
+      db: db,
+      dataDir: dataDir,
+      expectedEpoch: targetEpoch,
+      expectedRawHashes: expectedRawHashes.isEmpty ? null : expectedRawHashes,
+    );
+    final sysErr = verifyErr ?? (verifySystemState != null ? await verifySystemState() : null);
+    if (sysErr != null) {
+      final rec = await barrier.activate(
+        reason: 'RESTORE_VERIFICATION_FAILED',
+        message: sysErr,
+        source: 'startup_recovery',
+        journalPath: jf.path,
+        details: {'mode': 'rollforward', 'error': sysErr},
+      );
+      return RestoreRecoveryReport(
+        outcome: RestoreRecoveryOutcome.recoveryRequired,
+        reason: rec.reason,
+        message: rec.message,
+        barrier: rec,
+        journalPreserved: true,
+      );
+    }
+
     if (stagePath != null && await Directory(stagePath).exists()) {
       await Directory(stagePath).delete(recursive: true);
     }
@@ -680,43 +1069,28 @@ Future<RestoreRecoveryOutcome> recoverInterruptedRestore({
       await Directory(homeStagePath).delete(recursive: true);
     }
     if (await jf.exists()) await jf.delete();
-    return RestoreRecoveryOutcome.rolledBack;
-  }
-
-  // Crashed AFTER SQLite commit: roll forward idempotently!
-  if (stagedRawPath != null && await Directory(stagedRawPath).exists()) {
-    final liveRaw = Directory('${dataDir.path}/raw');
-    if (await liveRaw.exists()) {
-      if (previousRawPath != null && !await Directory(previousRawPath).exists()) {
-        await liveRaw.rename(previousRawPath);
-      } else {
-        await liveRaw.delete(recursive: true);
-      }
+    await barrier.clear(verified: true);
+    return const RestoreRecoveryReport(outcome: RestoreRecoveryOutcome.rolledForward);
+  } catch (e) {
+    // Re-throw simulated crashes intact (preserving journal + barrier for next startup).
+    if (injectCrashAt != null && e is _SimulatedCrash) {
+      rethrow;
     }
-    await Directory(stagedRawPath).rename(liveRaw.path);
+    final rec = await barrier.activate(
+      reason: 'RESTORE_RECOVERY_FAILED',
+      message: 'startup restore recovery failed: $e',
+      source: 'startup_recovery',
+      journalPath: jf.path,
+      details: {'error': '$e'},
+    );
+    return RestoreRecoveryReport(
+      outcome: RestoreRecoveryOutcome.recoveryRequired,
+      reason: rec.reason,
+      message: rec.message,
+      barrier: rec,
+      journalPreserved: true,
+    );
   }
-  if (homeStagePath != null) {
-    for (final rel in rawHomeFiles) {
-      final stagedFile = File('$homeStagePath/new/$rel');
-      if (await stagedFile.exists()) {
-        final target = File('${mihomoHome.path}/$rel');
-        await target.parent.create(recursive: true);
-        if (await target.exists()) await target.delete();
-        await stagedFile.rename(target.path);
-      }
-    }
-  }
-  if (settings != null && settingsRedo != null) {
-    await settings.import(settingsRedo);
-  }
-  if (stagePath != null && await Directory(stagePath).exists()) {
-    await Directory(stagePath).delete(recursive: true);
-  }
-  if (homeStagePath != null && await Directory(homeStagePath).exists()) {
-    await Directory(homeStagePath).delete(recursive: true);
-  }
-  if (await jf.exists()) await jf.delete();
-  return RestoreRecoveryOutcome.rolledForward;
 }
 
 // ------------------------------------------------------------------ db dump

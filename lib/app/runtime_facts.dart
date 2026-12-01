@@ -10,12 +10,71 @@ enum ResourceState {
   unknown,
 }
 
+/// Unified deployment state machine across all runtime & takeover modules
+/// (audit §6: Idle -> Preparing -> Applying -> Verifying -> Active, plus
+/// Recovering / Recovery Required / Degraded).
+enum DeploymentPhase {
+  idle,
+  preparing,
+  applying,
+  verifying,
+  active,
+  recovering,
+  recoveryRequired,
+  degraded;
+
+  /// Whether a transition from `this` to [next] is legal in the deployment
+  /// state machine. `recoveryRequired` blocks entering `preparing`/`applying`/
+  /// `verifying`/`active` directly; recovery must be verified first.
+  bool canTransitionTo(DeploymentPhase next) {
+    if (this == next) return true;
+    return switch (this) {
+      DeploymentPhase.idle => next == DeploymentPhase.preparing ||
+          next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.recoveryRequired ||
+          next == DeploymentPhase.degraded,
+      DeploymentPhase.preparing => next == DeploymentPhase.applying ||
+          next == DeploymentPhase.idle ||
+          next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.recoveryRequired ||
+          next == DeploymentPhase.degraded,
+      DeploymentPhase.applying => next == DeploymentPhase.verifying ||
+          next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.recoveryRequired ||
+          next == DeploymentPhase.degraded ||
+          next == DeploymentPhase.idle,
+      DeploymentPhase.verifying => next == DeploymentPhase.active ||
+          next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.recoveryRequired ||
+          next == DeploymentPhase.degraded ||
+          next == DeploymentPhase.idle,
+      DeploymentPhase.active => next == DeploymentPhase.preparing ||
+          next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.recoveryRequired ||
+          next == DeploymentPhase.degraded ||
+          next == DeploymentPhase.idle,
+      DeploymentPhase.recovering => next == DeploymentPhase.idle ||
+          next == DeploymentPhase.active ||
+          next == DeploymentPhase.degraded ||
+          next == DeploymentPhase.recoveryRequired,
+      DeploymentPhase.recoveryRequired => next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.idle,
+      DeploymentPhase.degraded => next == DeploymentPhase.preparing ||
+          next == DeploymentPhase.recovering ||
+          next == DeploymentPhase.recoveryRequired ||
+          next == DeploymentPhase.idle ||
+          next == DeploymentPhase.active,
+    };
+  }
+}
+
 /// Overall session outcome derived from observed resource facts (runtime-contract §3).
 enum SessionOutcome {
   idle,
   active,
   degraded,
   recovering,
+  recoveryRequired,
 }
 
 /// Structured runtime error with stage, resource, stable code, retryability,
@@ -208,6 +267,7 @@ class SystemProxyResult {
 class RuntimeFactsSnapshot {
   const RuntimeFactsSnapshot({
     required this.outcome,
+    this.deploymentPhase = DeploymentPhase.idle,
     this.selectedProfileId,
     this.confirmedProfileId,
     this.confirmedDeploymentId,
@@ -226,6 +286,7 @@ class RuntimeFactsSnapshot {
 
   factory RuntimeFactsSnapshot.initial({int? selectedProfileId}) => RuntimeFactsSnapshot(
         outcome: SessionOutcome.idle,
+        deploymentPhase: DeploymentPhase.idle,
         selectedProfileId: selectedProfileId,
         core: const ResourceFact(
           resource: 'core',
@@ -260,6 +321,7 @@ class RuntimeFactsSnapshot {
       );
 
   final SessionOutcome outcome;
+  final DeploymentPhase deploymentPhase;
   final int? selectedProfileId;
   final int? confirmedProfileId;
   final String? confirmedDeploymentId;
@@ -280,9 +342,12 @@ class RuntimeFactsSnapshot {
 
   bool get isDegraded => outcome == SessionOutcome.degraded;
   bool get isRecovering => outcome == SessionOutcome.recovering;
+  bool get isRecoveryRequired =>
+      outcome == SessionOutcome.recoveryRequired || deploymentPhase == DeploymentPhase.recoveryRequired;
 
   RuntimeFactsSnapshot copyWith({
     SessionOutcome? outcome,
+    DeploymentPhase? deploymentPhase,
     int? selectedProfileId,
     int? confirmedProfileId,
     String? confirmedDeploymentId,
@@ -303,6 +368,7 @@ class RuntimeFactsSnapshot {
   }) =>
       RuntimeFactsSnapshot(
         outcome: outcome ?? this.outcome,
+        deploymentPhase: deploymentPhase ?? this.deploymentPhase,
         selectedProfileId: selectedProfileId ?? this.selectedProfileId,
         confirmedProfileId: clearConfirmed ? null : (confirmedProfileId ?? this.confirmedProfileId),
         confirmedDeploymentId: clearConfirmed ? null : (confirmedDeploymentId ?? this.confirmedDeploymentId),
@@ -327,8 +393,10 @@ class RuntimeFactsSnapshot {
     required ResourceFact systemProxy,
     required ResourceFact takeover,
     bool recovering = false,
+    bool recoveryRequired = false,
     bool hasError = false,
   }) {
+    if (recoveryRequired) return SessionOutcome.recoveryRequired;
     if (recovering) return SessionOutcome.recovering;
     final all = [core, xray, localProxy, systemProxy, takeover];
     final anyRunning = all.any((r) => r.observed == ResourceState.on || r.observed == ResourceState.starting);
@@ -348,8 +416,19 @@ class RuntimeFactsSnapshot {
     return anyRunning ? SessionOutcome.recovering : SessionOutcome.idle;
   }
 
+  /// Maps a [SessionOutcome] to a consistent default [DeploymentPhase] when an
+  /// explicit intermediate phase (`preparing`/`applying`/`verifying`) is not set.
+  static DeploymentPhase phaseForOutcome(SessionOutcome outcome) => switch (outcome) {
+        SessionOutcome.idle => DeploymentPhase.idle,
+        SessionOutcome.active => DeploymentPhase.active,
+        SessionOutcome.degraded => DeploymentPhase.degraded,
+        SessionOutcome.recovering => DeploymentPhase.recovering,
+        SessionOutcome.recoveryRequired => DeploymentPhase.recoveryRequired,
+      };
+
   Map<String, Object?> toDiagnosticsJson() => {
         'outcome': outcome.name,
+        'deploymentPhase': deploymentPhase.name,
         if (selectedProfileId != null) 'selectedProfileId': selectedProfileId,
         if (confirmedProfileId != null) 'confirmedProfileId': confirmedProfileId,
         if (confirmedDeploymentId != null) 'confirmedDeploymentId': confirmedDeploymentId,

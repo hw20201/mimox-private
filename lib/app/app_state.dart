@@ -39,6 +39,7 @@ import 'updater.dart' show lastWindowsUpdateFailure;
 import 'update_controller.dart';
 import 'config_applier.dart';
 import 'geodata.dart';
+import 'recovery_barrier.dart';
 import 'rule_prefetch.dart';
 import 'runtime_facts.dart';
 import 'session_coordinator.dart';
@@ -129,6 +130,12 @@ class AppState extends ChangeNotifier {
   /// Single-writer user-mode session coordinator & durable journal (M3 / R4).
   late final SessionCoordinator session = SessionCoordinator(dataDir: dataDir);
 
+  /// Durable fail-closed recovery barrier (P1-04).
+  late final RecoveryBarrier recoveryBarrier = RecoveryBarrier(dataDir);
+
+  /// Currently active recovery barrier record when recovery is unverified (P1-04).
+  RecoveryBarrierRecord? activeRecoveryBarrier;
+
   int _opSeq = 0;
   int _cmdReqSeq = 0;
 
@@ -146,6 +153,8 @@ class AppState extends ChangeNotifier {
     bool clearRollback = false,
     bool clearConfirmed = false,
     bool recovering = false,
+    bool? recoveryRequired,
+    DeploymentPhase? deploymentPhase,
     String? activeOperationId,
     bool clearOperation = false,
   }) {
@@ -155,6 +164,7 @@ class AppState extends ChangeNotifier {
     final nextSys = systemProxyFact ?? runtimeFacts.systemProxy;
     final nextTakeover = takeoverFact ?? runtimeFacts.takeover;
     final nextErrors = errors ?? runtimeFacts.errors;
+    final needsRecovery = recoveryRequired ?? (activeRecoveryBarrier != null);
     final nextOutcome = RuntimeFactsSnapshot.deriveOutcome(
       core: nextCore,
       xray: nextXray,
@@ -162,10 +172,15 @@ class AppState extends ChangeNotifier {
       systemProxy: nextSys,
       takeover: nextTakeover,
       recovering: recovering,
+      recoveryRequired: needsRecovery,
       hasError: nextErrors.isNotEmpty,
     );
+    final nextPhase = needsRecovery
+        ? DeploymentPhase.recoveryRequired
+        : (deploymentPhase ?? RuntimeFactsSnapshot.phaseForOutcome(nextOutcome));
     runtimeFacts = runtimeFacts.copyWith(
       outcome: nextOutcome,
+      deploymentPhase: nextPhase,
       selectedProfileId: active?.id,
       confirmedProfileId: clearConfirmed ? null : activeDeployment?.profileId,
       confirmedDeploymentId: clearConfirmed ? null : activeDeployment?.deploymentId,
@@ -234,17 +249,48 @@ class AppState extends ChangeNotifier {
   bool get running => status.state == CoreState.running;
 
   Future<void> _init({bool checkUpdateNotice = true}) async {
-    // M5 (DATA-07): complete or roll back any backup restore interrupted by a crash
-    // before reading profiles or starting background tasks.
+    // M5 / P1-04: complete or roll back any backup restore interrupted by a crash
+    // before reading profiles or starting background tasks. Never drop a recovery
+    // barrier when journal integrity or verification fails!
+    final recoveryErrors = <StructuredRuntimeError>[];
     try {
-      await recoverInterruptedRestore(
+      final report = await recoverInterruptedRestoreDetailed(
         db: db,
         dataDir: dataDir,
         mihomoHome: mihomoHome(this),
         settings: settings,
       );
+      if (report.needsRecovery) {
+        activeRecoveryBarrier = report.barrier ?? await recoveryBarrier.read();
+        lastError = tr('存在未完成的恢复，必须先验证并修复：{0}', [report.message ?? report.reason ?? 'unknown']);
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'restore',
+          code: report.reason ?? 'RECOVERY_REQUIRED',
+          message: lastError!,
+          userAction: 'verify_recovery',
+        ));
+        if (core is AndroidCore) {
+          await (core as AndroidCore).setRestoreBarrier(true);
+        }
+      }
     } catch (e) {
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'RESTORE_RECOVERY_FAILED',
+        message: '$e',
+        source: 'startup_recovery',
+      );
       lastError = tr('恢复中断的备份失败：{0}', ['$e']);
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'restore',
+        code: 'RESTORE_RECOVERY_FAILED',
+        message: lastError!,
+        userAction: 'verify_recovery',
+      ));
+      if (core is AndroidCore) {
+        await (core as AndroidCore).setRestoreBarrier(true);
+      }
     }
     await session.open();
     final meta = await repo.catalogMeta();
@@ -268,6 +314,7 @@ class AppState extends ChangeNotifier {
             userAction: 'repair_sysproxy',
           ),
           errors: [
+            ...recoveryErrors,
             StructuredRuntimeError(
               stage: 'systemProxy',
               resource: 'systemProxy',
@@ -279,6 +326,19 @@ class AppState extends ChangeNotifier {
         );
       } else if (!res.ok) {
         lastError = tr('系统代理：{0}', [res.error ?? res.classification]);
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'SYSPROXY_RECOVERY_FAILED',
+          message: lastError!,
+          source: 'startup_recovery',
+          details: {'status': res.status, 'classification': res.classification},
+        );
+        recoveryErrors.add(StructuredRuntimeError(
+          stage: 'recovery',
+          resource: 'systemProxy',
+          code: 'SYSPROXY_RECOVERY_FAILED',
+          message: lastError!,
+          userAction: 'verify_recovery',
+        ));
         _updateRuntimeFacts(
           systemProxyFact: ResourceFact(
             resource: 'systemProxy',
@@ -286,20 +346,39 @@ class AppState extends ChangeNotifier {
             observed: ResourceState.unknown,
             source: 'sysproxy_startup_reconcile',
             reason: lastError,
+            userAction: 'verify_recovery',
           ),
+          errors: recoveryErrors,
+          recoveryRequired: true,
         );
       }
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
+      activeRecoveryBarrier = await recoveryBarrier.activate(
+        reason: 'SYSPROXY_RECOVERY_FAILED',
+        message: lastError!,
+        source: 'startup_recovery',
+      );
+      recoveryErrors.add(StructuredRuntimeError(
+        stage: 'recovery',
+        resource: 'systemProxy',
+        code: 'SYSPROXY_RECOVERY_FAILED',
+        message: lastError!,
+        userAction: 'verify_recovery',
+      ));
     }
+    activeRecoveryBarrier ??= await recoveryBarrier.read();
     libraryId = await repo.libraryId();
     await refreshProfiles();
     if (active == null && libraryId != null) {
       await repo.setActive(libraryId!);
       await refreshProfiles();
     }
-    _updateRuntimeFacts();
-    if (session.pendingRecovery != null) {
+    _updateRuntimeFacts(
+      errors: recoveryErrors.isNotEmpty ? [...runtimeFacts.errors, ...recoveryErrors] : null,
+      recoveryRequired: activeRecoveryBarrier != null,
+    );
+    if (session.pendingRecovery != null && activeRecoveryBarrier == null) {
       await session.completeStartupRecovery(
         runtimeFacts,
         confirmedDeploymentId: activeDeployment?.deploymentId,
@@ -647,6 +726,26 @@ class AppState extends ChangeNotifier {
   /// it (the previous config keeps running if rollback succeeded; [lastError]
   /// and [runtimeFacts] describe the verified state).
   Future<bool> _apply({bool start = false, ActiveDeployment? previousDeploymentOverride}) async {
+    // P1-04: Never allow new deployments while an unverified recovery barrier is active!
+    final barrier = activeRecoveryBarrier ?? await recoveryBarrier.read();
+    if (barrier != null) {
+      activeRecoveryBarrier = barrier;
+      lastError = tr('存在未完成的恢复，必须先验证并修复：{0}', [barrier.message]);
+      _updateRuntimeFacts(
+        errors: [
+          StructuredRuntimeError(
+            stage: 'recovery',
+            resource: 'restore',
+            code: barrier.reason,
+            message: lastError!,
+            userAction: 'verify_recovery',
+          ),
+        ],
+        recoveryRequired: true,
+        deploymentPhase: DeploymentPhase.recoveryRequired,
+      );
+      return false;
+    }
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
@@ -2449,20 +2548,121 @@ class AppState extends ChangeNotifier {
   }
 
   /// Replaces everything with the backup. The core is stopped first and
-  /// Android background entry points are frozen via the restore barrier (R6 / DATA-07).
-  Future<void> restore(BackupContents c) => _guard(() async {
+  /// Android background entry points + durable [RecoveryBarrier] are frozen
+  /// until restore AND post-restore verification are proven successful (R6 / DATA-07 / P1-04).
+  Future<void> restore(
+    BackupContents c, {
+    Future<String?> Function()? postVerify,
+  }) =>
+      _guard(() async {
         repo.invalidateInFlight();
+        var restoreVerified = false;
+        activeRecoveryBarrier = await recoveryBarrier.activate(
+          reason: 'RESTORE_IN_PROGRESS',
+          message: 'backup restore in progress',
+          source: 'restore',
+        );
         if (core is AndroidCore) {
           await (core as AndroidCore).setRestoreBarrier(true);
         }
         try {
           if (_sysProxyPort != null) {
-            try {
-              await core.setSystemProxyDetailed(false);
-              _sysProxyPort = null;
-            } catch (_) {}
+            final res = await core.setSystemProxyDetailed(false);
+            lastSystemProxyResult = res;
+            if (!res.ok) {
+              activeRecoveryBarrier = await recoveryBarrier.activate(
+                reason: 'SYSPROXY_RECOVERY_FAILED',
+                message: res.error ?? res.classification,
+                source: 'restore',
+                details: {'status': res.status, 'classification': res.classification},
+              );
+              _updateRuntimeFacts(
+                systemProxyFact: ResourceFact(
+                  resource: 'systemProxy',
+                  requested: false,
+                  observed: ResourceState.unknown,
+                  source: 'restore_sysproxy_failed',
+                  reason: res.error ?? res.classification,
+                  userAction: 'verify_recovery',
+                ),
+                errors: [
+                  StructuredRuntimeError(
+                    stage: 'recovery',
+                    resource: 'systemProxy',
+                    code: 'SYSPROXY_RECOVERY_FAILED',
+                    message: res.error ?? res.classification,
+                    userAction: 'verify_recovery',
+                  ),
+                ],
+                recoveryRequired: true,
+              );
+              throw BackupException(tr('系统代理恢复失败：{0}', [res.error ?? res.classification]));
+            }
+            _sysProxyPort = null;
           }
-          await _stopTun(force: true);
+          if (_tunSupported && !demoMode && (tunStatus.running || tunStatus.proxify)) {
+            try {
+              tunStatus = tunStatus.proxify
+                  ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
+                  : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+            } catch (e) {
+              activeRecoveryBarrier = await recoveryBarrier.activate(
+                reason: 'TUN_RECOVERY_FAILED',
+                message: '$e',
+                source: 'restore',
+              );
+              _updateRuntimeFacts(
+                takeoverFact: ResourceFact(
+                  resource: 'takeover',
+                  requested: false,
+                  observed: ResourceState.unknown,
+                  source: 'restore_tun_failed',
+                  reason: '$e',
+                  userAction: 'verify_recovery',
+                ),
+                errors: [
+                  StructuredRuntimeError(
+                    stage: 'recovery',
+                    resource: 'takeover',
+                    code: 'TUN_RECOVERY_FAILED',
+                    message: '$e',
+                    userAction: 'verify_recovery',
+                  ),
+                ],
+                recoveryRequired: true,
+              );
+              throw BackupException(tr('TUN 停止失败：{0}', ['$e']));
+            }
+            if (tunStatus.running || tunStatus.proxify || tunStatus.error != null) {
+              final why = tunStatus.error ?? 'TUN/proxify still active after stop';
+              activeRecoveryBarrier = await recoveryBarrier.activate(
+                reason: 'TUN_RECOVERY_FAILED',
+                message: why,
+                source: 'restore',
+              );
+              _updateRuntimeFacts(
+                takeoverFact: ResourceFact(
+                  resource: 'takeover',
+                  requested: false,
+                  observed: ResourceState.unknown,
+                  source: 'restore_tun_failed',
+                  reason: why,
+                  userAction: 'verify_recovery',
+                ),
+                errors: [
+                  StructuredRuntimeError(
+                    stage: 'recovery',
+                    resource: 'takeover',
+                    code: 'TUN_RECOVERY_FAILED',
+                    message: why,
+                    userAction: 'verify_recovery',
+                  ),
+                ],
+                recoveryRequired: true,
+              );
+              throw BackupException(tr('TUN 停止失败：{0}', [why]));
+            }
+          }
           if (core.isRunning) {
             await core.stop();
             _detach();
@@ -2476,6 +2676,7 @@ class AppState extends ChangeNotifier {
             mihomoHome: mihomoHome(this),
             settings: settings,
             targetEpoch: targetEpoch,
+            postVerify: postVerify,
           );
           repo.invalidateInFlight();
           await session.advanceCatalogEpoch(targetEpoch);
@@ -2494,12 +2695,167 @@ class AppState extends ChangeNotifier {
             await repo.setActive(libraryId!);
             await refreshProfiles();
           }
+          restoreVerified = true;
+          activeRecoveryBarrier = null;
+          _updateRuntimeFacts(
+            errors: const [],
+            clearConfirmed: true,
+            clearRollback: true,
+            clearOperation: true,
+            recoveryRequired: false,
+            deploymentPhase: DeploymentPhase.idle,
+          );
+        } catch (e) {
+          // NEVER drop the recovery barrier on restore failure!
+          activeRecoveryBarrier = await recoveryBarrier.read() ??
+              await recoveryBarrier.activate(
+                reason: 'RESTORE_FAILED',
+                message: '$e',
+                source: 'restore',
+              );
+          _updateRuntimeFacts(
+            errors: [
+              StructuredRuntimeError(
+                stage: 'recovery',
+                resource: 'restore',
+                code: activeRecoveryBarrier!.reason,
+                message: '$e',
+                userAction: 'verify_recovery',
+              ),
+            ],
+            recoveryRequired: true,
+            deploymentPhase: DeploymentPhase.recoveryRequired,
+          );
+          rethrow;
         } finally {
-          if (core is AndroidCore) {
+          // Release Android restore barrier ONLY after verified restore completion (P1-04).
+          if (restoreVerified && core is AndroidCore) {
             await (core as AndroidCore).setRestoreBarrier(false);
           }
         }
       });
+
+  /// Verifies actual system state (restore journal, sysproxy, TUN, and optional
+  /// caller checks) and clears [recoveryBarrier] ONLY when all checks pass (P1-04).
+  Future<bool> verifyAndClearRecoveryBarrier({
+    Future<String?> Function()? extraVerify,
+  }) async {
+    final report = await recoverInterruptedRestoreDetailed(
+      db: db,
+      dataDir: dataDir,
+      mihomoHome: mihomoHome(this),
+      settings: settings,
+      verifySystemState: () async {
+        if (core.supportsSystemProxy) {
+          final sys = await core.restoreStaleSystemProxyDetailed();
+          lastSystemProxyResult = sys;
+          if (!sys.ok) return 'system proxy not clean: ${sys.error ?? sys.classification}';
+        }
+        if (_tunSupported && !demoMode) {
+          final st = await tunService.status();
+          tunStatus = st;
+          if (st.running || st.proxify) {
+            final stopped = st.proxify
+                ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
+                : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+            tunStatus = stopped;
+            if (stopped.running || stopped.proxify || stopped.error != null) {
+              return 'TUN/proxify failed to stop: ${stopped.error ?? 'still active'}';
+            }
+          }
+        }
+        if (extraVerify != null) return await extraVerify();
+        return null;
+      },
+    );
+
+    if (report.needsRecovery) {
+      // If there was no restore journal, still run direct system verification before clearing.
+      final jf = File('${dataDir.path}${Platform.pathSeparator}restore-journal.json');
+      if (await jf.exists() || report.barrier?.corrupt == true) {
+        activeRecoveryBarrier = report.barrier ?? await recoveryBarrier.read();
+        _updateRuntimeFacts(recoveryRequired: true);
+        notifyListeners();
+        return false;
+      }
+      if (core.supportsSystemProxy) {
+        final sys = await core.restoreStaleSystemProxyDetailed();
+        lastSystemProxyResult = sys;
+        if (!sys.ok) {
+          activeRecoveryBarrier = await recoveryBarrier.activate(
+            reason: 'SYSPROXY_RECOVERY_FAILED',
+            message: sys.error ?? sys.classification,
+            source: 'verify_recovery',
+          );
+          _updateRuntimeFacts(recoveryRequired: true);
+          notifyListeners();
+          return false;
+        }
+      }
+      if (_tunSupported && !demoMode) {
+        final st = await tunService.status();
+        tunStatus = st;
+        if (st.running || st.proxify) {
+          final stopped = st.proxify
+              ? await tunService.stopProxify(owner: session.scope, leaseId: session.instanceId)
+              : await tunService.stop(owner: session.scope, leaseId: session.instanceId);
+          tunStatus = stopped;
+          if (stopped.running || stopped.proxify || stopped.error != null) {
+            activeRecoveryBarrier = await recoveryBarrier.activate(
+              reason: 'TUN_RECOVERY_FAILED',
+              message: stopped.error ?? 'TUN still active',
+              source: 'verify_recovery',
+            );
+            _updateRuntimeFacts(recoveryRequired: true);
+            notifyListeners();
+            return false;
+          }
+        }
+      }
+      if (extraVerify != null) {
+        final err = await extraVerify();
+        if (err != null) {
+          activeRecoveryBarrier = await recoveryBarrier.activate(
+            reason: 'RESTORE_VERIFICATION_FAILED',
+            message: err,
+            source: 'verify_recovery',
+          );
+          _updateRuntimeFacts(recoveryRequired: true);
+          notifyListeners();
+          return false;
+        }
+      }
+      await recoveryBarrier.clear(verified: true);
+    }
+
+    activeRecoveryBarrier = null;
+    if (core is AndroidCore) {
+      await (core as AndroidCore).setRestoreBarrier(false);
+    }
+    _updateRuntimeFacts(
+      systemProxyFact: core.supportsSystemProxy
+          ? const ResourceFact(
+              resource: 'systemProxy',
+              requested: false,
+              observed: ResourceState.off,
+              source: 'verify_recovery',
+            )
+          : null,
+      takeoverFact: (_tunSupported && !demoMode)
+          ? const ResourceFact(
+              resource: 'takeover',
+              requested: false,
+              observed: ResourceState.off,
+              source: 'verify_recovery',
+            )
+          : null,
+      errors: const [],
+      recoveryRequired: false,
+      deploymentPhase: core.isRunning && activeDeployment != null ? DeploymentPhase.active : DeploymentPhase.idle,
+    );
+    notifyListeners();
+    return true;
+  }
 
   // ---------------------------------------------------------------- diagnostics (F-OVR-5)
 
