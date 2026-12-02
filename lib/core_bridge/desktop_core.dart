@@ -232,6 +232,20 @@ class DesktopCore extends CoreController {
   @override
   Future<SysProxyRelease> restoreStaleSystemProxy() => releaseSystemProxy();
 
+  @override
+  Future<SysProxyObservation?> observeSystemProxy() async {
+    if (demoMode) return null;
+    final dir = await _dataDir();
+    final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
+    final r = await Process.run(_coreExe(), ['sysproxy', 'observe', '-backup', backup]);
+    if (r.exitCode != 0) return SysProxyObservation.unreadable('${r.stdout}${r.stderr}'.trim());
+    for (final line in const LineSplitter().convert('${r.stdout}')) {
+      final t = line.trim();
+      if (t.startsWith('{')) return SysProxyObservation.fromJson(Map<String, Object?>.from(jsonDecode(t) as Map));
+    }
+    return const SysProxyObservation.unreadable('no observation in the output');
+  }
+
   Future<SysProxyRelease> _sysproxyResult(List<String> cmd) async {
     if (demoMode) return SysProxyRelease.nothing;
     final dir = await _dataDir();

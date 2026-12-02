@@ -1442,4 +1442,11 @@ const en = <String, String>{
   '选择后实际为 {0}，应为 {1}': 'after selecting it is {0}, expected {1}',
   '固定节点没有恢复：实际为 {0}，应为 {1}': 'the pinned node was not restored: it is {0}, expected {1}',
   '与保存的选择不一致：内核为 {0}，保存的是 {1}': 'differs from the saved choice: the core has {0}, saved is {1}',
+  '无法读取系统代理：{0}': 'Could not read the system proxy: {0}',
+  '系统代理已被其他程序改为 {0}': 'Another program changed the system proxy to {0}',
+  '系统代理已被关闭': 'The system proxy was turned off',
+  '系统代理已不全是 MimoX 的设置': 'The system proxy no longer holds only the settings of MimoX',
+  'Windows 系统代理': 'Windows system proxy',
+  '无法读取': 'Cannot be read',
+  '由其他程序设置': 'Set by another program',
 };

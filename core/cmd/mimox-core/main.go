@@ -8,6 +8,7 @@
 //	mimox-core sysproxy restore -backup FILE    (prints {"outcome":...} then OK)
 //	mimox-core sysproxy status  -backup FILE    (prints ownership JSON or null)
 //	mimox-core sysproxy repair  -backup FILE -mode original|keep
+//	mimox-core sysproxy observe -backup FILE   (read only: settings + ownership JSON)
 //	mimox-core sysproxy get
 //	mimox-core svc '<json>'   one command to mimox-svc (TUN service, M5)
 //	mimox-core procs [-icons] running programs as JSON (process picker)
@@ -278,6 +279,12 @@ func cmdSysproxy(args []string) error {
 			return err
 		}
 		printJSON(own)
+	case "observe":
+		o, err := sysproxy.Observe(st, *backup)
+		if err != nil {
+			return err
+		}
+		printJSON(o)
 	case "get":
 		s, err := sysproxy.Get()
 		if err != nil {

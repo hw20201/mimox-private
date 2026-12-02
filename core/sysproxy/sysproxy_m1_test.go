@@ -244,3 +244,75 @@ func TestRawBytesRoundTrip(t *testing.T) {
 		t.Fatalf("decoding stops at the first NUL, got %q", got)
 	}
 }
+
+// Second M1 audit, P2-02: what the OS shows is observed apart from what
+// MimoX owns, and observing writes nothing.
+func TestObserveSeparatesOSStateFromOwnership(t *testing.T) {
+	clash := Snapshot{"ProxyEnable": DWORD(1), "ProxyServer": SZ("127.0.0.1:7890"), "ProxyOverride": SZ("localhost"), "AutoConfigURL": {}}
+	none := Snapshot{"ProxyEnable": DWORD(0), "ProxyServer": {}, "ProxyOverride": {}, "AutoConfigURL": {}}
+
+	t.Run("no proxy, no receipt", func(t *testing.T) {
+		st, p := newStore(none), receiptPath(t)
+		o, err := Observe(st, p)
+		if err != nil || o.Settings.Enabled || o.Settings.PACURL != "" || o.Receipt || o.Ownership != nil || len(st.writes) != 0 {
+			t.Fatalf("%+v %v writes=%v", o, err, st.writes)
+		}
+	})
+	t.Run("another client's proxy, no receipt", func(t *testing.T) {
+		st, p := newStore(clash), receiptPath(t)
+		o, err := Observe(st, p)
+		if err != nil || !o.Settings.Enabled || o.Settings.Server != "127.0.0.1:7890" || o.Receipt || o.Ownership != nil {
+			t.Fatalf("%+v %v", o, err)
+		}
+		if len(st.writes) != 0 || exists(p) {
+			t.Fatal("observing wrote something")
+		}
+	})
+	t.Run("MimoX's proxy", func(t *testing.T) {
+		st, p := newStore(none), receiptPath(t)
+		if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+			t.Fatal(err)
+		}
+		st.writes = nil
+		o, err := Observe(st, p)
+		if err != nil || !o.Receipt || o.Ownership == nil || len(o.Ownership.Ours) == 0 || len(o.Ownership.External) != 0 {
+			t.Fatalf("%+v %v", o, err)
+		}
+		if o.Settings.Server != "127.0.0.1:7897" || len(st.writes) != 0 {
+			t.Fatalf("%+v writes=%v", o.Settings, st.writes)
+		}
+	})
+	t.Run("another client changed MimoX's proxy", func(t *testing.T) {
+		st, p := newStore(none), receiptPath(t)
+		if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+			t.Fatal(err)
+		}
+		st.vals["ProxyServer"] = SZ("127.0.0.1:7890")
+		st.writes = nil
+		o, err := Observe(st, p)
+		if err != nil || !reflect.DeepEqual(o.Ownership.External, []string{"ProxyServer"}) || len(st.writes) != 0 {
+			t.Fatalf("%+v %v", o, err)
+		}
+		if !exists(p) {
+			t.Fatal("observing removed the receipt")
+		}
+	})
+	t.Run("read denied is an error, not off", func(t *testing.T) {
+		st, p := newStore(clash), receiptPath(t)
+		st.readErr = errors.New("access denied")
+		if _, err := Observe(st, p); err == nil {
+			t.Fatal("no error")
+		}
+	})
+	t.Run("invalid receipt still shows the settings", func(t *testing.T) {
+		st, p := newStore(clash), receiptPath(t)
+		_ = os.WriteFile(p, []byte(`{"v":2}`), 0o600)
+		o, err := Observe(st, p)
+		if err != nil || !o.Receipt || o.Ownership != nil || o.ReceiptError == "" || !o.Settings.Enabled {
+			t.Fatalf("%+v %v", o, err)
+		}
+		if got, _ := os.ReadFile(p); string(got) != `{"v":2}` {
+			t.Fatal("receipt changed")
+		}
+	})
+}

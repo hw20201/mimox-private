@@ -105,7 +105,77 @@ abstract class CoreController {
   /// the persistent receipt.
   Future<SysProxyRelease> restoreStaleSystemProxy() async => SysProxyRelease.nothing;
 
+  /// Reads the OS system proxy as it is now and who owns it according to
+  /// the receipt, without writing anything. Null where the platform has no
+  /// system proxy to observe. A read that fails is
+  /// [SysProxyObservation.unreadable], never "off".
+  Future<SysProxyObservation?> observeSystemProxy() async => null;
+
   void dispose() {}
+}
+
+/// Who the values in the OS system proxy belong to.
+enum SysProxyOwner {
+  /// No proxy and no PAC script are on.
+  none,
+
+  /// The receipt proves the values are MimoX's.
+  mimox,
+
+  /// Another program's (or the user's own) settings; MimoX holds nothing.
+  external,
+
+  /// MimoX's values and another program's together.
+  mixed,
+
+  /// Cannot be told (unreadable, or a receipt that cannot be used).
+  unknown,
+}
+
+/// The OS system proxy as observed (`mimox-core sysproxy observe`): what
+/// is on in the OS, apart from what MimoX holds (runtime contract §3:
+/// `systemProxy.observed` is MimoX's own takeover).
+class SysProxyObservation {
+  const SysProxyObservation({required this.on, required this.owner, this.server = '', this.pacUrl = '', this.error});
+
+  /// The read failed: the state is unknown.
+  const SysProxyObservation.unreadable(String this.error)
+      : on = null,
+        owner = SysProxyOwner.unknown,
+        server = '',
+        pacUrl = '';
+
+  /// A proxy server or PAC script is on; null when it could not be read.
+  final bool? on;
+  final SysProxyOwner owner;
+  final String server;
+  final String pacUrl;
+
+  /// Why it could not be read.
+  final String? error;
+
+  /// What the OS points at, for display.
+  String get target => pacUrl.isNotEmpty ? pacUrl : server;
+
+  factory SysProxyObservation.fromJson(Map<String, Object?> j) {
+    final s = j['settings'] is Map ? Map<String, Object?>.from(j['settings'] as Map) : const <String, Object?>{};
+    final enabled = s['enabled'] == true;
+    final server = '${s['server'] ?? ''}';
+    final pac = '${s['pac_url'] ?? ''}';
+    final on = enabled || pac.isNotEmpty;
+    final own = j['ownership'] is Map ? Map<String, Object?>.from(j['ownership'] as Map) : null;
+    int count(String k) => (own?[k] as List?)?.length ?? 0;
+    final owner = switch (j) {
+      _ when j['receipt_error'] != null => SysProxyOwner.unknown,
+      _ when j['receipt'] != true || own == null => on ? SysProxyOwner.external : SysProxyOwner.none,
+      _ when count('unknown') > 0 => SysProxyOwner.unknown,
+      _ when count('ours') > 0 && count('external') > 0 => SysProxyOwner.mixed,
+      _ when count('ours') > 0 => SysProxyOwner.mimox,
+      _ => on ? SysProxyOwner.external : SysProxyOwner.none,
+    };
+    return SysProxyObservation(
+        on: on, owner: owner, server: enabled ? server : '', pacUrl: pac, error: j['receipt_error'] as String?);
+  }
 }
 
 /// Outcome of giving the system proxy back (`mimox-core sysproxy restore`).

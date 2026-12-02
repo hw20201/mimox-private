@@ -11,6 +11,8 @@
 /// to M4 (docs/architecture/implementation.md, R6).
 library;
 
+import '../core_bridge/core_controller.dart' show SysProxyObservation;
+
 /// `off | starting | on | stopping | unavailable | unknown` (runtime contract §3).
 enum ResourceState { off, starting, on, stopping, unavailable, unknown }
 
@@ -222,6 +224,7 @@ class RuntimeFacts {
     required this.capture,
     this.recovery,
     this.recovering = false,
+    this.osSystemProxy,
   });
 
   static const idle = RuntimeFacts(
@@ -238,8 +241,18 @@ class RuntimeFacts {
   /// what it runs cannot be proven.
   final Deployment? serving;
 
-  /// Windows system proxy (the user's Internet Settings).
+  /// MimoX's takeover of the Windows system proxy: on when the settings
+  /// MimoX wrote are in effect, off when MimoX holds none of them (the
+  /// receipt proves it), unknown when that cannot be confirmed. It is not
+  /// the OS setting as a whole: another program's proxy is not MimoX's
+  /// and is in [osSystemProxy] (runtime contract §3: Idle is about what
+  /// this app holds).
   final ResourceFact systemProxy;
+
+  /// The OS system proxy as last read, whoever set it; null where there is
+  /// none to observe or it has not been read yet. A failed read has
+  /// `on == null` (unknown), never off.
+  final SysProxyObservation? osSystemProxy;
 
   /// Windows device capture through the MimoX service: TUN or process proxy.
   final ResourceFact capture;

@@ -617,6 +617,39 @@ func differing(a, b Snapshot) []string {
 var OS Store = osStore()
 
 // Get reads the current OS settings.
+// Observation is what the OS system proxy is right now and, from the
+// receipt, which of it MimoX can prove is its own. Reading never writes.
+type Observation struct {
+	// Settings as the OS reports them now.
+	Settings Settings `json:"settings"`
+	// A receipt exists (MimoX may hold some values).
+	Receipt bool `json:"receipt"`
+	// Field ownership against the receipt; nil without one.
+	Ownership *Ownership `json:"ownership,omitempty"`
+	// Why the receipt could not be used (invalid): ownership unknown.
+	ReceiptError string `json:"receipt_error,omitempty"`
+}
+
+// Observe reads the system proxy and classifies it against the receipt
+// without changing either. A failed registry read is an error (the state
+// is unknown, never "off"); an invalid receipt still reports the settings.
+func Observe(st Store, receiptPath string) (Observation, error) {
+	cur, err := st.Read()
+	if err != nil {
+		return Observation{}, err
+	}
+	o := Observation{Settings: Decode(cur)}
+	r, err := LoadReceipt(receiptPath)
+	switch {
+	case err != nil:
+		o.Receipt, o.ReceiptError = true, err.Error()
+	case r != nil:
+		own := Classify(cur, r)
+		o.Receipt, o.Ownership = true, &own
+	}
+	return o, nil
+}
+
 func Get() (Settings, error) {
 	if OS == nil {
 		return Settings{}, ErrUnsupported

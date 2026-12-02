@@ -146,6 +146,8 @@ class AppState extends ChangeNotifier {
       // A receipt may be left (unreadable, or the registry refused): not off.
       if (core.supportsSystemProxy) _sysProxyUnsure = tr('系统代理没有确认恢复：{0}', ['$e']);
     }
+    // No receipt does not mean no system proxy: read what the OS has.
+    await _observeSystemProxyNow();
     libraryId = await repo.libraryId();
     await refreshProfiles();
     if (active == null && libraryId != null) {
@@ -322,6 +324,7 @@ class AppState extends ChangeNotifier {
             await _releaseSystemProxyNow(keepProblem: true);
           }
         }
+        await _observeSystemProxyNow();
         notifyListeners();
       });
 
@@ -347,6 +350,28 @@ class AppState extends ChangeNotifier {
   Future<void> _releaseSystemProxy() => _sysProxySerial(() async {
         if (!core.supportsSystemProxy) return;
         await _releaseSystemProxyNow();
+        await _observeSystemProxyNow();
+        notifyListeners();
+      });
+
+  /// The OS system proxy as last read (whoever set it); see
+  /// [RuntimeFacts.osSystemProxy].
+  SysProxyObservation? sysProxyObserved;
+
+  /// Reads the OS system proxy (never writes). A failure is recorded as
+  /// unreadable, never as off.
+  Future<void> _observeSystemProxyNow() async {
+    if (!core.supportsSystemProxy) return;
+    try {
+      sysProxyObserved = await core.observeSystemProxy();
+    } catch (e) {
+      sysProxyObserved = SysProxyObservation.unreadable('$e');
+    }
+  }
+
+  /// Reads the OS system proxy again (the home page, a periodic check).
+  Future<void> refreshSystemProxyObservation() => _sysProxySerial(() async {
+        await _observeSystemProxyNow();
         notifyListeners();
       });
 
@@ -383,6 +408,7 @@ class AppState extends ChangeNotifier {
         sysProxyConflict = r.needsDecision ? r : null;
         if (!r.needsDecision) _sysProxyUnsure = null;
         if (r.conflict) lastError = tr('系统代理在恢复时又被其他程序修改了，请再试一次');
+        await _observeSystemProxyNow();
       }));
 
   Future<void> setSystemProxy(bool on) async {
@@ -1520,6 +1546,7 @@ class AppState extends ChangeNotifier {
     final proxyWanted = core.supportsSystemProxy && settings.systemProxy && core.isRunning;
     final conflict = sysProxyConflict;
     final unsure = _sysProxyUnsure;
+    final obs = sysProxyObserved;
     final systemProxy = conflict != null
         ? ResourceFact(
             requested: proxyWanted,
@@ -1531,6 +1558,9 @@ class AppState extends ChangeNotifier {
           )
         : unsure != null
             ? ResourceFact(requested: proxyWanted, observed: ResourceState.unknown, reason: unsure)
+            : _sysProxyPort != null && _heldButNotSeen(obs) != null
+            // MimoX set it, but the OS no longer shows (or cannot show) its values.
+            ? ResourceFact(requested: proxyWanted, observed: ResourceState.unknown, reason: _heldButNotSeen(obs))
             : ResourceFact(
                 requested: proxyWanted,
                 observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
@@ -1560,8 +1590,20 @@ class AppState extends ChangeNotifier {
       capture: capture,
       recovery: lastRecovery,
       recovering: _recovering,
+      osSystemProxy: obs,
     );
   }
+
+  /// Why MimoX's own system proxy is not confirmed by the last OS read;
+  /// null when the read shows MimoX's values (or nothing was read).
+  String? _heldButNotSeen(SysProxyObservation? o) => switch (o) {
+        null => null,
+        SysProxyObservation(on: null) => tr('无法读取系统代理：{0}', [o.error ?? '']),
+        SysProxyObservation(owner: SysProxyOwner.mimox) => null,
+        SysProxyObservation(owner: SysProxyOwner.external) => tr('系统代理已被其他程序改为 {0}', [o.target]),
+        SysProxyObservation(owner: SysProxyOwner.none) => tr('系统代理已被关闭'),
+        _ => tr('系统代理已不全是 MimoX 的设置'),
+      };
 
   /// True while a profile switch prefetches rule sets (shown on the home page).
   bool switching = false;

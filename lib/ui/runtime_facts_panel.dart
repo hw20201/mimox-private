@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_state.dart';
 import '../app/runtime_facts.dart';
+import '../core_bridge/core_controller.dart' show SysProxyOwner;
 import '../l10n/l10n.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -67,6 +68,15 @@ class RuntimeFactsPanel extends StatelessWidget {
               if (f.systemProxy.requested ||
                   f.systemProxy.observed != ResourceState.off)
                 _resource(m, tr('系统代理'), f.systemProxy),
+              // What the OS has when it is not (only) MimoX's.
+              if (f.osSystemProxy case final o?
+                  when o.on == null || (o.owner != SysProxyOwner.mimox && o.owner != SysProxyOwner.none))
+                _Row(
+                  tr('Windows 系统代理'),
+                  o.on == null ? tr('无法读取') : tr('由其他程序设置'),
+                  o.on == null ? m.bad : m.fair,
+                  o.on == null ? o.error : o.target,
+                ),
               if (s.sysProxyConflict != null)
                 Wrap(
                   spacing: 8,

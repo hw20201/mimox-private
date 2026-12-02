@@ -217,11 +217,41 @@ class ScriptedCore extends CoreController {
   @override
   Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {
     targets.add('proxy:set');
+    if (!receipt) _osBefore = osServer;
     receipt = true;
+    _mimoxServer = '127.0.0.1:$port';
     if (setFailsHalfway) {
       setFailsHalfway = false;
       throw const FileSystemException('injected: registry write failed after ProxyEnable');
     }
+    osServer = _mimoxServer;
+  }
+
+  /// The OS system proxy server the fake shows (null: no proxy on).
+  String? osServer;
+
+  /// What the OS had when MimoX first set it (put back on release).
+  String? _osBefore;
+  String? _mimoxServer;
+
+  /// Reads of the OS system proxy (they never write).
+  int observeCalls = 0;
+
+  /// Reading the OS system proxy fails.
+  bool observeFails = false;
+
+  @override
+  Future<SysProxyObservation?> observeSystemProxy() async {
+    if (!proxySupported) return null;
+    observeCalls++;
+    if (observeFails) throw const FileSystemException('injected: registry read denied');
+    final on = osServer != null;
+    final owner = !receipt
+        ? (on ? SysProxyOwner.external : SysProxyOwner.none)
+        : osServer == _mimoxServer
+            ? SysProxyOwner.mimox
+            : SysProxyOwner.external;
+    return SysProxyObservation(on: on, owner: owner, server: osServer ?? '');
   }
 
   /// What the startup check of a receipt left by a crash reports.
@@ -240,6 +270,8 @@ class ScriptedCore extends CoreController {
     if (!receipt) return SysProxyRelease.nothing;
     final r = releaseResult;
     if (!r.needsDecision) receipt = false;
+    // Restored: MimoX's values go back to what the OS had before.
+    if (r.outcome == 'restored' && osServer == _mimoxServer) osServer = _osBefore;
     return r;
   }
   @override
