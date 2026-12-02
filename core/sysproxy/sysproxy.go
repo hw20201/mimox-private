@@ -498,14 +498,14 @@ func Restore(st Store, receiptPath string) (Result, error) {
 	switch {
 	case r.Legacy && len(own.Unknown) > 0:
 		return Result{OutcomeUnknownOwner, own}, nil
-	case contains(own.External, "ProxyServer"):
-		// The proxy now points somewhere else: whatever other values still
-		// equal MimoX's (ProxyEnable=1 is common to every proxy client)
-		// belong to that takeover now.
-		return Result{OutcomeKeptExternal, own}, os.Remove(receiptPath)
 	case len(own.External) > 0 && len(own.Ours) > 0:
+		// Another program changed some values while others still hold
+		// MimoX's (even when it moved ProxyServer: an original PAC URL or
+		// switch state MimoX replaced is still only in the receipt).
+		// Nothing is written; the receipt stays until the user decides.
 		return Result{OutcomeConflict, own}, nil
 	case len(own.External) > 0:
+		// Nothing of MimoX's is left: a complete takeover. Kept as is.
 		return Result{OutcomeKeptExternal, own}, os.Remove(receiptPath)
 	case len(own.Ours) == 0:
 		return Result{OutcomeOriginal, own}, os.Remove(receiptPath)
@@ -601,15 +601,6 @@ func confirm(st Store, r *Receipt, receiptPath, outcome string) (Result, error) 
 		return Result{}, fmt.Errorf("system proxy: %s did not come back", strings.Join(diff, ", "))
 	}
 	return Result{outcome, Classify(back, r)}, os.Remove(receiptPath)
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 func differing(a, b Snapshot) []string {

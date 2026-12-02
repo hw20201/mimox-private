@@ -138,13 +138,27 @@ func TestPortChangeKeepsEarliestOriginal(t *testing.T) {
 	mustEqual(t, st.vals, pacUser)
 }
 
+// A user whose own proxy was already on: MimoX changes only the server
+// and the bypass list.
+var proxyUser = Snapshot{
+	"ProxyEnable":   DWORD(1),
+	"ProxyServer":   SZ("corp:8080"),
+	"ProxyOverride": {},
+	"AutoConfigURL": {},
+}
+
 func TestAnotherClientTookOverIsKept(t *testing.T) {
-	st, p := newStore(pacUser), receiptPath(t)
+	// A complete takeover: every value MimoX changed now holds the other
+	// client's value, so nothing of MimoX's (and nothing only the receipt
+	// remembers) is left. With pacUser a server-only takeover is a
+	// conflict instead (TestExternalProxyTakeoverPreservesOriginalPAC).
+	st, p := newStore(proxyUser), receiptPath(t)
 	if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
 		t.Fatal(err)
 	}
-	// Another proxy client points the system at itself.
+	// Another proxy client points the system at itself with its own list.
 	st.vals["ProxyServer"] = SZ("127.0.0.1:7890")
+	st.vals["ProxyOverride"] = SZ("localhost;127.*")
 	other := st.Read
 	want, _ := other()
 	st.writes = nil
@@ -321,4 +335,64 @@ func TestSetAfterExternalChangeAdoptsItAsOriginal(t *testing.T) {
 	}
 	want["ProxyOverride"] = SZ("*.corp;<local>")
 	mustEqual(t, st.vals, want)
+}
+
+// The audit case: the user had a PAC script; another client then moves
+// only ProxyServer. ProxyEnable, ProxyOverride and the removed
+// AutoConfigURL still hold MimoX's values, and the PAC URL exists only in
+// the receipt: restoring nothing and keeping the receipt is the only safe
+// automatic answer.
+func TestExternalProxyTakeoverPreservesOriginalPAC(t *testing.T) {
+	takeover := func(t *testing.T) (*fakeStore, string, Snapshot) {
+		st, p := newStore(pacUser), receiptPath(t)
+		if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+			t.Fatal(err)
+		}
+		st.vals["ProxyServer"] = SZ("127.0.0.1:7890")
+		now, _ := st.Read()
+		st.writes = nil
+		return st, p, now
+	}
+
+	st, p, now := takeover(t)
+	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeConflict {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if !reflect.DeepEqual(res.External, []string{"ProxyServer"}) ||
+		!reflect.DeepEqual(res.Ours, []string{"ProxyEnable", "ProxyOverride", "AutoConfigURL"}) {
+		t.Fatalf("ownership %+v", res.Ownership)
+	}
+	if len(st.writes) != 0 {
+		t.Fatalf("wrote %v", st.writes)
+	}
+	mustEqual(t, st.vals, now)
+	if !exists(p) {
+		t.Fatal("receipt removed: the original PAC URL would be lost")
+	}
+	r, _ := LoadReceipt(p)
+	if !r.Original["AutoConfigURL"].Equal(pacUser["AutoConfigURL"]) {
+		t.Fatal("receipt no longer holds the PAC URL")
+	}
+	// Restore again (next start): still a conflict, still nothing written.
+	if res, err := Restore(st, p); err != nil || res.Outcome != OutcomeConflict || len(st.writes) != 0 || !exists(p) {
+		t.Fatalf("second restore %+v %v writes=%v", res, err, st.writes)
+	}
+
+	t.Run("repair original brings the PAC back", func(t *testing.T) {
+		st, p, _ := takeover(t)
+		res, err := Repair(st, p, true)
+		if err != nil || res.Outcome != OutcomeRestored || exists(p) {
+			t.Fatalf("%+v %v", res, err)
+		}
+		mustEqual(t, st.vals, pacUser)
+	})
+	t.Run("repair keep leaves the other client's settings", func(t *testing.T) {
+		st, p, now := takeover(t)
+		res, err := Repair(st, p, false)
+		if err != nil || res.Outcome != OutcomeKeptExternal || exists(p) || len(st.writes) != 0 {
+			t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+		}
+		mustEqual(t, st.vals, now)
+	})
 }

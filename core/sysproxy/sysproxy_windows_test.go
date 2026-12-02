@@ -97,25 +97,43 @@ func TestRegistryStoreSetRestoreCycle(t *testing.T) {
 }
 
 func TestRegistryStoreExternalChangeKept(t *testing.T) {
-	st := scratchKey(t)
-	for _, f := range Fields {
-		_ = st.Write(f, pacUser[f])
-	}
-	p := receiptPath(t)
-	if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
-		t.Fatal(err)
-	}
-	// Another client takes over in the real registry.
-	if err := st.Write("ProxyServer", SZ("127.0.0.1:7890")); err != nil {
-		t.Fatal(err)
-	}
-	res, err := Restore(st, p)
-	if err != nil || res.Outcome != OutcomeKeptExternal {
-		t.Fatalf("%+v %v", res, err)
-	}
-	got, _ := st.Read()
-	if !got["ProxyServer"].Equal(SZ("127.0.0.1:7890")) {
-		t.Fatal("foreign server overwritten")
+	// A server-only change over a PAC user is a conflict (nothing written,
+	// receipt kept); a complete takeover is kept.
+	for _, c := range []struct {
+		name    string
+		user    Snapshot
+		foreign Snapshot
+		want    string
+	}{
+		{"server only over PAC", pacUser, Snapshot{"ProxyServer": SZ("127.0.0.1:7890")}, OutcomeConflict},
+		{"complete takeover", proxyUser, Snapshot{"ProxyServer": SZ("127.0.0.1:7890"), "ProxyOverride": SZ("localhost")}, OutcomeKeptExternal},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := scratchKey(t)
+			for _, f := range Fields {
+				_ = st.Write(f, c.user[f])
+			}
+			p := receiptPath(t)
+			if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+				t.Fatal(err)
+			}
+			// Another client writes in the real registry.
+			for f, v := range c.foreign {
+				if err := st.Write(f, v); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := st.Read()
+			res, err := Restore(st, p)
+			if err != nil || res.Outcome != c.want {
+				t.Fatalf("%+v %v", res, err)
+			}
+			got, _ := st.Read()
+			mustEqual(t, got, before)
+			if exists(p) != (c.want == OutcomeConflict) {
+				t.Fatalf("receipt kept=%v for %s", exists(p), c.want)
+			}
+		})
 	}
 }
 
