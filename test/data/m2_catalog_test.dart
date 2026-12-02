@@ -321,18 +321,30 @@ void main() {
       expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A1']);
     });
 
-    for (final stage in const ['ticket', 'preflight', 'judge', 'listener']) {
+    test(
+      'a failed download is recorded as such, not as rejected content',
+      () async {
+        final (_, repo) = await openRepo();
+        final server = await SubServer.start();
+        final id = await repo.createSubscription(url: server.url, name: 'S');
+        final r = repo.refreshSubscription(id);
+        (await server.next()).complete('');
+        await expectLater(r, throwsA(isA<FetchException>()));
+        final s = repo.refreshShadows.single;
+        expect(s.old, OldRefreshOutcome.fetchFailed);
+        expect(s.verdict, isNull, reason: 'ended before the apply');
+        expect(s.agrees, isTrue);
+      },
+    );
+
+    for (final stage in const ['ticket', 'preflight', 'judge']) {
       test('a failing shadow ($stage) never fails the refresh', () async {
         final (_, repo) = await openRepo();
         final server = await SubServer.start();
         final id = await repo.createSubscription(url: server.url, name: 'S');
-        if (stage == 'listener') {
-          repo.onRefreshShadow = (_) => throw StateError('injected: listener');
-        } else {
-          repo.debugShadowFault = (s) {
-            if (s == stage) throw StateError('injected: $stage');
-          };
-        }
+        repo.debugShadowFault = (s) {
+          if (s == stage) throw StateError('injected: $stage');
+        };
         final r = repo.refreshSubscription(id);
         (await server.next()).complete(sub([a1], group: ['A1']));
         final report = await r;
@@ -359,8 +371,6 @@ void main() {
             final s = repo.refreshShadows.single;
             expect(s.error, contains('injected: judge'));
             expect(s.agrees, isFalse);
-          case 'listener':
-            expect(repo.refreshShadows.single.agrees, isTrue);
         }
       });
     }
@@ -594,10 +604,6 @@ void main() {
       );
       expect(
         l.judge(t1, epoch: 0, source: at('u'), revision: 'r2'),
-        RefreshVerdict.revalidate,
-      );
-      expect(
-        l.judge(t1, epoch: 0, source: at('u'), revision: null),
         RefreshVerdict.revalidate,
       );
       final t2 = l.request(

@@ -9,6 +9,8 @@
 /// decides what is written; a [RefreshShadow] records where the two differ.
 library;
 
+import 'node_identity.dart';
+
 /// What a refresh saw when it started.
 class RefreshTicket {
   const RefreshTicket({
@@ -39,8 +41,8 @@ class RefreshTicket {
   /// Digest of the request options (user agent, update through the proxy).
   final String options;
 
-  /// Catalog revision when it started (null: could not be read).
-  final String? revision;
+  /// Catalog revision when it started.
+  final String revision;
 }
 
 /// The source as it is when a refresh wants to commit.
@@ -94,7 +96,7 @@ class CatalogLedger {
     required String kind,
     required String? url,
     required String options,
-    required String? revision,
+    required String revision,
   }) {
     final seq = (_latest[source] ?? 0) + 1;
     _latest[source] = seq;
@@ -115,7 +117,7 @@ class CatalogLedger {
     RefreshTicket t, {
     required int epoch,
     required SourceNow source,
-    required String? revision,
+    required String revision,
   }) {
     if (epoch != t.epoch) return RefreshVerdict.staleEpoch;
     if (!source.exists ||
@@ -125,9 +127,7 @@ class CatalogLedger {
       return RefreshVerdict.sourceChanged;
     }
     if (t.seq != latest(t.source)) return RefreshVerdict.superseded;
-    if (revision == null || t.revision == null || revision != t.revision) {
-      return RefreshVerdict.revalidate;
-    }
+    if (revision != t.revision) return RefreshVerdict.revalidate;
     return RefreshVerdict.commit;
   }
 }
@@ -142,6 +142,9 @@ enum OldRefreshOutcome {
 
   /// Refused the content (parse, static checks, core validation).
   rejected,
+
+  /// The download failed.
+  fetchFailed,
 
   /// Failed otherwise (database error, ...).
   failed,
@@ -158,6 +161,14 @@ class IdentityPlan {
     required this.stale,
     required this.needsReview,
   });
+
+  /// The identities of [plan], with the ids its inserts got (or would get).
+  IdentityPlan.of(UpdatePlan plan, this.inserted)
+    : matched = {for (final e in plan.matched.entries) e.key: e.value.$1},
+      deleted = plan.deletes,
+      stale = plan.stale,
+      needsReview = plan.needsReview.toList();
+
   final Map<int, int> matched;
   final Map<int, int> inserted;
   final List<int> deleted;

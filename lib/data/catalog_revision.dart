@@ -43,9 +43,8 @@ const catalogVolatileColumns = {
 };
 
 Future<String> catalogRevision(AppDb db) async {
-  final out = _Sink<Digest>();
-  final sink = sha256.startChunkedConversion(out);
-  void add(Object? v) => sink.add(utf8.encode('${jsonEncode(v)}\n'));
+  final text = StringBuffer();
+  void add(Object? v) => text.writeln(jsonEncode(v));
   for (final t in _tables) {
     final skip = catalogVolatileColumns[t] ?? const <String>{};
     add(t);
@@ -60,8 +59,7 @@ Future<String> catalogRevision(AppDb db) async {
       .customSelect("SELECT seq FROM sqlite_sequence WHERE name = 'nodes'")
       .getSingleOrNull();
   add(['nodes-seq', seq?.data['seq']]);
-  sink.close();
-  return out.events.single.toString();
+  return sha256.convert(utf8.encode(text.toString())).toString();
 }
 
 /// The id the next inserted node gets (AUTOINCREMENT: never reused).
@@ -69,18 +67,6 @@ Future<int> nextNodeId(AppDb db) async {
   final seq = await db
       .customSelect("SELECT seq FROM sqlite_sequence WHERE name = 'nodes'")
       .getSingleOrNull();
-  final max = await db
-      .customSelect('SELECT MAX(id) AS m FROM nodes')
-      .getSingle();
-  final a = (seq?.data['seq'] as int?) ?? 0;
-  final b = (max.data['m'] as int?) ?? 0;
-  return (a > b ? a : b) + 1;
-}
-
-class _Sink<T> implements Sink<T> {
-  final events = <T>[];
-  @override
-  void add(T event) => events.add(event);
-  @override
-  void close() {}
+  // No row yet: nothing was ever inserted.
+  return ((seq?.data['seq'] as int?) ?? 0) + 1;
 }
