@@ -326,3 +326,88 @@ func TestObserveSeparatesOSStateFromOwnership(t *testing.T) {
 		}
 	})
 }
+
+// Third M1 audit, P1-01: "restore the original" re-reads each field before
+// writing it, so a change made while repairing is kept, reported as a
+// conflict, and the receipt stays for another repair.
+func TestRaceDuringRepairOriginalPreservesNewExternalChange(t *testing.T) {
+	// Given a PAC user, MimoX's proxy, and Clash moving ProxyServer.
+	st, p := newStore(pacUser), receiptPath(t)
+	if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+		t.Fatal(err)
+	}
+	st.vals["ProxyServer"] = SZ("127.0.0.1:7890")
+	if res, _ := Restore(st, p); res.Outcome != OutcomeConflict {
+		t.Fatalf("setup: %+v", res)
+	}
+
+	// When the user repairs to the original and, right after MimoX's first
+	// write, ProxyServer is changed again.
+	st.writes = nil
+	st.afterWrite = func(f *fakeStore) {
+		f.afterWrite = nil
+		f.vals["ProxyServer"] = SZ("127.0.0.1:7891")
+	}
+	res, err := Repair(st, p, true)
+
+	// Then the new value is not overwritten and nothing claims a restore.
+	if err != nil || res.Outcome != OutcomeConflict {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if !reflect.DeepEqual(res.External, []string{"ProxyServer"}) {
+		t.Fatalf("ownership %+v", res.Ownership)
+	}
+	for _, w := range st.writes {
+		if w == "ProxyServer" {
+			t.Fatalf("ProxyServer written although it changed while repairing: %v", st.writes)
+		}
+	}
+	if !st.vals["ProxyServer"].Equal(SZ("127.0.0.1:7891")) {
+		t.Fatal("the change made while repairing was overwritten")
+	}
+	// The other fields are back to the original.
+	for _, f := range []string{"ProxyEnable", "ProxyOverride", "AutoConfigURL"} {
+		if !st.vals[f].Equal(pacUser[f]) {
+			t.Fatalf("%s = %+v, want the original", f, st.vals[f])
+		}
+	}
+	if !exists(p) {
+		t.Fatal("receipt removed although the repair is not complete")
+	}
+	r, _ := LoadReceipt(p)
+	if !r.Original["AutoConfigURL"].Equal(pacUser["AutoConfigURL"]) || !r.Original["ProxyServer"].Equal(pacUser["ProxyServer"]) {
+		t.Fatal("the receipt lost the original")
+	}
+
+	// When the user repairs again with nothing racing, the original comes back.
+	st.writes = nil
+	res, err = Repair(st, p, true)
+	if err != nil || res.Outcome != OutcomeRestored {
+		t.Fatalf("second repair %+v %v", res, err)
+	}
+	if !reflect.DeepEqual(st.writes, []string{"ProxyServer"}) {
+		t.Fatalf("writes %v", st.writes)
+	}
+	mustEqual(t, st.vals, pacUser)
+	if exists(p) {
+		t.Fatal("receipt kept after a confirmed repair")
+	}
+}
+
+// A field changed while repairing an old-format backup is not attributable
+// either: unknown owner, receipt kept.
+func TestRaceDuringLegacyRepairKeepsBackup(t *testing.T) {
+	st, p := newStore(Desired("127.0.0.1:7897", "")), receiptPath(t)
+	writeLegacy(t, p, Settings{Enabled: false, Server: "corp:8080", PACURL: "http://wpad.corp/proxy.pac"})
+	st.afterWrite = func(f *fakeStore) {
+		f.afterWrite = nil
+		f.vals["ProxyServer"] = SZ("127.0.0.1:7891")
+	}
+	res, err := Repair(st, p, true)
+	if err != nil || res.Outcome != OutcomeUnknownOwner || !exists(p) {
+		t.Fatalf("%+v %v kept=%v", res, err, exists(p))
+	}
+	if !st.vals["ProxyServer"].Equal(SZ("127.0.0.1:7891")) {
+		t.Fatal("overwritten")
+	}
+}

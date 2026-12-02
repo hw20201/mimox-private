@@ -536,7 +536,13 @@ func Repair(st Store, receiptPath string, original bool) (Result, error) {
 	if !original {
 		return Result{OutcomeKeptExternal, own}, os.Remove(receiptPath)
 	}
-	if err := writeBack(st, r.Original, nil, differing(cur, r.Original)); err != nil {
+	// Each field is re-read right before its write and skipped unless it
+	// still holds the value read above: a change made while repairing
+	// (another program, or the user) is kept, the read-back reports it as
+	// a conflict and the receipt stays for another repair. The registry
+	// has no compare-and-swap, so a change between that re-read and the
+	// write can still be lost; the window is only narrowed.
+	if err := writeBack(st, r.Original, cur, differing(cur, r.Original)); err != nil {
 		return Result{}, err
 	}
 	return confirm(st, r, receiptPath, OutcomeRestored)
@@ -597,6 +603,9 @@ func confirm(st Store, r *Receipt, receiptPath, outcome string) (Result, error) 
 		own := Classify(back, r)
 		if len(own.External) > 0 {
 			return Result{OutcomeConflict, own}, nil
+		}
+		if r.Legacy && len(own.Unknown) > 0 {
+			return Result{OutcomeUnknownOwner, own}, nil
 		}
 		return Result{}, fmt.Errorf("system proxy: %s did not come back", strings.Join(diff, ", "))
 	}
