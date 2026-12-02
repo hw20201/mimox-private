@@ -159,22 +159,30 @@ enum OldRefreshOutcome {
 
 /// Node identities a refresh assigns: incoming index → node id for matched
 /// and inserted entries, and the stored ids it deletes, keeps stale or
-/// marks for review.
+/// marks for review. Immutable: it holds unmodifiable copies of what it was
+/// built from, so a recorded plan never changes afterwards.
 class IdentityPlan {
   IdentityPlan({
-    required this.matched,
-    required this.inserted,
-    required this.deleted,
-    required this.stale,
-    required this.needsReview,
-  });
+    required Map<int, int> matched,
+    required Map<int, int> inserted,
+    required Iterable<int> deleted,
+    required Iterable<int> stale,
+    required Iterable<int> needsReview,
+  }) : matched = Map.unmodifiable(matched),
+       inserted = Map.unmodifiable(inserted),
+       deleted = List.unmodifiable(deleted),
+       stale = List.unmodifiable(stale),
+       needsReview = List.unmodifiable(needsReview);
 
   /// The identities of [plan], with the ids its inserts got (or would get).
-  IdentityPlan.of(UpdatePlan plan, this.inserted)
-    : matched = {for (final e in plan.matched.entries) e.key: e.value.$1},
-      deleted = plan.deletes,
-      stale = plan.stale,
-      needsReview = plan.needsReview.toList();
+  IdentityPlan.of(UpdatePlan plan, Map<int, int> inserted)
+    : this(
+        matched: {for (final e in plan.matched.entries) e.key: e.value.$1},
+        inserted: inserted,
+        deleted: plan.deletes,
+        stale: plan.stale,
+        needsReview: plan.needsReview,
+      );
 
   final Map<int, int> matched;
   final Map<int, int> inserted;

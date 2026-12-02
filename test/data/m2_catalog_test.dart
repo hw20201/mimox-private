@@ -1160,5 +1160,63 @@ void main() {
         ShadowStatus.failed,
       );
     });
+
+    test('an identity plan holds unmodifiable copies of its inputs', () {
+      final matched = {0: 7}, inserted = {1: 9};
+      final deleted = [3], stale = [4], needsReview = [5];
+      final p = IdentityPlan(
+        matched: matched,
+        inserted: inserted,
+        deleted: deleted,
+        stale: stale,
+        needsReview: needsReview,
+      );
+      matched[2] = 8;
+      inserted.clear();
+      deleted.add(6);
+      stale.clear();
+      needsReview[0] = 0;
+      expect(p.matched, {0: 7});
+      expect(p.inserted, {1: 9});
+      expect(p.deleted, [3]);
+      expect(p.stale, [4]);
+      expect(p.needsReview, [5]);
+    });
+  });
+
+  test('a recorded shadow cannot be changed: the list, its identity plans, its status', () async {
+    final (_, repo) = await openRepo();
+    final server = await SubServer.start();
+    final id = await repo.createSubscription(url: server.url, name: 'S');
+    final first = repo.refreshSubscription(id);
+    (await server.next()).complete(sub([a1], group: ['A1']));
+    await first;
+    final nodeA1 = (await repo.nodesOf(id)).single.id;
+    // A1 delisted (deleted), A2 inserted.
+    final second = repo.refreshSubscription(id);
+    (await server.next()).complete(sub([a2], group: ['A2']));
+    await second;
+
+    final shadows = repo.refreshShadows;
+    final s = shadows.last;
+    final before = (s.status, s.identityDifferences.join(','), '$s');
+    expect(s.status, ShadowStatus.agreed, reason: '$s');
+    expect(s.actual!.deleted, [nodeA1]);
+
+    expect(() => shadows.removeLast(), throwsUnsupportedError);
+    expect(() => shadows.add(s), throwsUnsupportedError);
+    for (final plan in [s.preflight!, s.actual!]) {
+      expect(() => plan.matched.clear(), throwsUnsupportedError);
+      expect(() => plan.matched[0] = 99, throwsUnsupportedError);
+      expect(() => plan.inserted.clear(), throwsUnsupportedError);
+      expect(() => plan.inserted[0] = 99, throwsUnsupportedError);
+      expect(() => plan.deleted.clear(), throwsUnsupportedError);
+      expect(() => plan.deleted.add(99), throwsUnsupportedError);
+      expect(() => plan.stale.add(99), throwsUnsupportedError);
+      expect(() => plan.needsReview.add(99), throwsUnsupportedError);
+    }
+    expect(repo.refreshShadows.last, same(s));
+    expect((s.status, s.identityDifferences.join(','), '$s'), before);
+    expect(s.actual!.deleted, [nodeA1]);
   });
 }
