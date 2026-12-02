@@ -170,7 +170,7 @@ class SysProxyObservation {
       _ when j['receipt'] != true || own == null => on ? SysProxyOwner.external : SysProxyOwner.none,
       _ when count('unknown') > 0 => SysProxyOwner.unknown,
       _ when count('ours') > 0 && count('external') > 0 => SysProxyOwner.mixed,
-      _ when count('ours') > 0 => SysProxyOwner.mimox,
+      _ when count('ours') > 0 || (j['applied'] == true && count('external') == 0) => SysProxyOwner.mimox,
       _ => on ? SysProxyOwner.external : SysProxyOwner.none,
     };
     return SysProxyObservation(

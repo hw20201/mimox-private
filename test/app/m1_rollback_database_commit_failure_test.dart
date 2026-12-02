@@ -148,4 +148,21 @@ void main() {
     expect(r!.complete, isFalse, reason: 'A no longer serves: nothing to record');
     expect(await appliedRows(f), [('A', 'last_good'), ('B', 'candidate')]);
   });
+
+  test('B fails and A cannot come back: B is still recorded failed, A is not claimed', () async {
+    final f = await openM1();
+    await _serveA(f);
+    f.core.unhealthy.add('B');
+    f.core.reloadErrors['A'] = 'A cannot come back';
+
+    await f.state.setActive(f.ids['B']!);
+
+    final r = f.state.lastRecovery!;
+    expect(r.restored, isFalse);
+    expect(r.complete, isFalse);
+    expect(f.state.applier.serving, isNull);
+    expect(await appliedRows(f), [('A', 'last_good'), ('B', 'failed')]);
+    expect(f.state.runtimeFacts.core, ResourceState.unknown);
+    expect(f.state.runtimeFacts.outcome, SessionOutcome.degraded);
+  });
 }

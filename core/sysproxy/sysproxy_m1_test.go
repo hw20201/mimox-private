@@ -278,8 +278,18 @@ func TestObserveSeparatesOSStateFromOwnership(t *testing.T) {
 		if err != nil || !o.Receipt || o.Ownership == nil || len(o.Ownership.Ours) == 0 || len(o.Ownership.External) != 0 {
 			t.Fatalf("%+v %v", o, err)
 		}
-		if o.Settings.Server != "127.0.0.1:7897" || len(st.writes) != 0 {
-			t.Fatalf("%+v writes=%v", o.Settings, st.writes)
+		if o.Settings.Server != "127.0.0.1:7897" || !o.Applied || len(st.writes) != 0 {
+			t.Fatalf("%+v writes=%v", o, st.writes)
+		}
+	})
+	t.Run("MimoX's values equal the original", func(t *testing.T) {
+		st, p := newStore(Desired("127.0.0.1:7897", "")), receiptPath(t)
+		if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+			t.Fatal(err)
+		}
+		o, err := Observe(st, p)
+		if err != nil || len(o.Ownership.Ours) != 0 || !o.Applied {
+			t.Fatalf("%+v %v: nobody's by field, but exactly what MimoX applied", o, err)
 		}
 	})
 	t.Run("another client changed MimoX's proxy", func(t *testing.T) {
@@ -290,7 +300,7 @@ func TestObserveSeparatesOSStateFromOwnership(t *testing.T) {
 		st.vals["ProxyServer"] = SZ("127.0.0.1:7890")
 		st.writes = nil
 		o, err := Observe(st, p)
-		if err != nil || !reflect.DeepEqual(o.Ownership.External, []string{"ProxyServer"}) || len(st.writes) != 0 {
+		if err != nil || !reflect.DeepEqual(o.Ownership.External, []string{"ProxyServer"}) || o.Applied || len(st.writes) != 0 {
 			t.Fatalf("%+v %v", o, err)
 		}
 		if !exists(p) {

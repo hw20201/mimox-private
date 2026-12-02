@@ -355,6 +355,16 @@ class ConfigApplier {
         failedStatus: failedStatus,
         failedError: failedError);
     attempt.phase = r.restored ? DeployPhase.rolledBack : DeployPhase.rollbackFailed;
+    if (!r.restored && failedStatus == 'failed') {
+      // Nothing was restored, so there is nothing to record with it; the
+      // candidate that never served is still marked failed. A committed
+      // row keeps its status: what the core runs is unknown.
+      try {
+        await _setStatus(attempt.rowId, 'failed', error: failedError);
+      } catch (_) {
+        // Stays 'candidate', never 'last_good'; the outcome reports the failure.
+      }
+    }
     return r;
   }
 

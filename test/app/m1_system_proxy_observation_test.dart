@@ -130,6 +130,10 @@ void main() {
         SysProxyOwner.mixed);
     expect(parse({'settings': clash, 'receipt': true, 'ownership': own([], ['ProxyServer'])}).owner,
         SysProxyOwner.external);
+    // MimoX's values equal the user's original: nobody's by field, but applied.
+    expect(parse({'settings': clash, 'receipt': true, 'ownership': own([], []), 'applied': true}).owner,
+        SysProxyOwner.mimox);
+    expect(parse({'settings': clash, 'receipt': true, 'ownership': own([], [])}).owner, SysProxyOwner.external);
     expect(parse({'settings': clash, 'receipt': true, 'ownership': own([], [], ['ProxyServer'])}).owner,
         SysProxyOwner.unknown);
     final bad = parse({'settings': clash, 'receipt': true, 'receipt_error': 'invalid receipt'});

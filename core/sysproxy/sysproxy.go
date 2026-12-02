@@ -626,6 +626,9 @@ type Observation struct {
 	Receipt bool `json:"receipt"`
 	// Field ownership against the receipt; nil without one.
 	Ownership *Ownership `json:"ownership,omitempty"`
+	// Every value is exactly what the receipt says MimoX wrote (also when
+	// some of them equal the original, which Ownership counts as nobody's).
+	Applied bool `json:"applied,omitempty"`
 	// Why the receipt could not be used (invalid): ownership unknown.
 	ReceiptError string `json:"receipt_error,omitempty"`
 }
@@ -646,6 +649,7 @@ func Observe(st Store, receiptPath string) (Observation, error) {
 	case r != nil:
 		own := Classify(cur, r)
 		o.Receipt, o.Ownership = true, &own
+		o.Applied = !r.Legacy && len(differing(cur, r.Desired)) == 0
 	}
 	return o, nil
 }
