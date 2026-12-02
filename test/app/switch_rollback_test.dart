@@ -1,0 +1,381 @@
+// M1-WIN-01 (docs/architecture/implementation.md, runtime-contract R1/R2):
+// switching A → B must come back to the deployment that was actually
+// serving (A), never to a newer "last good" row of another profile (C), and
+// the screen must say what really runs after a failed restore.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mimox/app/app_state.dart';
+import 'package:mimox/app/runtime_facts.dart';
+import 'package:mimox/core_bridge/core_controller.dart';
+import 'package:mimox/core_bridge/mihomo_api.dart';
+import 'package:mimox/core_bridge/tun_service.dart';
+import 'package:mimox/data/custom_repo.dart';
+import 'package:mimox/data/db.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+String _profile(String tag) =>
+    '''
+proxies:
+  - {name: $tag-node, type: socks5, server: 127.0.0.1, port: 9}
+proxy-groups:
+  - {name: Proxy, type: select, proxies: [$tag-node]}
+rules:
+  - MATCH,Proxy
+''';
+
+/// Which of the test profiles a generated config is.
+String? _tagOf(String yaml) {
+  for (final t in ['A', 'B', 'C']) {
+    if (yaml.contains('$t-node')) return t;
+  }
+  return null;
+}
+
+/// A core whose reload / health results are chosen per profile. It records
+/// every config it was asked to start or reload, in order.
+class _ScriptedCore extends CoreController {
+  _ScriptedCore(this._apiPort);
+  final int _apiPort;
+  final _ctrl = StreamController<CoreStatus>.broadcast();
+  bool _running = false;
+
+  /// What the core is serving right now (the last config it accepted).
+  String? loaded;
+  final targets = <String>[];
+
+  /// Reload error by profile tag (null: accepted).
+  final reloadErrors = <String, String>{};
+
+  /// Profiles whose controller never comes up after loading (health check fails).
+  final unhealthy = <String>{};
+
+  /// Profiles whose cold start fails.
+  final startErrors = <String, String>{};
+
+  @override
+  Stream<CoreStatus> get status => _ctrl.stream;
+  @override
+  bool get isRunning => _running;
+
+  @override
+  Future<bool> start(StartRequest req) async {
+    final tag = _tagOf(req.configYaml) ?? '?';
+    targets.add('start:$tag');
+    final err = startErrors[tag];
+    if (err != null) {
+      scheduleMicrotask(
+        () => _ctrl.add(CoreStatus(CoreState.error, error: err)),
+      );
+      return true;
+    }
+    loaded = req.configYaml;
+    _running = true;
+    scheduleMicrotask(() => _ctrl.add(const CoreStatus(CoreState.running)));
+    return true;
+  }
+
+  @override
+  Future<void> stop() async {
+    targets.add('stop');
+    _running = false;
+    loaded = null;
+    _ctrl.add(CoreStatus.idle);
+  }
+
+  @override
+  Future<String?> validate(String configYaml) async => null;
+
+  @override
+  Future<String?> reload(String configYaml) async {
+    final tag = _tagOf(configYaml) ?? '?';
+    targets.add('reload:$tag');
+    final err = reloadErrors[tag];
+    if (err != null) return err;
+    loaded = configYaml;
+    return null;
+  }
+
+  @override
+  Future<Map<String, Object?>> call(Map<String, Object?> request) async =>
+      const {};
+
+  @override
+  Future<ControllerEndpoint?> endpoint() async {
+    if (!_running) return null;
+    final tag = loaded == null ? null : _tagOf(loaded!);
+    if (unhealthy.contains(tag)) return null;
+    return TcpEndpoint('127.0.0.1', _apiPort, 'test-secret');
+  }
+
+  @override
+  void dispose() => _ctrl.close();
+}
+
+/// The MimoX service as the tests need it: installed, nothing started.
+class _FakeTun extends TunService {
+  _FakeTun();
+  int starts = 0;
+  @override
+  Future<TunStatus> status() async =>
+      const TunStatus(installed: true, version: TunStatus.wantVersion);
+  @override
+  Future<TunStatus> stop() async =>
+      const TunStatus(installed: true, version: TunStatus.wantVersion);
+  @override
+  Future<TunStatus> stopProxify() async =>
+      const TunStatus(installed: true, version: TunStatus.wantVersion);
+}
+
+Future<HttpServer> _mockMihomo() async {
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((req) async {
+    req.response.headers.contentType = ContentType.json;
+    switch (req.uri.path) {
+      case '/version':
+        req.response.write(jsonEncode({'version': 'test'}));
+      case '/proxies':
+        req.response.write(jsonEncode({'proxies': {}}));
+      case '/connections':
+        req.response.write(
+          jsonEncode({'uploadTotal': 0, 'downloadTotal': 0, 'connections': []}),
+        );
+      default:
+        req.response.statusCode = 404;
+    }
+    await req.response.close();
+  });
+  return server;
+}
+
+class _Fixture {
+  _Fixture(this.state, this.core, this.ids);
+  final AppState state;
+  final _ScriptedCore core;
+  final Map<String, int> ids;
+}
+
+Future<_Fixture> _open() async {
+  final api = await _mockMihomo();
+  addTearDown(() => api.close(force: true));
+  // The health check also connects to the app's proxy port on desktop.
+  final proxyPort = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  proxyPort.listen((s) => s.destroy());
+  addTearDown(proxyPort.close);
+
+  final dir = await Directory.systemTemp.createTemp('mimox-switch-');
+  addTearDown(() async {
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+  });
+  SharedPreferences.setMockInitialValues({
+    'update.onConnect': false,
+    'desktop.sysProxy': false,
+  });
+  final prefs = await SharedPreferences.getInstance();
+  final db = AppDb(NativeDatabase.memory());
+  final core = _ScriptedCore(api.port);
+  final state = await AppState.openForTest(
+    db: db,
+    core: core,
+    prefs: prefs,
+    dataDir: dir,
+  );
+  state.tunService = _FakeTun();
+  state.settings.mixedPort = proxyPort.port;
+  addTearDown(state.dispose);
+
+  final ids = <String, int>{};
+  for (final t in ['A', 'B', 'C']) {
+    ids[t] = await state.repo.createLocalProfile(t, _profile(t));
+  }
+  return _Fixture(state, core, ids);
+}
+
+/// A serving, and C has a "last good" row newer than A's (it ran later in
+/// some earlier session, e.g. through another device's restored backup).
+Future<String> _serveAWithNewerC(_Fixture f) async {
+  final s = f.state;
+  await s.setActive(f.ids['C']!);
+  await s.connect();
+  expect(f.core.loaded, isNotNull);
+  final cYaml = f.core.loaded!;
+  await s.disconnect();
+
+  await s.setActive(f.ids['A']!);
+  await s.connect();
+  expect(s.running, isTrue);
+  final aYaml = f.core.loaded!;
+  expect(_tagOf(aYaml), 'A');
+
+  // C's success is the most recent one in the database.
+  final rel = 'applied/c-newer.yaml';
+  await File('${s.dataDir.path}/$rel').writeAsString(cYaml);
+  await s.db
+      .into(s.db.appliedConfigs)
+      .insert(
+        AppliedConfigsCompanion.insert(
+          profileId: f.ids['C']!,
+          createdAt: DateTime.now().millisecondsSinceEpoch + 60000,
+          contentHash: 'c',
+          relPath: rel,
+          status: 'last_good',
+        ),
+      );
+  f.core.targets.clear();
+  return aYaml;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => HttpOverrides.global = null);
+
+  test('R1: B fails to load → the exact A deployment comes back, never the newer C', () async {
+    final f = await _open();
+    final aYaml = await _serveAWithNewerC(f);
+    f.core.reloadErrors['B'] = 'B is broken';
+
+    await f.state.setActive(f.ids['B']!);
+
+    expect(f.core.targets, ['reload:B', 'reload:A']);
+    expect(
+      f.core.loaded,
+      aYaml,
+      reason: 'byte-identical A, not a regenerated or other config',
+    );
+    expect(f.state.active?.id, f.ids['A']);
+    expect(f.state.lastError, contains('B is broken'));
+
+    final facts = f.state.runtimeFacts;
+    expect(facts.core, ResourceState.on);
+    expect(facts.serving?.profileId, f.ids['A']);
+    expect(facts.outcome, SessionOutcome.active);
+    expect(facts.recovery?.restored, isTrue);
+  });
+
+  test('R1: B loads but is unhealthy → A is restored and re-checked', () async {
+    final f = await _open();
+    final aYaml = await _serveAWithNewerC(f);
+    f.core.unhealthy.add('B');
+
+    await f.state.setActive(f.ids['B']!);
+
+    expect(f.core.targets, ['reload:B', 'reload:A']);
+    expect(f.core.loaded, aYaml);
+    expect(f.state.active?.id, f.ids['A']);
+    expect(f.state.runtimeFacts.serving?.profileId, f.ids['A']);
+    expect(f.state.runtimeFacts.outcome, SessionOutcome.active);
+  });
+
+  test(
+    'R1: restoring A fails too → both failures shown, what runs is unknown',
+    () async {
+      final f = await _open();
+      await _serveAWithNewerC(f);
+      f.core.reloadErrors['B'] = 'B is broken';
+      f.core.reloadErrors['A'] = 'A cannot come back';
+
+      await f.state.setActive(f.ids['B']!);
+
+      expect(f.core.targets, [
+        'reload:B',
+        'reload:A',
+      ], reason: 'C is never tried');
+      final facts = f.state.runtimeFacts;
+      expect(facts.core, ResourceState.unknown);
+      expect(facts.serving, isNull);
+      expect(facts.outcome, SessionOutcome.degraded);
+      expect(facts.recovery?.restored, isFalse);
+      expect(
+        f.state.lastError,
+        allOf(contains('B is broken'), contains('A cannot come back')),
+      );
+      expect(f.state.lastError, isNot(contains('仍在使用原来的配置')));
+    },
+  );
+
+  test('R1: first connect with no previous deployment never loads C', () async {
+    final f = await _open();
+    final s = f.state;
+    await s.setActive(f.ids['C']!);
+    await s.connect();
+    await s.disconnect();
+    f.core.targets.clear();
+    f.core.startErrors['B'] = 'B will not start';
+
+    await s.setActive(f.ids['B']!);
+    await s.connect();
+
+    expect(f.core.targets, ['start:B']);
+    expect(s.running, isFalse);
+    expect(s.runtimeFacts.outcome, SessionOutcome.idle);
+    expect(s.runtimeFacts.serving, isNull);
+  });
+
+  test(
+    'R1: core running without evidence (attached) → no guessed rollback',
+    () async {
+      final f = await _open();
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      // The core was started outside this UI (tile, boot, UI restarted): this
+      // process never saw what it loaded.
+      await f.core.start(StartRequest(configYaml: _profile('C')));
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(s.running, isTrue);
+      f.core.targets.clear();
+      f.core.reloadErrors['B'] = 'B is broken';
+
+      await s.setActive(f.ids['B']!);
+
+      expect(f.core.targets, ['reload:B'], reason: 'nothing known to restore');
+      expect(s.runtimeFacts.core, ResourceState.on);
+      expect(
+        s.runtimeFacts.serving,
+        isNull,
+        reason: 'the core reports the old config kept running, but which one is unproven',
+      );
+      expect(s.runtimeFacts.outcome, SessionOutcome.degraded);
+    },
+  );
+
+  test('R2: core healthy, capture driver missing → local proxy stays, capture unavailable', () async {
+    final f = await _open();
+    final s = f.state;
+    s.tunSupportedOverride = true;
+    s.ndisProbe = () async => false;
+    s.settings.desktopProxify = true;
+
+    await s.setActive(f.ids['A']!);
+    await s.connect();
+
+    expect(
+      s.running,
+      isTrue,
+      reason: 'the existing partial-success path is kept',
+    );
+    final facts = s.runtimeFacts;
+    expect(facts.core, ResourceState.on);
+    expect(facts.serving?.profileId, f.ids['A']);
+    expect(facts.capture.requested, isTrue);
+    expect(facts.capture.observed, ResourceState.unavailable);
+    expect(facts.capture.reason, isNotNull);
+    expect(facts.outcome, SessionOutcome.degraded);
+  });
+
+  test('disconnect releases everything → idle', () async {
+    final f = await _open();
+    final s = f.state;
+    await s.setActive(f.ids['A']!);
+    await s.connect();
+    expect(s.runtimeFacts.outcome, SessionOutcome.active);
+    await s.disconnect();
+    expect(s.runtimeFacts.outcome, SessionOutcome.idle);
+    expect(s.runtimeFacts.serving, isNull);
+    expect(s.runtimeFacts.core, ResourceState.off);
+  });
+}

@@ -1174,6 +1174,26 @@ const en = <String, String>{
   '上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。': 'The last update did not finish ({0}). Try updating again, or download the installer from GitHub.',
   // ---- 0.7.6: review fixes
   '切换没有生效，仍在使用原来的配置：{0}': 'The switch did not take effect; still using the previous profile: {0}',
+  '切换没有生效：{0}。无法确认内核现在运行的配置，建议断开后重新连接':
+      'The switch did not take effect: {0}. Which profile the core runs now cannot be confirmed; disconnect and connect again',
+  '切换没有生效：{0}。恢复原来的配置也失败：{1}。内核现在运行的配置无法确认，建议断开后重新连接':
+      'The switch did not take effect: {0}. Restoring the previous profile failed too: {1}. Which profile the core runs now cannot be confirmed; disconnect and connect again',
+  '内核已经停止': 'The core has stopped',
+  // ---- runtime facts panel (M1-WIN-01)
+  '运行中': 'Running',
+  '运行中，但无法确认是哪份配置': 'Running, but which profile cannot be confirmed',
+  '无法确认': 'Cannot be confirmed',
+  '正在启动': 'Starting',
+  '正在停止': 'Stopping',
+  '未运行': 'Not running',
+  '部分生效': 'Partly in effect',
+  '正在恢复原来的配置': 'Restoring the previous profile',
+  'TUN / 进程代理': 'TUN / process proxy',
+  '已生效': 'In effect',
+  '未就绪': 'Not ready',
+  '没有生效': 'Not in effect',
+  '未开启': 'Off',
+  '仍在生效，等待关闭': 'Still in effect, waiting to be turned off',
   '备份不完整：数据库里缺少配置或节点表，没有恢复': 'Incomplete backup: the database lacks the profiles or nodes table; nothing was restored',
   '备份不完整：缺少数据库（db.json），没有恢复': 'Incomplete backup: the database (db.json) is missing; nothing was restored',
   '备份不完整：缺少文件 {0}，没有恢复': 'Incomplete backup: {0} is missing; nothing was restored',

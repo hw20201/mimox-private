@@ -16,15 +16,22 @@ import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
+import 'runtime_facts.dart';
 import 'xray_ports.dart';
 
 class ApplyOutcome {
   ApplyOutcome.ok(this.gen, this.warnings, {this.scriptLogs = const {}})
       : ok = true,
         layer = null,
-        error = null;
-  ApplyOutcome.fail(this.layer, this.error, {this.gen, this.warnings = const [], this.scriptLogs = const {}})
+        error = null,
+        recovery = null;
+  ApplyOutcome.fail(this.layer, this.error,
+      {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.recovery})
       : ok = false;
+
+  /// Set when a hot reload failed and the previous deployment had to be put
+  /// back (runtime contract R1): whether that worked, and why not.
+  final RecoveryResult? recovery;
 
   /// console.log output of script overrides, by override id.
   final Map<int, List<String>> scriptLogs;
@@ -40,13 +47,23 @@ class ApplyOutcome {
 
 /// Turns a profile into a running config as one transaction (SPEC §3.9):
 /// candidate → static check → core check → apply → health check → commit,
-/// otherwise roll back to the last config that ran successfully.
+/// otherwise put back the deployment that was serving before (M1-WIN-01).
 class ConfigApplier {
   ConfigApplier(this.repo, this.core, this.dataDir);
 
   final ProfileRepo repo;
   final CoreController core;
   final Directory dataDir;
+
+  /// The deployment this applier loaded and saw healthy, while the core
+  /// still runs it. Null when the core is off, when it was started outside
+  /// this applier (tile, boot, UI restart), or when a restore failed: then
+  /// what the core serves is not proven (runtime contract §3 "unknown").
+  Deployment? get serving => _serving;
+  Deployment? _serving;
+
+  /// The core stopped or this process lost track of it.
+  void forgetServing() => _serving = null;
 
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
@@ -89,8 +106,11 @@ class ConfigApplier {
           status: 'candidate',
         ));
 
-    // ⑨ apply
+    // ⑨ apply. The previous deployment is captured before the core is
+    // touched: a failed switch comes back to exactly this (R1).
     final wasRunning = core.isRunning;
+    final previous = wasRunning ? _serving : null;
+    final hash = sha256.convert(utf8.encode(yaml)).toString();
     String? err;
     if (wasRunning) {
       err = await core.reload(yaml);
@@ -121,15 +141,21 @@ class ConfigApplier {
       api?.close();
       if (gen.xrayPlugin != null) xrayPorts.reset();
       await _setStatus(rowId, 'failed', error: err);
+      RecoveryResult? recovery;
       if (wasRunning) {
-        await _rollback(profileId);
+        // Whatever the core runs now is unproven until the restore is checked.
+        _serving = null;
+        recovery = previous == null ? const RecoveryResult.noEvidence() : await restore(previous, managed: managed);
       } else if (core.isRunning) {
         // Cold start failed health check: never leave an unhealthy core running
-        // or silently load an unrelated profile's last_good (SPEC §3.9 ⑪).
+        // or load any stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态").
         await core.stop();
+        _serving = null;
       }
-      return ApplyOutcome.fail(tr('应用'), err, gen: gen, warnings: warnings, scriptLogs: logs);
+      return ApplyOutcome.fail(tr('应用'), err,
+          gen: gen, warnings: warnings, scriptLogs: logs, recovery: recovery);
     }
+    _serving = Deployment(rowId: rowId, profileId: profileId, contentHash: hash, yaml: yaml);
     await db.transaction(() async {
       await (db.update(db.appliedConfigs)
             ..where((c) => c.profileId.equals(profileId) & c.status.isIn(['active', 'last_good'])))
@@ -213,17 +239,41 @@ class ConfigApplier {
       (db.update(db.appliedConfigs)..where((c) => c.id.equals(id)))
           .write(AppliedConfigsCompanion(status: Value(status), error: Value(error)));
 
-  /// Re-applies the last config that ran successfully (if the core is still up).
-  Future<void> _rollback(int profileId) async {
-    if (!core.isRunning) return;
-    final last = await (db.select(db.appliedConfigs)
-          ..where((c) => c.status.equals('last_good'))
-          ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
-          ..limit(1))
-        .getSingleOrNull();
-    if (last == null) return;
-    final f = File('${dataDir.path}/${last.relPath}');
-    if (await f.exists()) await core.reload(await f.readAsString());
+  /// Puts [target] — a deployment that was serving — back into the running
+  /// core and checks it with the same health check as any apply. Never
+  /// substitutes another stored config (runtime contract §4: "用数据库
+  /// 「最近一个成功配置」替代实际前态" is forbidden).
+  Future<RecoveryResult> restore(Deployment target, {ManagedSettings managed = const ManagedSettings()}) async {
+    if (!core.isRunning) {
+      _serving = null;
+      return RecoveryResult.failed(target, tr('内核已经停止'));
+    }
+    String? err;
+    try {
+      err = await core.reload(target.yaml);
+    } catch (e) {
+      err = '$e';
+    }
+    if (err == null) {
+      final ep = await core.endpoint();
+      if (ep == null) {
+        err = tr('控制端点不可用');
+      } else {
+        final api = MihomoApi(ep);
+        try {
+          final port = Platform.isAndroid ? null : managed.mixedPort;
+          if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+        } finally {
+          api.close();
+        }
+      }
+    }
+    if (err != null) {
+      _serving = null;
+      return RecoveryResult.failed(target, err);
+    }
+    _serving = target;
+    return RecoveryResult.restored(target);
   }
 
   Future<String?> _startAndWait(StartRequest req) async {

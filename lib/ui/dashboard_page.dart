@@ -15,6 +15,7 @@ import '../core_bridge/tun_service.dart';
 import 'widgets.dart';
 import 'segments.dart';
 import 'profile_picker.dart';
+import 'runtime_facts_panel.dart';
 import '../l10n/l10n.dart';
 
 /// Home: a phone layout with a hero card and stacked tiles, and a desktop
@@ -79,6 +80,7 @@ class _Phone extends StatelessWidget {
           _ErrorBanner(s.lastError!),
           const SizedBox(height: 12),
         ],
+        RuntimeFactsPanel(s: s),
         _HeroCard(s: s),
         const SizedBox(height: 14),
         _ModeSwitch(s: s),
@@ -649,6 +651,7 @@ class _Desktop extends StatelessWidget {
           _ErrorBanner(s.lastError!),
           const SizedBox(height: 16),
         ],
+        RuntimeFactsPanel(s: s),
         LayoutBuilder(
           builder: (context, c) {
             final narrow = c.maxWidth < 980;

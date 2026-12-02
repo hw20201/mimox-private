@@ -40,6 +40,7 @@ import 'update_controller.dart';
 import 'config_applier.dart';
 import 'geodata.dart';
 import 'rule_prefetch.dart';
+import 'runtime_facts.dart';
 import 'settings.dart';
 import '../l10n/l10n.dart';
 
@@ -192,6 +193,10 @@ class AppState extends ChangeNotifier {
       unawaited(_attachRunning());
     }
     if (s.state != CoreState.running) {
+      if (!core.isRunning) {
+        applier.forgetServing();
+        lastRecovery = null;
+      }
       _detach();
       // The core died or stopped: never leave the system proxy or TUN pointing at it.
       if (!core.isRunning) {
@@ -287,12 +292,17 @@ class AppState extends ChangeNotifier {
         await core.setSystemProxy(true, port: want);
       }
       _sysProxyPort = want;
+      _sysProxyProblem = null;
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
+      _sysProxyProblem = lastError;
       _notices.add(lastError!);
     }
     notifyListeners();
   }
+
+  /// Why the last system proxy change did not go through (runtime facts).
+  String? _sysProxyProblem;
 
   Future<void> setSystemProxy(bool on) async {
     settings.systemProxy = on;
@@ -374,8 +384,10 @@ class AppState extends ChangeNotifier {
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
       lastError = tr('{0}：{1}', [out.layer, out.error]);
+      lastRecovery = out.recovery;
       return false;
     }
+    lastRecovery = null;
     gen = out.gen;
     await _attach();
     // After a start, and after a reload that may have changed the port.
@@ -402,7 +414,22 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- desktop TUN (M5)
 
   late final processRules = ProcessRulesRepo(db);
-  final tunService = const TunService();
+  /// The MimoX service client; replaced by a fake in tests.
+  TunService tunService = const TunService();
+
+  /// Tests: pretend the service is (not) supported on this OS.
+  @visibleForTesting
+  bool? tunSupportedOverride;
+
+  /// Whether the Windows Packet Filter driver is installed; replaced in tests.
+  @visibleForTesting
+  Future<bool> Function() ndisProbe = TunService.ndisInstalled;
+
+  bool get _tunSupported => tunSupportedOverride ?? TunService.supported;
+
+  /// Why the requested capture (TUN / process proxy) is not on, from the
+  /// last [_syncTun]; null when it is on or not requested.
+  ({ResourceState state, String reason})? _captureProblem;
   final _tunPorts = TunPorts();
   TunStatus tunStatus = TunStatus.notInstalled;
 
@@ -414,11 +441,11 @@ class AppState extends ChangeNotifier {
   /// their programs are rejected until the user picks again).
   Map<int, String> tunProblems = const {};
 
-  bool get _tunWanted => TunService.supported && (settings.desktopTun || settings.desktopProxify);
+  bool get _tunWanted => _tunSupported && (settings.desktopTun || settings.desktopProxify);
 
   Future<void> refreshTunStatus() async {
     // The demo never talks to the user's MimoX service.
-    if (!TunService.supported || demoMode) return;
+    if (!_tunSupported || demoMode) return;
     try {
       tunStatus = await tunService.status();
     } catch (e) {
@@ -429,7 +456,8 @@ class AppState extends ChangeNotifier {
 
   /// Starts, updates or stops the service's TUN to match the settings.
   Future<void> _syncTun(int profileId, TunPlan? plan, List<ProcessRule> rules) async {
-    if (!TunService.supported || demoMode) return;
+    if (!_tunSupported || demoMode) return;
+    _captureProblem = null;
     if (plan == null) {
       await _stopTun();
       return;
@@ -442,8 +470,9 @@ class AppState extends ChangeNotifier {
     tunPortGroups = {for (final e in plan.groupPorts.entries) e.value: e.key};
     tunProblems = mapped.problems;
     final wantProxify = _svcEngine == 'proxify';
-    if (wantProxify && !await TunService.ndisInstalled()) {
+    if (wantProxify && !await ndisProbe()) {
       lastError = tr('进程代理需要 Windows Packet Filter 驱动');
+      _captureProblem = (state: ResourceState.unavailable, reason: lastError!);
       _takeoverNeeds.add('ndis');
       notifyListeners();
       return;
@@ -491,8 +520,13 @@ class AppState extends ChangeNotifier {
         lastError = wantProxify ? tr('进程代理没有启动，请检查 MimoX 服务状态') : tr('TUN 没有启动，请检查 MimoX 服务状态');
         _notices.add(lastError!);
       }
+      if (!tunStatus.installed || tunStatus.outdated || tunStatus.error != null || !activeNow) {
+        _captureProblem = (state: ResourceState.unavailable, reason: lastError!);
+      }
     } catch (e) {
       lastError = tr('TUN：{0}', ['$e']);
+      // The service call itself failed: whether it captures is not known.
+      _captureProblem = (state: ResourceState.unknown, reason: lastError!);
       _notices.add(lastError!);
     }
     notifyListeners();
@@ -500,7 +534,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _stopTun({bool force = false}) async {
     if (demoMode) return;
-    if (!TunService.supported) return;
+    if (!_tunSupported) return;
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
       tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
@@ -510,7 +544,7 @@ class AppState extends ChangeNotifier {
   /// What the service runs for the current choices: the TUN (with the
   /// program rules when 进程代理 is also on), the process proxy alone, or
   /// nothing. The two capture the same packets, so the service runs one.
-  String get _svcEngine => !TunService.supported
+  String get _svcEngine => !_tunSupported
       ? 'none'
       : settings.desktopTun
           ? 'tun'
@@ -559,6 +593,9 @@ class AppState extends ChangeNotifier {
         // The TUN first too: without the core it would cut every program off.
         await _stopTun();
         await core.stop();
+        applier.forgetServing();
+        lastRecovery = null;
+        _captureProblem = null;
         _detach();
         _dnsAdvisedNodeIds.clear();
       });
@@ -1278,18 +1315,16 @@ class AppState extends ChangeNotifier {
 
   Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
         // What runs now, to come back to if the new choice cannot run
-        // (review 0.7.5 #2): the screen and the database must keep showing
-        // what the core really uses.
+        // (review 0.7.5 #2, M1-WIN-01): the selection the user had, and the
+        // exact deployment the core was serving — never another stored row.
         final prevId = active?.id;
         final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
         final prevGen = gen;
-        Future<void> rollback({bool reloadCore = false}) async {
+        final prevDeployment = applier.serving;
+        Future<void> restoreSelection() async {
           if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
           if (prevId != null) await repo.setActive(prevId);
           await refreshProfiles();
-          if (reloadCore && core.isRunning) {
-            await _apply();
-          }
         }
 
         if (id == libraryId) await repo.setSolo(id, solo);
@@ -1313,18 +1348,95 @@ class AppState extends ChangeNotifier {
           ok = await _apply();
         } catch (_) {
           if (wasRunning) {
-            // If _apply already switched the core (gen changed), reload the
-            // previous profile back into the core so UI/DB and core stay aligned.
-            await rollback(reloadCore: !identical(gen, prevGen));
+            if (identical(gen, prevGen)) {
+              // The core was not switched: the previous selection still runs.
+              await restoreSelection();
+            } else if (prevDeployment != null && core.isRunning) {
+              // _apply switched the core and failed afterwards: put the exact
+              // previous deployment back and say whether that worked.
+              _recovering = true;
+              notifyListeners();
+              try {
+                lastRecovery = await applier.restore(prevDeployment, managed: settings.managed);
+              } finally {
+                _recovering = false;
+              }
+              if (lastRecovery!.restored) {
+                gen = prevGen;
+                await restoreSelection();
+                await _attach();
+              }
+            }
+            // Without evidence of what ran before, the new deployment (proven
+            // healthy by _apply) stays and the selection keeps matching it.
           }
           rethrow;
         }
         if (!ok && wasRunning) {
-          final why = lastError;
-          await rollback();
-          lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why ?? '']);
+          final why = lastError ?? '';
+          // The user's previous choice stays selected in every case; what
+          // the core runs is said separately (runtime facts).
+          await restoreSelection();
+          final r = lastRecovery;
+          if (r == null || r.restored) {
+            lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why]);
+          } else if (!r.attempted) {
+            lastError = tr('切换没有生效：{0}。无法确认内核现在运行的配置，建议断开后重新连接', [why]);
+          } else {
+            lastError = tr('切换没有生效：{0}。恢复原来的配置也失败：{1}。内核现在运行的配置无法确认，建议断开后重新连接',
+                [why, r.error ?? '']);
+          }
         }
       });
+
+  /// A failed switch is putting the previous deployment back.
+  bool _recovering = false;
+
+  /// The last failed switch's restore attempt while it still describes the
+  /// running core; null after a successful apply or a disconnect.
+  RecoveryResult? lastRecovery;
+
+  /// What the app can prove about the core and the takeover resources
+  /// (docs/architecture/runtime-contract.md §3). Read-only: the existing
+  /// paths keep writing every resource (slice M1-WIN-01).
+  RuntimeFacts get runtimeFacts {
+    final coreState = switch (status.state) {
+      _ when _recovering => ResourceState.unknown,
+      CoreState.starting => ResourceState.starting,
+      CoreState.stopping => ResourceState.stopping,
+      CoreState.running when lastRecovery?.attempted == true && !lastRecovery!.restored => ResourceState.unknown,
+      CoreState.running => ResourceState.on,
+      _ => core.isRunning ? ResourceState.unknown : ResourceState.off,
+    };
+    final proxyWanted = core.supportsSystemProxy && settings.systemProxy && core.isRunning;
+    final systemProxy = ResourceFact(
+      requested: proxyWanted,
+      observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
+      reason: proxyWanted && _sysProxyPort == null ? _sysProxyProblem : null,
+    );
+    final captureWanted = _tunWanted && core.isRunning;
+    final cp = _captureProblem;
+    final captureOn = settings.desktopProxify && !settings.desktopTun
+        ? (tunStatus.proxify || (tunStatus.running && tunStatus.only))
+        : (tunStatus.running && !tunStatus.only);
+    final capture = ResourceFact(
+      requested: captureWanted,
+      observed: cp != null && captureWanted
+          ? cp.state
+          : (tunStatus.running || tunStatus.proxify)
+              ? (captureOn || !captureWanted ? ResourceState.on : ResourceState.unknown)
+              : ResourceState.off,
+      reason: captureWanted ? cp?.reason : null,
+    );
+    return RuntimeFacts(
+      core: coreState,
+      serving: coreState == ResourceState.on ? applier.serving : null,
+      systemProxy: systemProxy,
+      capture: capture,
+      recovery: lastRecovery,
+      recovering: _recovering,
+    );
+  }
 
   /// True while a profile switch prefetches rule sets (shown on the home page).
   bool switching = false;
