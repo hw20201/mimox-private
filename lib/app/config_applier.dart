@@ -140,17 +140,36 @@ class ConfigApplier {
   }
 
   /// The core's coded failure as a diagnosis. Every code the core reports so
-  /// far is the Xray plugin's; a port names its node when one has it.
-  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage) {
+  /// far is the Xray plugin's. A taken port names its node when one has it;
+  /// so does the outbound Xray rejected by its tag (core/xrayplug
+  /// RejectedOutbound), through the inbound [gen]'s plugin config pairs with
+  /// it. A rejection that names no outbound is about the whole config.
+  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage, GenResult gen) {
     if (f == null) return null;
-    final port = f.code == EngineIssueCode.localPortUnavailable ? int.tryParse(f.resource?.split(':').last ?? '') : null;
+    final outbound = f.code == EngineIssueCode.outboundInvalid;
+    final port = switch (f.code) {
+      EngineIssueCode.localPortUnavailable => int.tryParse(f.resource?.split(':').last ?? ''),
+      EngineIssueCode.outboundInvalid => _portOfOutbound(gen.xrayPlugin, f.resource),
+      _ => null,
+    };
     return EngineIssue(
       backend: Backend.xray,
       stage: stage,
       code: f.code,
-      resource: f.resource,
+      resource: outbound ? null : f.resource,
       nodeId: port == null ? null : xrayPorts.nodeAt(port),
     );
+  }
+
+  /// The port of the inbound that feeds outbound [tag]: the plugin config
+  /// pairs the N-th inbound with the N-th outbound (xrayPluginConfigWithUdp).
+  static int? _portOfOutbound(Map<String, Object?>? plugin, String? tag) {
+    final outs = plugin?['outbounds'], ins = plugin?['inbounds'];
+    if (tag == null || outs is! List || ins is! List) return null;
+    final i = outs.indexWhere((o) => o is Map && o['tag'] == tag);
+    if (i < 0 || i >= ins.length) return null;
+    final port = (ins[i] as Map)['port'];
+    return port is int ? port : null;
   }
 
   /// [startRequest] builds the platform start request when the core is idle;
@@ -180,7 +199,7 @@ class ConfigApplier {
       // the next one is built without it.
       if (failure?.code == EngineIssueCode.pluginMissing) xrayPluginFound = false;
       return ApplyOutcome.fail(tr('内核检查'), invalid,
-          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: _coreIssue(failure, EngineStage.preflight));
+          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: _coreIssue(failure, EngineStage.preflight, gen));
     }
     if (gen.xrayNodeIds.isNotEmpty) xrayPluginFound = true;
 
@@ -286,7 +305,7 @@ class ConfigApplier {
     }
     if (err != null) {
       api?.close();
-      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start);
+      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start, gen);
       if (gen.xrayPlugin != null) xrayPorts.reset();
       if (wasRunning && previous != null) {
         // Whatever the core runs now is unproven until the restore is

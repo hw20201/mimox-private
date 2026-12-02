@@ -212,7 +212,7 @@ func coded(err error) error {
 	case errors.As(err, &port):
 		return &CodedError{Code: CodePortUnavailable, Resource: port.Addr, Err: err}
 	case errors.Is(err, xrayplug.ErrOutboundInvalid):
-		return &CodedError{Code: CodeOutboundInvalid, Err: err}
+		return &CodedError{Code: CodeOutboundInvalid, Resource: xrayplug.RejectedOutbound(err), Err: err}
 	}
 	return err
 }

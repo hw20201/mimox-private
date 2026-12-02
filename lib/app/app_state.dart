@@ -1164,6 +1164,7 @@ class AppState extends ChangeNotifier {
         cands,
         setEngine: repo.setEngine,
         reapply: () async => reapplyResult(await _apply(), lastRecovery, lastError),
+        serving: () => applier.serving,
         delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
       );
       delays.addAll(ok);

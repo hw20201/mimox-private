@@ -10,6 +10,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
+import 'package:mimox/app/dns_guard.dart' show DnsProbeResult;
 import 'package:mimox/app/config_applier.dart';
 import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart' show Node;
@@ -360,7 +361,7 @@ void main() {
       late int r;
       late Map<String, Node> cands;
 
-      Future<bool> reapply() async {
+      Future<String?> reapply() async {
         final out = await applier.apply(lib, managed: f.state.settings.managed);
         return reapplyResult(out.ok, out.recovery, out.error);
       }
@@ -382,7 +383,13 @@ void main() {
 
       test('the trial cannot be applied (the core untouched): false, back to auto', () async {
         core.xrayCheck = '[outbound_invalid] xray plugin: outbound: rejected';
-        final ok = await tryOnXray(cands, setEngine: repo.setEngine, reapply: reapply, delay: (_) async => 99);
+        final ok = await tryOnXray(
+          cands,
+          setEngine: repo.setEngine,
+          reapply: reapply,
+          serving: () => applier.serving,
+          delay: (_) async => 99,
+        );
         expect(ok, isEmpty);
         expect((await repo.node(r))!.engine, engineAuto);
         await matches();
@@ -392,6 +399,7 @@ void main() {
         final ok = await tryOnXray(
           cands,
           setEngine: repo.setEngine,
+          serving: () => applier.serving,
           reapply: reapply,
           delay: (_) async {
             core.failReloads = 1; // the reload back to mihomo; the restore works
@@ -410,6 +418,7 @@ void main() {
           await tryOnXray(
             cands,
             setEngine: repo.setEngine,
+            serving: () => applier.serving,
             reapply: reapply,
             delay: (_) async {
               core.failReloads = 4; // back to mihomo and its restore, twice
@@ -428,6 +437,81 @@ void main() {
       });
     });
 
+    group('audit round 2, P2-01: the trial was committed, then attaching to it failed', () {
+      late int r;
+
+      /// Through AppState: R-reality fails its test on mihomo and the auto
+      /// engine tries it on Xray. The applier commits the trial deployment,
+      /// AppState attaching to it fails, and the rollback reload is refused
+      /// with the restore ([thenFailReloads] 1: the restore works; 2: it
+      /// fails too). Returns what AppState reports.
+      Future<String?> run({required int thenFailReloads}) async {
+        [_, r] = await library([mihomoOnly(), dual(realityTcp)]);
+        f.mihomo.delayMs['M-socks'] = 50; // the node in use is fine
+        f.state.dnsProbeOverride = (h) async => DnsProbeResult(
+          host: h,
+          systemIps: const ['203.0.113.1'],
+          systemError: false,
+          cnDohIps: const ['203.0.113.1'],
+          overseasDohIps: const ['203.0.113.1'],
+          overseasDohReachable: true,
+        );
+        f.state.setUiBackground(true);
+        await serveA();
+        await f.state.setActive(lib);
+        expect(proxyNamed(core.loaded!, 'R-reality')['server'], 'r.example.com', reason: 'on mihomo first');
+        core
+          ..failAttach = true
+          ..thenFailReloads = thenFailReloads;
+        await f.state.testOne('R-reality');
+        expect(core.failAttach, isFalse, reason: 'the trial was committed and the attach failed');
+        return f.state.lastError;
+      }
+
+      bool loadedOnXray() => proxyNamed(core.loaded!, 'R-reality')['server'] == '127.0.0.1';
+
+      test('the restore brings the trial back: stored on Xray, as it runs', () async {
+        final error = await run(thenFailReloads: 1);
+        expect(error, allOf(contains('attaching to the committed deployment failed'), contains('reload 1 refused')));
+        expect(applier.lastAttempt?.recovery?.restored, isTrue);
+        expect(applier.serving?.yaml, core.loaded, reason: 'the applier serves what the core runs');
+        expect(loadedOnXray(), isTrue);
+        expect((await repo.node(r))!.engine, engineAutoXray, reason: 'not mihomo, not auto: the trial runs');
+      });
+
+      test('the restore fails too: unknown, said so, both failures kept, nothing guessed', () async {
+        final error = await run(thenFailReloads: 2);
+        expect(
+          error,
+          allOf(
+            contains('attaching to the committed deployment failed'),
+            contains('内核现在运行的配置无法确认'),
+            contains('reload 1 refused'),
+            contains('reload 2 refused'),
+          ),
+        );
+        expect(applier.serving, isNull, reason: 'no deployment claimed');
+        expect((await repo.node(r))!.engine, engineAuto, reason: "the user's choice, not mihomo, not a guess");
+      });
+
+      test('attaching works: the trial stays on Xray', () async {
+        f.mihomo.delayMs['R-reality'] = 0; // mihomo fails; once on Xray it answers
+        f.mihomo.afterLoad = (m) {
+          if (core.loaded!.contains(xrayPluginKey)) m.delayMs['R-reality'] = 120;
+        };
+        [_, r] = await library([mihomoOnly(), dual(realityTcp)]);
+        f.mihomo.delayMs['M-socks'] = 50;
+        f.state.setUiBackground(true);
+        await serveA();
+        await f.state.setActive(lib);
+        await f.state.testOne('R-reality');
+        expect(f.state.lastError, isNull);
+        expect(loadedOnXray(), isTrue);
+        expect((await repo.node(r))!.engine, engineAutoXray);
+        expect(applier.serving?.yaml, core.loaded);
+      });
+    });
+
     test('a failed rollback is reported with the failure, never dropped', () async {
       final [r] = await library([dual(realityTcp)]);
       final cands = {'R-reality': (await repo.node(r))!};
@@ -436,6 +520,7 @@ void main() {
         await tryOnXray(
           cands,
           setEngine: repo.setEngine,
+          serving: () => applier.serving,
           reapply: () async => throw StateError('core gone'),
           delay: (_) async => null,
         );

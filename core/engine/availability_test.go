@@ -6,6 +6,7 @@ package engine
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -25,6 +26,10 @@ const withXray = mihomoOnly + `x-mimox-xray:
       listen: 127.0.0.1
       port: 20001
       protocol: socks
+      settings:
+        auth: password
+        accounts:
+          - {user: u, pass: p}
   outbounds:
     - tag: out-1
       protocol: freedom
@@ -78,6 +83,38 @@ func TestCodedFailures(t *testing.T) {
 	plain := errors.New("other")
 	if coded(plain) != plain {
 		t.Fatal("an unknown failure keeps no code")
+	}
+	// The outbound Xray names travels the same way; a rejection of the
+	// config as a whole names none.
+	for msg, want := range map[string]string{
+		"main: failed to load config files: [stdin:] > infra/conf: failed to build outbound config with tag out-2 > infra/conf: invalid \"password\": x": "[" + CodeOutboundInvalid + " out-2] ",
+		"main: failed to load config files: [stdin:] > infra/conf: failed to build routing configuration":                                                "[" + CodeOutboundInvalid + "] ",
+	} {
+		if err := coded(fmt.Errorf("%w: %s", xrayplug.ErrOutboundInvalid, msg)); !strings.HasPrefix(err.Error(), want) {
+			t.Fatalf("error text %q, want prefix %q", err, want)
+		}
+	}
+}
+
+// The real Xray names the outbound it cannot build (skipped without the
+// binary: CI has none).
+func TestRealXrayNamesTheRejectedOutbound(t *testing.T) {
+	bin := xrayBin(t)
+	cfg := strings.Replace(withXray, `  outbounds:
+    - tag: out-1
+      protocol: freedom
+`, `  outbounds:
+    - tag: out-1
+      protocol: freedom
+    - tag: out-2
+      protocol: vless
+      settings: {vnext: [{address: a.example.com, port: 443, users: [{id: 11111111-2222-3333-4444-555555555555, encryption: none}]}]}
+      streamSettings: {network: tcp, security: reality, realitySettings: {publicKey: not-a-key, serverName: a.example.com}}
+`, 1)
+	err := ValidateWithXray(t.TempDir(), bin, []byte(cfg))
+	var ce *CodedError
+	if !errors.As(err, &ce) || ce.Code != CodeOutboundInvalid || ce.Resource != "out-2" {
+		t.Fatalf("got %v, want outbound_invalid naming out-2", err)
 	}
 }
 

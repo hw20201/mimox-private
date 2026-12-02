@@ -292,9 +292,11 @@ class _NodePageState extends ConsumerState<NodePage> {
     );
   }
 
-  /// F-PRX-12: where the node runs now ([run]) and, apart from it, the
-  /// engine the user chose. A choice that cannot run stays shown with its
-  /// reason and can always be changed; nothing here changes it by itself.
+  /// F-PRX-12: where the node runs now ([run], the only source of that) and,
+  /// apart from it, the engine the user chose. A choice that cannot run
+  /// stays shown with its reason and can always be changed; nothing here
+  /// changes it by itself. Before the core has said whether the Xray plugin
+  /// is there, Xray is where the node is meant to run, not where it runs.
   List<Widget> _engine(
     BuildContext context,
     AppState s,
@@ -334,6 +336,12 @@ class _NodePageState extends ConsumerState<NodePage> {
         title: Text(tr('当前由 {0} 运行', ['mihomo'])),
         trailing: const EngineTag(xray: false),
       ),
+      OnXray() when s.applier.xrayPluginFound == null => ListTile(
+        leading: const Icon(Icons.memory_rounded),
+        title: Text(tr('计划由 {0} 运行', ['Xray'])),
+        subtitle: Text(tr('还没有确认本机有 Xray 插件：连接或应用配置时会检查')),
+        trailing: const EngineTag(xray: true),
+      ),
       OnXray() => ListTile(
         leading: const Icon(Icons.memory_rounded),
         title: Text(tr('当前由 {0} 运行', ['Xray'])),
@@ -345,16 +353,19 @@ class _NodePageState extends ConsumerState<NodePage> {
         subtitle: Text(issue.explain(n.remark ?? n.upstreamName)),
       ),
     };
-    final onXray = run is OnXray;
+    // Why it runs where it does: by [run] first, so it never says another
+    // engine than the status (blocked: the status says why).
     final why = switch (run) {
       EngineBlocked() => null,
-      _ when n.mihomoSpec == null => tr('mihomo 不能运行这个节点，只能由 Xray 插件运行'),
-      _ when !auto => onXray
-          ? tr('你选了 Xray：mihomo 把这个节点的流量交给本机的 Xray 进程。')
-          : tr('你选了 mihomo：不会自动换成 Xray。'),
-      _ when n.engine == engineAutoXray => tr('自动：mihomo 连不上这个节点，Xray 可以，所以改由 Xray 运行。'),
-      _ when onXray => tr('自动：这个节点用 xhttp 传输，由 Xray 运行更可靠。'),
-      _ => tr('自动：由 mihomo 运行（更省电）。测速或连接时 mihomo 连不上，会自动试 Xray。'),
+      OnXray() when n.mihomoSpec == null => tr('mihomo 不能运行这个节点，只能由 Xray 插件运行'),
+      OnXray() when !auto => tr('你选了 Xray：mihomo 把这个节点的流量交给本机的 Xray 进程。'),
+      OnXray() when n.engine == engineAutoXray => tr('自动：mihomo 连不上这个节点，Xray 可以，所以改由 Xray 运行。'),
+      OnXray() => tr('自动：这个节点用 xhttp 传输，由 Xray 运行更可靠。'),
+      OnMihomo() when !auto => tr('你选了 mihomo：不会自动换成 Xray。'),
+      OnMihomo() when n.engine == engineAutoXray =>
+        tr('自动：之前因为 mihomo 连不上改由 Xray 运行；本机现在没有 Xray 插件，暂时由 mihomo 运行。'),
+      OnMihomo() when s.applier.xrayPluginMissing => tr('自动：本机没有 Xray 插件，由 mihomo 运行，不会自动试 Xray。'),
+      OnMihomo() => tr('自动：由 mihomo 运行（更省电）。测速或连接时 mihomo 连不上，会自动试 Xray。'),
     };
     // The choice: offered when there is one to make, or one to take back.
     // An engine without the node's parameters is offered only to leave it.

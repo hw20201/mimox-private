@@ -4,7 +4,7 @@ import "testing"
 
 func TestValidateRejectsIncompleteOutbounds(t *testing.T) {
 	valid := []byte(`{
-		"inbounds": [{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks"}],
+		"inbounds": [{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u","pass":"p"}]}}],
 		"outbounds": [{"tag":"out-1","protocol":"vless","settings":{"vnext":[{"address":"a.example.com","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811"}]}]}}]
 	}`)
 	if err := Validate(valid); err != nil {
@@ -17,23 +17,23 @@ func TestValidateRejectsIncompleteOutbounds(t *testing.T) {
 	}{
 		{
 			"missing protocol",
-			`{"inbounds":[{"listen":"127.0.0.1","port":20001}],"outbounds":[{"tag":"o","settings":{}}]}`,
+			`{"inbounds":[{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u","pass":"p"}]}}],"outbounds":[{"tag":"o","settings":{}}]}`,
 		},
 		{
 			"vless missing users",
-			`{"inbounds":[{"listen":"127.0.0.1","port":20001}],"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"a.example.com","port":443,"users":[]}]}}]}`,
+			`{"inbounds":[{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u","pass":"p"}]}}],"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"a.example.com","port":443,"users":[]}]}}]}`,
 		},
 		{
 			"trojan missing password",
-			`{"inbounds":[{"listen":"127.0.0.1","port":20001}],"outbounds":[{"tag":"o","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443}]}}]}`,
+			`{"inbounds":[{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u","pass":"p"}]}}],"outbounds":[{"tag":"o","protocol":"trojan","settings":{"servers":[{"address":"a.example.com","port":443}]}}]}`,
 		},
 		{
 			"reality missing publicKey",
-			`{"inbounds":[{"listen":"127.0.0.1","port":20001}],"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"a.example.com","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811"}]}]},"streamSettings":{"security":"reality","realitySettings":{}}}]}`,
+			`{"inbounds":[{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u","pass":"p"}]}}],"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"a.example.com","port":443,"users":[{"id":"b831381d-6324-4d53-ad4f-8cda48b30811"}]}]},"streamSettings":{"security":"reality","realitySettings":{}}}]}`,
 		},
 		{
 			"wireguard missing secretKey",
-			`{"inbounds":[{"listen":"127.0.0.1","port":20001}],"outbounds":[{"tag":"o","protocol":"wireguard","settings":{"address":["10.0.0.2/32"],"peers":[{"publicKey":"abc","endpoint":"1.1.1.1:51820"}]}}]}`,
+			`{"inbounds":[{"tag":"in-1","listen":"127.0.0.1","port":20001,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u","pass":"p"}]}}],"outbounds":[{"tag":"o","protocol":"wireguard","settings":{"address":["10.0.0.2/32"],"peers":[{"publicKey":"abc","endpoint":"1.1.1.1:51820"}]}}]}`,
 		},
 	}
 	for _, tc := range cases {

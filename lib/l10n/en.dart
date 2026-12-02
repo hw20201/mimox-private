@@ -1467,7 +1467,10 @@ const en = <String, String>{
       'The Xray plugin cannot listen on local port {0} (another program may be using it)',
   '节点「{0}」的 Xray 本机端口 {1} 无法监听（可能被其他程序占用）':
       'The Xray local port {1} of node "{0}" cannot listen (another program may be using it)',
-  'Xray 插件检查配置没有通过': 'The Xray plugin rejected the config',
+  'Xray 插件检查整个 Xray 配置没有通过（Xray 没有指出是哪个节点）':
+      'The Xray plugin rejected the Xray config as a whole (Xray named no node)',
+  '节点「{0}」的 Xray 出站没有通过 Xray 插件的检查': 'The Xray plugin rejected the Xray outbound of node "{0}"',
+  '检查这个节点的 Xray 参数': "Check this node's Xray parameters",
   '把节点改为 mihomo 或自动运行，或改回 Xray 支持的参数':
       'Run the node on mihomo or automatically, or change back to parameters Xray supports',
   '把节点改为 Xray 或自动运行': 'Run the node on Xray or automatically',
@@ -1488,7 +1491,15 @@ const en = <String, String>{
   '安装带 Xray 插件的版本：只有 Xray 能运行这个节点': 'Install a build with the Xray plugin: only Xray can run this node',
   '安装带 Xray 插件的版本': 'Install a build with the Xray plugin',
   '现在不能运行': 'Cannot run now',
-  '改回自动后重新应用没有成功': 'Applying again after going back to automatic did not succeed',
+  '计划由 {0} 运行': 'Meant to run on {0}',
+  '还没有确认本机有 Xray 插件：连接或应用配置时会检查':
+      'Not yet confirmed that the Xray plugin is installed: checked when connecting or applying a config',
+  '自动：之前因为 mihomo 连不上改由 Xray 运行；本机现在没有 Xray 插件，暂时由 mihomo 运行。':
+      'Auto: moved to Xray earlier because mihomo could not reach it; the Xray plugin is not installed now, so mihomo runs it for the time being.',
+  '自动：本机没有 Xray 插件，由 mihomo 运行，不会自动试 Xray。':
+      'Auto: the Xray plugin is not installed, so mihomo runs it and Xray is not tried.',
+  '改回自动后重新应用没有成功：{0}': 'Applying again after going back to automatic did not succeed: {0}',
+  '重新应用没有成功': 'Applying again did not succeed',
   '内核现在运行的配置无法确认：{0}；恢复原来的配置失败：{1}':
       'What the core runs now cannot be confirmed: {0}; putting the previous config back failed: {1}',
   '自动换内核没有完成：{0}；改回时也出错：{1}': 'The automatic engine change did not finish: {0}; changing back failed too: {1}',

@@ -19,6 +19,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -38,6 +39,24 @@ var ErrNoBinary = errors.New("xray plugin is not installed")
 
 // ErrOutboundInvalid means the Xray binary rejected the config (`xray run -test`).
 var ErrOutboundInvalid = errors.New("xray rejected the config")
+
+// rejectedOutbound is how Xray's config loader names the outbound it could
+// not build (infra/conf: "failed to build outbound config with tag <tag>"),
+// for the tags the app writes (out-N).
+var rejectedOutbound = regexp.MustCompile(`failed to build outbound config with tag (out-[0-9]+)(?:\s|$)`)
+
+// RejectedOutbound is the tag of the outbound an [ErrOutboundInvalid]
+// rejection names, or "" when Xray rejected the config as a whole (or named
+// no outbound of the app's).
+func RejectedOutbound(err error) string {
+	if !errors.Is(err, ErrOutboundInvalid) {
+		return ""
+	}
+	if m := rejectedOutbound.FindStringSubmatch(err.Error()); m != nil {
+		return m[1]
+	}
+	return ""
+}
 
 // PortUnavailableError means a loopback port a new inbound needs cannot be
 // listened on (another program holds it, or the OS refuses it).
@@ -101,6 +120,7 @@ func Extract(configYAML []byte) ([]byte, error) {
 type inbound struct {
 	Listen   string `json:"listen"`
 	Port     int    `json:"port"`
+	Protocol string `json:"protocol"`
 	Settings struct {
 		Accounts []struct {
 			User string `json:"user"`
@@ -274,8 +294,10 @@ func validateOutbounds(cfg []byte) error {
 }
 
 // endpoints checks the plugin config and returns the inbounds the process must
-// open. Inbounds must be loopback-only: the plugin never opens anything to
-// the LAN.
+// open. Inbounds must be loopback-only (the plugin never opens anything to
+// the LAN) socks inbounds with an account, as the app writes them
+// (lib/domain/xray.dart xrayPluginConfigWithUdp): the account is how
+// [endpoint.answers] tells this Xray from another program on the port.
 func endpoints(cfg []byte) ([]endpoint, error) {
 	var c struct {
 		Inbounds []inbound `json:"inbounds"`
@@ -292,11 +314,15 @@ func endpoints(cfg []byte) ([]endpoint, error) {
 		if in.Port <= 0 || in.Port > 65535 {
 			return nil, fmt.Errorf("xray inbound has no port")
 		}
-		e := endpoint{Addr: net.JoinHostPort(ip.String(), strconv.Itoa(in.Port))}
-		if len(in.Settings.Accounts) > 0 {
-			e.User, e.Pass = in.Settings.Accounts[0].User, in.Settings.Accounts[0].Pass
+		addr := net.JoinHostPort(ip.String(), strconv.Itoa(in.Port))
+		if !strings.EqualFold(in.Protocol, "socks") {
+			return nil, fmt.Errorf("xray inbound %s must be socks, got %q", addr, in.Protocol)
 		}
-		eps = append(eps, e)
+		a := in.Settings.Accounts
+		if len(a) != 1 || a[0].User == "" || a[0].Pass == "" || len(a[0].User) > 255 || len(a[0].Pass) > 255 {
+			return nil, fmt.Errorf("xray inbound %s needs one socks account with a user and a password", addr)
+		}
+		eps = append(eps, endpoint{Addr: addr, User: a[0].User, Pass: a[0].Pass})
 	}
 	return eps, nil
 }
@@ -474,17 +500,14 @@ func checkListen(eps, held []endpoint) error {
 }
 
 // answers reports whether this Xray is the one listening at e. A connection
-// alone may be another program's: where the inbound has an account, the
-// SOCKS5 username/password handshake (RFC 1928, 1929) must succeed with it.
+// alone may be another program's: the SOCKS5 username/password handshake
+// (RFC 1928, 1929) must succeed with the inbound's account ([endpoints]).
 func (e endpoint) answers() bool {
 	c, err := net.DialTimeout("tcp", e.Addr, 300*time.Millisecond)
 	if err != nil {
 		return false
 	}
 	defer c.Close()
-	if e.User == "" {
-		return true
-	}
 	_ = c.SetDeadline(time.Now().Add(time.Second))
 	var r [2]byte
 	if _, err := c.Write([]byte{5, 1, 2}); err != nil {

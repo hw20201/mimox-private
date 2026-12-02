@@ -335,3 +335,127 @@ func takePortAt(t *testing.T, port int) net.Listener {
 	t.Cleanup(func() { l.Close() })
 	return l
 }
+
+// serveSocks answers every connection on l with the password handshake for
+// the first inbound of cfg, as the fake Xray does.
+func serveSocks(t *testing.T, l net.Listener, cfg []byte) {
+	t.Helper()
+	var c struct {
+		Inbounds []inbound `json:"inbounds"`
+	}
+	if err := json.Unmarshal(cfg, &c); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go socksAuth(conn, c.Inbounds[0])
+		}
+	}()
+}
+
+// Readiness is the inbound's own account: the right one passes, a wrong
+// password does not.
+func TestEndpointAnswersOnlyToItsAccount(t *testing.T) {
+	l := takePortAt(t, freePort(t))
+	cfg := pluginConfig(l.Addr().(*net.TCPAddr).Port, "out-1")
+	serveSocks(t, l, cfg)
+	eps, err := endpoints(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !eps[0].answers() {
+		t.Fatal("the inbound's own account must pass the handshake")
+	}
+	wrong := eps[0]
+	wrong.Pass = "not-the-password"
+	if wrong.answers() {
+		t.Fatal("a wrong password must not pass")
+	}
+}
+
+// Another program that accepts connections on the port (and answers with
+// something else, or nothing) is not this Xray.
+func TestEndpointDoesNotTakeAnotherProgramForXray(t *testing.T) {
+	for name, answer := range map[string]func(net.Conn){
+		"http server": func(c net.Conn) { _, _ = c.Write([]byte("HTTP/1.1 400 Bad Request\r\n\r\n")) },
+		"closes":      func(net.Conn) {},
+		"silent":      func(net.Conn) { time.Sleep(2 * time.Second) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := takePortAt(t, freePort(t))
+			go func() {
+				for {
+					c, err := l.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer c.Close()
+						answer(c)
+					}()
+				}
+			}()
+			eps, err := endpoints(pluginConfig(l.Addr().(*net.TCPAddr).Port, "out-1"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if eps[0].answers() {
+				t.Fatal("a TCP connection alone must not count as Xray")
+			}
+		})
+	}
+}
+
+// Every inbound is a socks inbound with one account with a user and a
+// password: without it readiness would fall back to a bare TCP connection.
+// The check runs before anything starts.
+func TestEveryInboundNeedsASocksAccount(t *testing.T) {
+	for name, in := range map[string]string{
+		"no account":     `{"listen":"127.0.0.1","port":%d,"protocol":"socks"}`,
+		"empty user":     `{"listen":"127.0.0.1","port":%d,"protocol":"socks","settings":{"accounts":[{"user":"","pass":"p"}]}}`,
+		"empty password": `{"listen":"127.0.0.1","port":%d,"protocol":"socks","settings":{"accounts":[{"user":"u","pass":""}]}}`,
+		"no protocol":    `{"listen":"127.0.0.1","port":%d,"settings":{"accounts":[{"user":"u","pass":"p"}]}}`,
+		"http":           `{"listen":"127.0.0.1","port":%d,"protocol":"http","settings":{"accounts":[{"user":"u","pass":"p"}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := []byte(fmt.Sprintf(`{"inbounds":[`+in+`],"outbounds":[{"tag":"o","protocol":"freedom"}]}`, freePort(t)))
+			if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "xray inbound") {
+				t.Fatalf("Validate: got %v, want an inbound error", err)
+			}
+			s := newSupervisor(t)
+			if err := s.Apply(fakeBin(t, "listen"), cfg); err == nil || s.Running() {
+				t.Fatalf("Apply must refuse it before starting anything, got %v", err)
+			}
+		})
+	}
+}
+
+// Several nodes: each inbound is proven by its own account.
+func TestApplyWaitsForEveryInboundsAccount(t *testing.T) {
+	cfg := []byte(fmt.Sprintf(`{
+		"inbounds": [
+			{"tag":"in-1","listen":"127.0.0.1","port":%d,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u-1","pass":"p-1"}]}},
+			{"tag":"in-2","listen":"127.0.0.1","port":%d,"protocol":"socks","settings":{"auth":"password","accounts":[{"user":"u-2","pass":"p-2"}]}}
+		],
+		"outbounds": [{"tag":"out-1","protocol":"freedom"},{"tag":"out-2","protocol":"freedom"}]
+	}`, freePort(t), freePort(t)))
+	s := newSupervisor(t)
+	if err := s.Apply(fakeBin(t, "listen"), cfg); err != nil {
+		t.Fatal(err)
+	}
+	eps, _ := endpoints(cfg)
+	for _, e := range eps {
+		if !e.answers() {
+			t.Fatalf("%s does not answer to its account", e.Addr)
+		}
+	}
+	other := eps[1]
+	other.User, other.Pass = eps[0].User, eps[0].Pass
+	if other.answers() {
+		t.Fatal("an inbound must not accept another inbound's account")
+	}
+}

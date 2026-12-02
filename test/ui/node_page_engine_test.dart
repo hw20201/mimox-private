@@ -16,10 +16,16 @@ import 'package:mimox/ui/theme.dart';
 import '../app/support/m1_fakes.dart';
 import '../app/support/m2_engine_fakes.dart';
 
-/// Opens the page of the node [make] stores (the core is not started).
-Future<(M1Fixture, int)> _open(WidgetTester t, Future<int> Function(ProfileRepo repo) make) async {
+/// Opens the page of the node [make] stores (the core is not started), with
+/// what the core said about the Xray plugin ([plugin]; null: not asked yet).
+Future<(M1Fixture, int)> _open(
+  WidgetTester t,
+  Future<int> Function(ProfileRepo repo) make, {
+  bool? plugin = true,
+}) async {
   final (f, id) = (await t.runAsync(() async {
     final f = await openM1(makeCore: PluginCore.new);
+    f.state.applier.xrayPluginFound = plugin;
     return (f, await make(f.state.repo));
   }))!;
   t.view.physicalSize = const Size(900, 2400);
@@ -118,5 +124,48 @@ void main() {
     expect(find.text('现在不能运行'), findsOneWidget);
     expect(find.textContaining('建议：安装带 Xray 插件的版本：只有 Xray 能运行这个节点'), findsOneWidget);
     expect(await _engine(t, f, id), engineAuto);
+  });
+
+  group('audit round 2, P2-02: auto:xray is explained by where it runs', () {
+    Future<int> autoXray(ProfileRepo repo, NodeInput node) async {
+      final [id] = await repo.addNodesToLibrary([node]);
+      await repo.setEngine(id, engineAutoXray);
+      return id;
+    }
+
+    testWidgets('the plugin is there: on Xray, and why', (t) async {
+      final (f, id) = await _open(t, (repo) => autoXray(repo, dual(realityTcp)));
+      expect(find.text('当前由 Xray 运行'), findsOneWidget);
+      expect(find.text('自动：mihomo 连不上这个节点，Xray 可以，所以改由 Xray 运行。'), findsOneWidget);
+      expect(find.textContaining('mihomo 运行'), findsNothing);
+      expect(await _engine(t, f, id), engineAutoXray);
+    });
+
+    testWidgets('the plugin is missing and mihomo can run it: on mihomo, said so, the choice kept', (t) async {
+      final (f, id) = await _open(t, (repo) => autoXray(repo, dual(realityTcp)), plugin: false);
+      expect(find.text('当前由 mihomo 运行'), findsOneWidget);
+      expect(find.text('自动：之前因为 mihomo 连不上改由 Xray 运行；本机现在没有 Xray 插件，暂时由 mihomo 运行。'), findsOneWidget);
+      expect(find.textContaining('改由 Xray 运行。'), findsNothing, reason: 'never said to run on Xray');
+      expect(find.text('当前由 Xray 运行'), findsNothing);
+      expect(await _engine(t, f, id), engineAutoXray, reason: 'nothing changes the stored choice');
+    });
+
+    testWidgets('the plugin is missing and only Xray could run it: cannot run, why and what to do', (t) async {
+      final (f, id) = await _open(t, (repo) => autoXray(repo, xrayOnly(vlessKcp)), plugin: false);
+      expect(find.text('现在不能运行'), findsOneWidget);
+      expect(find.textContaining('当前由'), findsNothing);
+      expect(find.textContaining('节点「K-kcp」需要 Xray 插件运行，但本机没有安装'), findsOneWidget);
+      expect(find.textContaining('建议：安装带 Xray 插件的版本：只有 Xray 能运行这个节点'), findsOneWidget);
+      expect(find.textContaining('自动：'), findsNothing, reason: 'no explanation of an engine that does not run it');
+      expect(await _engine(t, f, id), engineAutoXray);
+    });
+
+    testWidgets('the plugin not checked yet: meant for Xray, not claimed to run there', (t) async {
+      final (f, id) = await _open(t, (repo) => autoXray(repo, dual(realityTcp)), plugin: null);
+      expect(find.text('计划由 Xray 运行'), findsOneWidget);
+      expect(find.text('还没有确认本机有 Xray 插件：连接或应用配置时会检查'), findsOneWidget);
+      expect(find.textContaining('当前由'), findsNothing);
+      expect(await _engine(t, f, id), engineAutoXray);
+    });
   });
 }

@@ -153,9 +153,10 @@ void main() {
     final ok = await tryOnXray(
       cands,
       setEngine: repo.setEngine,
+      serving: () => applier.serving,
       reapply: () async {
         applies++;
-        return (await applier.build(lib)).ok;
+        return (await applier.build(lib)).ok ? null : 'not built';
       },
       // Xray reaches reality-vision but not trojan-tls.
       delay: (name) async => name == 'reality-vision' ? 180 : null,

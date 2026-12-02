@@ -65,6 +65,9 @@ class FakeMihomo {
   /// GET /proxies fails (the controller times out or errors).
   bool failGroups = false;
 
+  /// Delay test results by proxy name; any other proxy times out.
+  final delayMs = <String, int>{};
+
   /// Runs after each load: lets a test change what the core reports
   /// (a group missing, another type, a member gone).
   void Function(FakeMihomo m)? afterLoad;
@@ -143,6 +146,10 @@ class FakeMihomo {
           'GLOBAL': {'name': 'GLOBAL', 'type': 'Selector', 'all': _order, 'now': _order.firstOrNull},
         },
       }));
+    } else if (path.startsWith('/proxies/') && path.endsWith('/delay')) {
+      final d = delayMs[path.substring('/proxies/'.length, path.length - '/delay'.length)];
+      req.response.statusCode = d == null ? 504 : 200;
+      req.response.write(jsonEncode(d == null ? {'message': 'timeout'} : {'delay': d}));
     } else if (path.startsWith('/proxies/')) {
       final g = _groups[path.substring('/proxies/'.length)];
       if (g == null) {

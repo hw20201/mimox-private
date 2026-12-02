@@ -208,6 +208,10 @@ x-mimox-xray:
       listen: 127.0.0.1
       port: 20001
       protocol: socks
+      settings:
+        auth: password
+        accounts:
+          - {user: u, pass: p}
   outbounds:
     - tag: out-1
       protocol: freedom

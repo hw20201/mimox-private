@@ -4,6 +4,7 @@
 import 'dart:convert';
 
 import 'package:drift/drift.dart' show OrderingTerm;
+import 'package:mimox/core_bridge/mihomo_api.dart' show ControllerEndpoint;
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/domain/clash_profile.dart' show tryLoadYamlMap;
@@ -39,11 +40,36 @@ class PluginCore extends ScriptedCore {
   int failReloads = 0;
   int _refused = 0;
 
+  /// Armed: once the next config with Xray nodes is loaded, the controller
+  /// lookup after the applier's own (AppState attaching to the deployment
+  /// the applier committed) fails, and [failReloads] becomes
+  /// [thenFailReloads].
+  bool failAttach = false;
+  int thenFailReloads = 0;
+  int _lookups = -1;
+
   @override
   Future<String?> reload(String configYaml) async {
-    if (failReloads == 0) return super.reload(configYaml);
+    if (failReloads == 0) {
+      final err = await super.reload(configYaml);
+      if (err == null && failAttach && configYaml.contains(xrayPluginKey)) {
+        failAttach = false;
+        _lookups = 0;
+      }
+      return err;
+    }
     failReloads--;
     return 'injected: reload ${++_refused} refused';
+  }
+
+  @override
+  Future<ControllerEndpoint?> endpoint() async {
+    if (_lookups >= 0 && ++_lookups == 2) {
+      _lookups = -1;
+      failReloads = thenFailReloads;
+      throw StateError('injected: attaching to the committed deployment failed');
+    }
+    return super.endpoint();
   }
 
   @override

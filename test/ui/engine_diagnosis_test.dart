@@ -91,7 +91,7 @@ void main() {
     expect((issue.code, issue.nodeId, issue.retryable), (EngineIssueCode.localPortUnavailable, k, true));
   });
 
-  testWidgets('Xray rejects the config: explained, the plugin output (with a UUID) not shown', (t) async {
+  testWidgets('Xray rejects the config as a whole: said so, the plugin output (with a UUID) not shown', (t) async {
     final (f, _) = await _switch(
       t,
       (core, _, _) => core.xrayCheck =
@@ -99,10 +99,27 @@ void main() {
           'failed to parse id b831381d-6324-4d53-ad4f-8cda48b30811',
     );
     final text = _banner(t, f);
-    expect(text, contains('Xray 插件检查配置没有通过'));
+    expect(text, contains('Xray 插件检查整个 Xray 配置没有通过（Xray 没有指出是哪个节点）'));
     expect(text, contains('后端：Xray　阶段：启动前检查'));
     expect(text, contains('建议：检查 Xray 节点的参数'));
-    expect(f.state.lastIssues.single.code, EngineIssueCode.outboundInvalid);
+    final issue = f.state.lastIssues.single;
+    expect((issue.code, issue.nodeId), (EngineIssueCode.outboundInvalid, null));
+  });
+
+  testWidgets('Xray names the outbound it rejects: the node by name, not the tag or the UUID', (t) async {
+    final (f, k) = await _switch(
+      t,
+      (core, _, _) => core.xrayCheck =
+          '[outbound_invalid out-1] xray plugin: outbound: xray rejected the config: main: failed to load config '
+          'files: [stdin:] > infra/conf: failed to build outbound config with tag out-1 > '
+          'failed to parse id b831381d-6324-4d53-ad4f-8cda48b30811',
+    );
+    final text = _banner(t, f);
+    expect(text, contains('节点「K-kcp」的 Xray 出站没有通过 Xray 插件的检查'));
+    expect(text, contains('建议：检查这个节点的 Xray 参数'));
+    expect(text, isNot(contains('out-1')));
+    final issue = f.state.lastIssues.single;
+    expect((issue.code, issue.nodeId), (EngineIssueCode.outboundInvalid, k));
   });
 
   testWidgets('port taken and the old config cannot come back: both failures shown', (t) async {

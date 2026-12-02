@@ -394,7 +394,8 @@ $_testCaPem
       await tryOnXray(
         {'V1': cleanNode},
         setEngine: (id, e) async => engines[id] = e,
-        reapply: () async => (++calls) == 1, // 1st apply succeeds, rollback fails
+        serving: () => null,
+        reapply: () async => (++calls) == 1 ? null : 'refused', // 1st apply succeeds, rollback fails
         delay: (_) async => -1,
       );
       expect(engines[1], engineAutoXray);

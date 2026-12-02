@@ -1,7 +1,7 @@
 import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../l10n/l10n.dart';
-import 'runtime_facts.dart' show RecoveryResult;
+import 'runtime_facts.dart' show Deployment, RecoveryResult;
 
 /// F-PRX-12 auto engine: of the nodes that just failed a test, the ones
 /// worth retrying on the Xray plugin — on the auto engine, currently run by
@@ -32,34 +32,50 @@ Map<String, Node> xrayRetryCandidates(
 /// re-apply only if any went back). Returns the delays of the nodes that
 /// stay on Xray, by name.
 ///
-/// [reapply] is true when the new deployment runs, false when it failed and
-/// the one that ran before still runs ([reapplyResult]); it throws when what
-/// runs is unknown. The stored engines always end up matching what runs, or,
-/// when that is unknown, the user's choice ([engineAuto]) with every failure
-/// reported ([AutoEngineRollbackError]).
+/// [reapply] answers null when the new deployment runs, why not when it
+/// failed and the one that ran before still runs ([reapplyResult]); it
+/// throws when what runs is unknown, and may throw after the new deployment
+/// was committed (attaching to it failed). So what runs is read from
+/// [serving], the applier's committed deployment (null: unknown), not from
+/// how [reapply] ended. The stored engines always end up matching what runs, or, when that
+/// is unknown, the user's choice ([engineAuto]) with every failure reported
+/// ([AutoEngineRollbackError], [AutoEngineUnknownState]).
 Future<Map<String, int>> tryOnXray(
   Map<String, Node> cands, {
   required Future<void> Function(int id, String engine) setEngine,
-  required Future<bool> Function() reapply,
+  required Future<String?> Function() reapply,
+  required Deployment? Function() serving,
   required Future<int?> Function(String name) delay,
 }) async {
   if (cands.isEmpty) return const {};
   final switched = <Node>[];
-  // Whether the running core has [switched] on Xray (the trial deployment).
-  var trialRuns = false;
+  // The nodes on Xray in each deployment made here, by its applied_configs
+  // row: it counts once the applier serves it, whatever failed after. A
+  // restored deployment keeps its row and what it had on Xray.
+  final before = serving()?.rowId;
+  final onXrayIn = <int, Set<int>>{};
+  Future<String?> deploy(Iterable<Node> onXray) async {
+    final ids = {for (final n in onXray) n.id};
+    try {
+      return await reapply();
+    } finally {
+      final row = serving()?.rowId;
+      if (row != null && row != before) onXrayIn.putIfAbsent(row, () => ids);
+    }
+  }
+
   try {
     for (final n in cands.values) {
       await setEngine(n.id, engineAutoXray);
       switched.add(n);
     }
-    if (!await reapply()) {
+    if (await deploy(switched) != null) {
       // The core still runs them on mihomo.
       for (final n in switched) {
         await setEngine(n.id, engineAuto);
       }
       return const {};
     }
-    trialRuns = true;
     final names = cands.keys.toList();
     final results = await Future.wait([for (final name in names) delay(name)]);
     final ok = <String, int>{};
@@ -74,7 +90,7 @@ Future<Map<String, int>> tryOnXray(
         reverted.add(node);
       }
     }
-    if (reverted.isNotEmpty && !await reapply()) {
+    if (reverted.isNotEmpty && await deploy([for (final n in switched) if (!reverted.contains(n)) n]) != null) {
       // The trial deployment still runs: the stored engines say so.
       for (final n in reverted) {
         await setEngine(n.id, engineAutoXray);
@@ -82,42 +98,47 @@ Future<Map<String, int>> tryOnXray(
     }
     return ok;
   } catch (e, st) {
-    // Back to the auto engine and the core on that; if that cannot be
-    // applied either, the stored engines follow what still runs. Whatever
-    // fails here is reported with the first failure, never dropped.
+    // Back to the auto engine and the core on that. Then the stored engines
+    // follow the deployment that serves: one made here keeps its nodes on
+    // Xray; any other, or an unknown one, has them on auto. Whatever fails
+    // here is reported with the first failure, never dropped.
     final rollback = <Object>[];
-    Future<void> store(String engine) async {
-      for (final n in switched) {
-        try {
-          await setEngine(n.id, engine);
-        } catch (r) {
-          rollback.add(r);
-        }
+    Future<void> store(Node n, String engine) async {
+      try {
+        await setEngine(n.id, engine);
+      } catch (r) {
+        rollback.add(r);
       }
     }
 
-    await store(engineAuto);
+    for (final n in switched) {
+      await store(n, engineAuto);
+    }
     try {
-      if (!await reapply()) {
-        rollback.add(StateError(tr('改回自动后重新应用没有成功')));
-        if (trialRuns) await store(engineAutoXray);
+      if (await deploy(const []) case final failure?) {
+        rollback.add(StateError(tr('改回自动后重新应用没有成功：{0}', [failure])));
       }
     } catch (r) {
       rollback.add(r);
+    }
+    final onXray = onXrayIn[serving()?.rowId] ?? const {};
+    for (final n in switched) {
+      if (onXray.contains(n.id)) await store(n, engineAutoXray);
     }
     if (rollback.isEmpty) rethrow;
     Error.throwWithStackTrace(AutoEngineRollbackError(e, rollback), st);
   }
 }
 
-/// [tryOnXray]'s `reapply` result for a re-apply that returned [ok] and left
-/// [recovery]: true applied; false failed and the deployment that ran
-/// before still runs (the core was not touched, or it was put back). Throws
-/// [AutoEngineUnknownState] when it could not be put back.
-bool reapplyResult(bool ok, RecoveryResult? recovery, String? error) {
-  if (ok) return true;
+/// [tryOnXray]'s `reapply` result for a re-apply that returned [ok] with
+/// [error] and left [recovery]: null applied; the error when it failed and
+/// the deployment that ran before still runs (the core was not touched, or
+/// it was put back). Throws [AutoEngineUnknownState] when it could not be
+/// put back.
+String? reapplyResult(bool ok, RecoveryResult? recovery, String? error) {
+  if (ok) return null;
   if (recovery != null && !recovery.restored) throw AutoEngineUnknownState(error, recovery.error);
-  return false;
+  return error ?? tr('重新应用没有成功');
 }
 
 /// A re-apply failed and what the core runs now cannot be confirmed.

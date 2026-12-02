@@ -149,7 +149,8 @@ class EngineIssue {
         n == null
             ? tr('Xray 插件的本机端口 {0} 无法监听（可能被其他程序占用）', [resource])
             : tr('节点「{0}」的 Xray 本机端口 {1} 无法监听（可能被其他程序占用）', [n, resource]),
-      EngineIssueCode.outboundInvalid => tr('Xray 插件检查配置没有通过'),
+      EngineIssueCode.outboundInvalid =>
+        n == null ? tr('Xray 插件检查整个 Xray 配置没有通过（Xray 没有指出是哪个节点）') : tr('节点「{0}」的 Xray 出站没有通过 Xray 插件的检查', [n]),
     };
   }
 
@@ -164,6 +165,7 @@ class EngineIssue {
     EngineIssueCode.pluginMissing when nodeId != null => tr('安装带 Xray 插件的版本：只有 Xray 能运行这个节点'),
     EngineIssueCode.pluginMissing => tr('安装带 Xray 插件的版本'),
     EngineIssueCode.localPortUnavailable => tr('再试一次，MimoX 会换一个端口'),
+    EngineIssueCode.outboundInvalid when nodeId != null => tr('检查这个节点的 Xray 参数'),
     EngineIssueCode.outboundInvalid => tr('检查 Xray 节点的参数'),
   };
 
