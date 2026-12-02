@@ -153,6 +153,11 @@ class DeployAttempt {
 
   /// The core was (possibly) changed by this attempt.
   bool get coreTouched => phase != DeployPhase.prepared;
+
+  /// M2-PLAN-01: the semantic plan of the candidate (its runtime bindings
+  /// apart), set when the shadow comparison finishes; null before, or
+  /// with the comparison off.
+  String? planId;
 }
 
 /// What happened when a failed switch tried to put the previous deployment back.

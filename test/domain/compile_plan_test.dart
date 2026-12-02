@@ -1,0 +1,338 @@
+// M2-PLAN-01 (data contract §3, D2: DATA-03, DATA-04): a frozen input
+// compiles to a semantic plan whose id does not move with runtime bindings,
+// keeps every order that matters, and replays a script's recorded output
+// instead of running it again. Pure functions only.
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mimox/domain/compile_plan.dart';
+import 'package:mimox/domain/generator.dart';
+import 'package:mimox/domain/member_ref.dart';
+import 'package:mimox/domain/overrides.dart';
+import 'package:mimox/domain/xray.dart';
+
+GenNode node(int id, String name, {Map<String, Object?>? xray}) => GenNode(
+      id: id,
+      displayName: name,
+      xray: xray,
+      spec: {'name': name, 'type': 'trojan', 'server': 'n$id.example.com', 'port': 443, 'password': 'p$id'},
+    );
+
+const _vless = {
+  'protocol': 'vless',
+  'settings': {
+    'vnext': [
+      {'address': 'x.example.com', 'port': 443, 'users': [{'id': '00000000-0000-0000-0000-000000000000'}]},
+    ],
+  },
+};
+
+/// DATA-03 sample: duplicate display names, an Xray node, nested groups,
+/// DIRECT / REJECT targets, prepended and appended rules.
+GenInput sample(
+        {ManagedSettings managed = const ManagedSettings(),
+        List<String>? rules,
+        Map<String, Object?>? extra,
+        bool withXray = true}) =>
+    GenInput(
+      baseExtra: extra ?? const {'log-level': 'info', 'unified-delay': true},
+      nodes: [node(1, 'HK'), node(2, 'HK'), node(3, 'JP'), node(4, 'XR', xray: withXray ? _vless : null)],
+      groups: [
+        GenGroup(name: 'Auto', spec: const {'type': 'url-test', 'url': 'http://t/', 'interval': 300}, members: const [
+          NodeRef(1),
+          NodeRef(2),
+          NodeRef(3),
+        ]),
+        GenGroup(name: 'Proxy', spec: const {'type': 'select'}, members: const [
+          GroupRef('Auto'),
+          NodeRef(4),
+          BuiltinRef('DIRECT'),
+        ]),
+      ],
+      prependRules: const ['DOMAIN,ads.example.com,REJECT'],
+      rules: rules ?? const ['DOMAIN-SUFFIX,cn,DIRECT', 'GEOIP,CN,DIRECT', 'MATCH,Proxy'],
+      appendRules: const [],
+      managed: managed,
+    );
+
+const _layers = (s: 'static', o: 'override', f: 'final');
+
+Future<FrozenOutcome> compile(FrozenCompile f, {Map<int, XrayEndpoint>? xray, ScriptRunner? script}) =>
+    compileFrozen(f, xray: xray, script: script, staticLayer: _layers.s, overrideLayer: _layers.o, finalLayer: _layers.f);
+
+FrozenCompile freeze(GenInput i, {List<OverrideItem> overrides = const [], String profile = 'P'}) =>
+    FrozenCompile.freeze(i, i.managed).withOverrides(overrides, profile);
+
+Future<SemanticPlan> planFor(FrozenCompile f, {Map<int, XrayEndpoint>? xray, ScriptRunner? script}) async {
+  final out = await compile(f, xray: xray, script: script);
+  expect(out.ok, isTrue, reason: '${out.layer}: ${out.error}');
+  return planOf(out.gen);
+}
+
+OverrideItem merge(int id, String yaml, {int priority = 0}) =>
+    OverrideItem(id: id, name: 'm$id', kind: OverrideKind.merge, content: yaml, priority: priority);
+
+OverrideItem script(int id, String js) => OverrideItem(id: id, name: 's$id', kind: OverrideKind.script, content: js);
+
+Future<ShadowReport> shadow(FrozenCompile f, GenResult? oldGen, ScriptTape tape,
+        {Map<int, XrayEndpoint>? xray, String? oldLayer}) =>
+    shadowCompare(
+        frozen: f,
+        tape: tape,
+        oldGen: oldGen,
+        oldLayer: oldLayer,
+        xray: xray,
+        staticLayer: _layers.s,
+        overrideLayer: _layers.o,
+        finalLayer: _layers.f);
+
+void main() {
+  const lan = ManagedSettings(mixedPort: 7890, allowLan: true, lanUser: 'u', lanPassword: 'secret-1');
+  const xrayA = {4: XrayEndpoint(41001, 'mxaaaa', 'passaaaa')};
+  const xrayB = {4: XrayEndpoint(52002, 'mxbbbb', 'passbbbb')};
+
+  group('D2: one plan for one input', () {
+    test('compiling the same input again gives the same plan id', () async {
+      final a = await planFor(freeze(sample(managed: lan)), xray: xrayA);
+      final b = await planFor(freeze(sample(managed: lan)), xray: xrayA);
+      expect(a.planId, b.planId);
+      expect(a.bindings, b.bindings);
+    });
+
+    test('ports and credentials change: same plan, other bindings, each verified', () async {
+      final a = await planFor(freeze(sample(managed: lan)), xray: xrayA);
+      final b = await planFor(
+          freeze(sample(
+              managed: const ManagedSettings(mixedPort: 17890, allowLan: true, lanUser: 'u', lanPassword: 'secret-2'))),
+          xray: xrayB);
+      expect(b.planId, a.planId);
+      expect(a.bindings['managed.mixed-port'], 7890);
+      expect(b.bindings['managed.mixed-port'], 17890);
+      expect(a.bindings['managed.authentication'], ['u:secret-1']);
+      expect(a.bindings['xray.4.port'], 41001);
+      expect(b.bindings['xray.4.port'], 52002);
+      expect(b.bindings['xray.4.user'], 'mxbbbb');
+      expect(a.unbound, isEmpty);
+      expect(verifyBindings(a.bindings), isEmpty);
+      // The plan text holds none of the binding values.
+      final text = canonicalJson(a.body);
+      for (final secret in ['41001', 'mxaaaa', 'passaaaa', 'secret-1']) {
+        expect(text, isNot(contains(secret)), reason: secret);
+      }
+    });
+
+    test('plan and bindings give back the deployed config exactly', () async {
+      final out = await compile(freeze(sample(managed: lan)), xray: xrayA);
+      final p = planOf(out.gen);
+      final deployed = SemanticPlan.extract(p.materialize(), xrayNodesOf(out.gen));
+      expect(canonicalEquals(p.materialize(), canonical(planOf(out.gen).materialize())), isTrue);
+      expect(deployed.planId, p.planId);
+      // Rebinding is by slot, never by searching the text.
+      final moved = p.materialize({...p.bindings, 'xray.4.port': 52002});
+      final proxy = (moved['proxies'] as List).cast<Map>().singleWhere((x) => x['name'] == 'XR');
+      expect(proxy['port'], 52002);
+      final inbound = ((moved[xrayPluginKey] as Map)['inbounds'] as List).single as Map;
+      expect(inbound['port'], 52002);
+      expect(() => p.materialize(const {}), throwsStateError);
+    });
+
+    test('an override writing managed fields does not change the plan', () async {
+      final plain = await planFor(freeze(sample(managed: lan)), xray: xrayA);
+      final withManaged = await planFor(
+          freeze(sample(managed: lan), overrides: [
+            merge(1, '''
+mixed-port: 1234
+port: 2345
+secret: leaked
+external-controller: 0.0.0.0:9090
+allow-lan: false
+listeners: [{name: x, type: http, port: 3456}]
+x-mimox-xray: {inbounds: []}
+'''),
+          ]),
+          xray: xrayA);
+      expect(withManaged.planId, plain.planId);
+      expect(withManaged.bindings, plain.bindings);
+    });
+
+    test('key order does not matter; rule order does', () async {
+      final a = await planFor(freeze(sample(extra: const {'log-level': 'info', 'unified-delay': true})));
+      final b = await planFor(freeze(sample(extra: const {'unified-delay': true, 'log-level': 'info'})));
+      expect(b.planId, a.planId);
+
+      final swapped = await planFor(freeze(sample(rules: const ['GEOIP,CN,DIRECT', 'DOMAIN-SUFFIX,cn,DIRECT', 'MATCH,Proxy'])));
+      expect(swapped.planId, isNot(a.planId));
+      expect(diffPaths(a.body, swapped.body), ['rules[1]', 'rules[2]']);
+    });
+
+    test('bindings are checked on their own: a shared port is reported', () {
+      expect(verifyBindings({'managed.mixed-port': 7890, 'xray.4.port': 7890, 'xray.4.user': 'u', 'xray.4.pass': 'p'}),
+          ['xray.4.port: same port as managed.mixed-port']);
+      expect(verifyBindings({'managed.mixed-port': 0, 'xray.4.user': ''}),
+          containsAll(['managed.mixed-port: not a port', 'xray.4.user: empty']));
+    });
+  });
+
+  group('DATA-03: fixed sample', () {
+    test('names, ids, order and DIRECT / REJECT targets stay put', () async {
+      final out = await compile(freeze(sample()), xray: xrayA);
+      expect(out.ok, isTrue);
+      expect(out.gen.nameByNodeId, {1: 'HK', 2: 'HK ②', 3: 'JP', 4: 'XR'});
+      final p = planOf(out.gen);
+      expect(p.body['rules'], [
+        'DOMAIN,ads.example.com,REJECT',
+        'DOMAIN-SUFFIX,cn,DIRECT',
+        'GEOIP,CN,DIRECT',
+        'MATCH,Proxy',
+      ]);
+      final groups = (p.body['proxy-groups'] as List).cast<Map>();
+      expect([for (final g in groups) g['name']], ['Auto', 'Proxy']);
+      expect(groups[1]['proxies'], ['Auto', 'XR', 'DIRECT']);
+      expect(groups[0]['proxies'], ['HK', 'HK ②', 'JP']);
+      // The same sample compiled again is the same plan, field for field.
+      final again = planOf((await compile(freeze(sample()), xray: xrayA)).gen);
+      expect(diffPaths(p.body, again.body), isEmpty);
+    });
+
+    test('overrides of the same priority apply in their stored order', () async {
+      final first = merge(1, 'rules-extra: a', priority: 5);
+      final second = merge(2, 'rules-extra: b', priority: 5);
+      final ab = await planFor(freeze(sample(), overrides: [first, second]));
+      final ab2 = await planFor(freeze(sample(), overrides: [first, second]));
+      final ba = await planFor(freeze(sample(), overrides: [second, first]));
+      expect(ab.body['rules-extra'], 'b', reason: 'the later one wins');
+      expect(ab2.planId, ab.planId);
+      expect(ba.body['rules-extra'], 'a');
+      expect(ba.planId, isNot(ab.planId));
+    });
+  });
+
+  group('DATA-04: scripts run once; the shadow replays them', () {
+    test('a script whose output changes every run: shadow compares the recorded run', () async {
+      var runs = 0;
+      Future<ScriptOutcome> real(String js, Map<String, Object?> cfg, String name) async {
+        runs++;
+        return ScriptOutcome(config: {...cfg, 'x-run': runs, 'x-time': DateTime.now().microsecondsSinceEpoch});
+      }
+
+      final f = freeze(sample(withXray: false), overrides: [script(9, 'main')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record(real));
+      expect(old.ok, isTrue, reason: '${old.error}');
+      expect(runs, 1);
+
+      final report = await shadow(f, old.gen, tape);
+      expect(runs, 1, reason: 'the shadow never runs the script');
+      expect(report.agrees, isTrue, reason: '$report');
+      expect(report.scriptsRecorded, 1);
+      expect(report.bindingIndependence, BindingIndependence.proven);
+      expect(report.checkedBindings, ['managed']);
+      expect(report.compatReason, isNull, reason: 'no Xray node: the script cannot see a binding');
+    });
+
+    test('a script that copies the Xray local port elsewhere stays on the compatible path', () async {
+      Future<ScriptOutcome> real(String js, Map<String, Object?> cfg, String name) async {
+        final xr = (cfg['proxies'] as List).cast<Map>().singleWhere((p) => p['name'] == 'XR');
+        return ScriptOutcome(config: {...cfg, 'x-copied-port': xr['port']});
+      }
+
+      final f = freeze(sample(managed: lan), overrides: [script(9, 'main')]);
+      final tape = ScriptTape();
+      final old = await compile(f, xray: xrayA, script: tape.record(real));
+      expect(old.ok, isTrue);
+      final report = await shadow(f, old.gen, tape, xray: xrayA);
+      expect(report.compatReason, contains('Xray local endpoints'));
+      expect(report.checkedBindings, ['managed'], reason: 'Xray endpoints are not rebound');
+      expect(report.samePlan, isTrue, reason: 'the same recorded output on both sides');
+      expect(report.agrees, isTrue, reason: '$report');
+      // The copied value is part of the plan: rebinding would not reach it.
+      expect(planOf(old.gen).body['x-copied-port'], 41001);
+    });
+
+    test('a shadow input the recorded run never saw is reported, not run', () async {
+      final f = freeze(sample(), overrides: [script(9, 'main')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record((js, cfg, n) async => ScriptOutcome(config: cfg)));
+      final other = freeze(sample(rules: const ['MATCH,DIRECT']), overrides: [script(9, 'main')]);
+      final report = await shadow(other, old.gen, tape);
+      expect(report.agrees, isFalse);
+      expect(report.error, contains('TapeMiss'));
+    });
+
+    test('a script that fails fails the same way on both sides', () async {
+      final f = freeze(sample(), overrides: [script(9, 'main')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record((js, cfg, n) async => const ScriptOutcome(error: 'boom')));
+      expect(old.layer, _layers.o);
+      final report = await shadow(f, old.gen, tape, oldLayer: old.layer);
+      expect(report.agrees, isTrue, reason: '$report');
+      expect(report.newLayer, _layers.o);
+    });
+  });
+
+  group('shadow comparison finds what it should', () {
+    test('an input changed after freezing shows up as plan paths', () async {
+      final f = freeze(sample());
+      final oldGen = (await compile(freeze(sample(rules: const ['MATCH,DIRECT'])))).gen;
+      final report = await shadow(f, oldGen, ScriptTape());
+      expect(report.agrees, isFalse);
+      expect(report.differences, isNotEmpty);
+      expect(report.differences.first, startsWith('rules'));
+    });
+
+    test('an override that moves the Xray proxy leaves its binding unbound and dependent', () async {
+      // Every proxy kept, but the Xray one now points at 127.0.0.2 with its
+      // port and account written out literally.
+      final base = await compile(freeze(sample(managed: lan)), xray: xrayA);
+      final proxies = [
+        for (final p in (base.gen.config['proxies'] as List).cast<Map>())
+          p['name'] == 'XR' ? {...p, 'server': '127.0.0.2'} : p,
+      ];
+      final f = freeze(sample(managed: lan), overrides: [merge(3, jsonEncode({'proxies': proxies}))]);
+      final old = await compile(f, xray: xrayA);
+      expect(old.ok, isTrue, reason: '${old.error}');
+      final report = await shadow(f, old.gen, ScriptTape(), xray: xrayA);
+      expect(report.unbound, [contains('xray.4')]);
+      expect(report.bindingIndependence, BindingIndependence.dependent);
+      expect(report.agrees, isFalse);
+      expect('$report', contains('plan depends on bindings'));
+    });
+
+    test('the comparison runs on another isolate with the same result', () async {
+      Future<ScriptOutcome> real(String js, Map<String, Object?> cfg, String name) async =>
+          ScriptOutcome(config: {...cfg, 'x-script': 1});
+      final f = freeze(sample(managed: lan), overrides: [script(9, 'main')]);
+      final tape = ScriptTape();
+      final old = await compile(f, xray: xrayA, script: tape.record(real));
+      final job = ShadowJob(
+          frozen: f,
+          tape: tape,
+          oldGen: old.gen,
+          oldLayer: null,
+          xray: xrayA,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f);
+      final here = await job.run();
+      final there = await job.runIsolated();
+      expect(there.error, isNull);
+      expect(there.agrees, isTrue, reason: '$there');
+      expect(there.oldPlanId, here.oldPlanId);
+      expect(there.inputDigest, here.inputDigest);
+    });
+
+    test('the frozen input is a copy: later edits to the old objects do not reach it', () async {
+      final spec = <String, Object?>{'name': 'A', 'type': 'trojan', 'server': 'a.example.com', 'port': 443, 'password': 'p'};
+      final input = GenInput(
+        nodes: [GenNode(id: 1, displayName: 'A', spec: spec)],
+        groups: [GenGroup(name: 'P', spec: const {'type': 'select'}, members: const [NodeRef(1)])],
+        rules: const ['MATCH,P'],
+      );
+      final f = FrozenCompile.freeze(input, input.managed);
+      final before = f.digest;
+      spec['server'] = 'changed.example.com';
+      expect(f.digest, before);
+      expect(f.input.nodes.single.spec['server'], 'a.example.com');
+    });
+  });
+}

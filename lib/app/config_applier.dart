@@ -11,6 +11,7 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
+import '../domain/compile_plan.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
@@ -35,6 +36,11 @@ class ApplyOutcome {
 
   /// console.log output of script overrides, by override id.
   final Map<int, List<String>> scriptLogs;
+
+  /// M2-PLAN-01: how a shadow compile of the frozen input compares, once it
+  /// finishes on another isolate (null when shadow comparison is off).
+  /// Never changes what is deployed, nor delays it.
+  Future<ShadowReport>? shadow;
 
   final bool ok;
 
@@ -74,6 +80,21 @@ class ConfigApplier {
 
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
+
+  /// M2-PLAN-01: every build also compiles a frozen copy of its input,
+  /// replaying the scripts' recorded output, and compares the plans
+  /// ([lastShadow]). Turning it off is the slice's rollback; the old path
+  /// deploys either way.
+  bool shadowPlans = true;
+
+  /// The comparison of the last build that compared, once it finished
+  /// (null while it runs, or with [shadowPlans] off).
+  ShadowReport? lastShadow;
+  Future<ShadowReport?>? _shadowLatest;
+  int _shadowSeq = 0;
+
+  /// Completes when the latest build's comparison has finished.
+  Future<ShadowReport?> get shadowSettled => _shadowLatest ?? Future.value(lastShadow);
 
   AppDb get db => repo.db;
 
@@ -125,6 +146,8 @@ class ConfigApplier {
       previous: previous,
       previousLive: previous == null ? const LiveNotApplicable() : await _captureLive(),
     );
+    // Evidence only, from the shadow when it finishes; nothing waits for it.
+    unawaited(built.shadow?.then((r) => attempt.planId = r.oldPlanId));
     lastAttempt = attempt;
     if (!wasRunning && startRequest == null) {
       // dry run: validated but not applied
@@ -256,15 +279,47 @@ class ConfigApplier {
 
   /// Steps ①–⑦ without touching the core: generation, the override layer
   /// (SPEC §3.9 ④) and the static checks. [overrides] replaces the stored
-  /// ones (the override editor's preview).
+  /// ones (the override editor's preview). [compare] false skips the
+  /// M2-PLAN-01 shadow comparison for a build that is never deployed nor
+  /// shown as a preview (only its name mapping is used).
   Future<ApplyOutcome> build(int profileId,
       {ManagedSettings managed = const ManagedSettings(),
       List<OverrideItem>? overrides,
-      bool persistOrphans = false}) async {
+      bool persistOrphans = false,
+      bool compare = true}) async {
     final input = await repo.buildGenInput(profileId, managed: managed);
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;
+    // M2-PLAN-01: the input as the old path is about to use it.
+    var frozen = shadowPlans && compare ? FrozenCompile.freeze(input, managed) : null;
+    final tape = ScriptTape();
+    Future<ApplyOutcome> done(ApplyOutcome out) async {
+      if (!compare) return out;
+      final seq = ++_shadowSeq;
+      lastShadow = null;
+      if (frozen == null) {
+        _shadowLatest = null;
+        return out;
+      }
+      final report = ShadowJob(
+        frozen: frozen,
+        tape: tape,
+        oldGen: out.gen,
+        oldLayer: out.ok ? null : out.layer,
+        xray: xray,
+        staticLayer: tr('静态检查'),
+        overrideLayer: tr('覆写'),
+        finalLayer: tr('覆写后检查'),
+      ).runIsolated();
+      out.shadow = report;
+      _shadowLatest = report.then((r) {
+        if (seq == _shadowSeq) lastShadow = r;
+        return r;
+      });
+      return out;
+    }
+
     final gen = generateConfig(input, xrayEndpoints: xray);
     final warnings = [for (final w in gen.warnings) '$w'];
     if (persistOrphans) {
@@ -280,28 +335,33 @@ class ConfigApplier {
           .write(const GroupAdditionsCompanion(orphaned: Value(false)));
     }
     if (!gen.ok) {
-      return ApplyOutcome.fail(tr('静态检查'), gen.errors.map((e) => e.message).join('\n'), gen: gen, warnings: warnings);
+      return done(
+          ApplyOutcome.fail(tr('静态检查'), gen.errors.map((e) => e.message).join('\n'), gen: gen, warnings: warnings));
     }
     final items = overrides ?? await repo.overridesFor(profileId);
-    if (items.isEmpty) return ApplyOutcome.ok(gen, warnings);
+    if (items.isEmpty) return done(ApplyOutcome.ok(gen, warnings));
 
     final profile = await (db.select(db.profiles)..where((p) => p.id.equals(profileId))).getSingle();
+    frozen = frozen?.withOverrides(items, profile.name);
+    Future<ScriptOutcome> runScript(String js, Map<String, Object?> cfg, String name) async {
+      final o = await core.runScript(js, cfg, name);
+      return ScriptOutcome(config: o.config, logs: o.logs, error: o.error);
+    }
+
     OverrideResult res;
     try {
-      res = await applyOverrides(gen.config, items, profileName: profile.name, script: (js, cfg, name) async {
-        final o = await core.runScript(js, cfg, name);
-        return ScriptOutcome(config: o.config, logs: o.logs, error: o.error);
-      });
+      res = await applyOverrides(gen.config, items,
+          profileName: profile.name, script: frozen == null ? runScript : tape.record(runScript));
     } on OverrideError catch (e) {
-      return ApplyOutcome.fail(tr('覆写'), '$e', gen: gen, warnings: warnings);
+      return done(ApplyOutcome.fail(tr('覆写'), '$e', gen: gen, warnings: warnings));
     }
     warnings.addAll(res.notes);
     finalizeConfig(gen, res.config, managed);
     if (!gen.ok) {
-      return ApplyOutcome.fail(tr('覆写后检查'), gen.errors.map((e) => e.message).join('\n'),
-          gen: gen, warnings: warnings, scriptLogs: res.logs);
+      return done(ApplyOutcome.fail(tr('覆写后检查'), gen.errors.map((e) => e.message).join('\n'),
+          gen: gen, warnings: warnings, scriptLogs: res.logs));
     }
-    return ApplyOutcome.ok(gen, warnings, scriptLogs: res.logs);
+    return done(ApplyOutcome.ok(gen, warnings, scriptLogs: res.logs));
   }
 
   Future<void> _setStatus(int id, String status, {String? error}) =>

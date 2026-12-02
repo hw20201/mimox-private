@@ -716,7 +716,7 @@ class AppState extends ChangeNotifier {
         final p = active;
         if (p != null) {
           try {
-            final built = await applier.build(p.id, managed: settings.managed);
+            final built = await applier.build(p.id, managed: settings.managed, compare: false);
             if (built.ok && built.gen != null) {
               gen = built.gen;
               lastWarnings = built.warnings;
@@ -948,7 +948,7 @@ class AppState extends ChangeNotifier {
       return;
     }
     try {
-      final out = await applier.build(p.id, managed: settings.managed);
+      final out = await applier.build(p.id, managed: settings.managed, compare: false);
       final g = out.gen;
       if (!out.ok || g == null || g.yaml == null || api != null) return;
       final y = tryLoadYamlMap(g.yaml!);

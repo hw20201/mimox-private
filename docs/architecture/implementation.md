@@ -12,6 +12,18 @@
 - **入口验收**　让现有配置选择入口驱动上述用例。验证正常切换、失败恢复、恢复也失败、无前态首次启动，以及驱动未就绪但本机代理可用。测试覆盖提交动作与界面投影，数据库状态只是旁证。
 - **完成证据**　提交失败样例、修改后实跑测试结果、跨文件变更清单、一个可复现的失败回执及兼容说明。未具备真实驱动条件时，记录模拟验证范围，将真机／VM 项保留为待验证。
 
+## M2 第一张任务卡　M2-PLAN-01
+
+M2 的范围（D1—D3）拆成三个切片：**M2-PLAN-01** 冻结编译输入与语义计划（D2：DATA-03、DATA-04），**M2-CAT-01** 资料修订与刷新序号（D1：DATA-01、DATA-02），**M2-ENG-01** 后端能力与不可用原因（D3：DATA-05）。本卡只做第一片。
+
+**用户故事**　用户切换或编辑配置时，部署到内核的配置正是对一份冻结输入编译出的结果；同一输入反复编译（端口、凭证变化，覆写里写了受管字段）得到同一个语义计划；有脚本覆写时，预览与部署用的是脚本运行一次的同一份输出。
+
+- **先读**　[配置生效](../../lib/app/config_applier.dart) 的 `build`、[生成器](../../lib/domain/generator.dart) 的 `generateConfig`／`managedLayer`／`finalizeConfig`、[覆写](../../lib/domain/overrides.dart)、[资料契约 §3](data-contract.md)。
+- **实现范围**　旧路径照常生成并部署。在 `build` 中冻结旧路径实际使用的输入（深拷贝与摘要），把脚本的真实输出录下来；影子编译用冻结输入和录下的脚本输出重跑一遍，两边各自抽取语义计划：对象键规范化、列表保持次序，运行绑定（本机端口、局域网认证、Xray 本地端点与账号）按白名单路径换成类型化槽位，得到 `planId` 与单独校验的绑定。比较两边的 `planId`、绑定与「计划＋绑定→配置」的还原；无脚本时再用另一组绑定编译一次，证明计划不依赖绑定；脚本能看到运行绑定时整份配置标为兼容路径，不做重绑定。差异只报告路径，不含值。影子编译与比较在另一个 isolate 上运行，部署不等它；主 isolate 只做冻结（2000 节点、5001 条规则约 8 ms）。比较失败或出错都不影响部署；开关可关闭影子比较。连接时 attach／离线分组的重建不做比较（`compare: false`）。
+- **不做**　不改数据库 schema、不改部署写入者、不替换旧生成器、不改变预览／部署的用户可见结果。
+- **入口验收**　从真实的 `ConfigApplier.build`／`apply` 入口驱动：普通配置、含 Xray 节点、含 visual／merge／script 覆写（脚本只运行一次）、关闭影子比较。DATA-03、DATA-04 的固定样本在纯函数层断言。
+- **完成证据**　影子比较结果（`ShadowReport`）完成后异步写入该次部署尝试的 `planId`；测试列表、实跑结果、跳过项、回退动作（关闭影子比较）。
+
 ## 顺序、门槛与回退
 
 | 阶段 | 交付面及前置 | 合入／放量证据 | 回退动作 |
@@ -59,4 +71,5 @@
 | M1-R3 | 已实现，待用户本机验证 | `core/sysproxy` 在首次写注册表前持久化回执（四个值的原始存在性、类型与字节，MimoX 写入值，阶段 pending/applied/restoring）；跨端口重设保留最早原值，期间被外部改过的值作为新的原值。恢复只写回仍是 MimoX 值的字段，每个字段写前再读一次，写后整组回读；只有 MimoX 改过的值全部被其他程序替换（不再有任何 MimoX 值）才视为外部接管，保留并删除回执（二次审计 P1-01 起；此前 `ProxyServer` 被改走即删除回执，会丢失原 PAC）；MimoX 值与外部值混合时不写任何值、保留回执，首页「部分生效」面板提供「恢复原来的设置／保留现在的设置」。读取被拒绝时不写入、保留回执；旧版备份与非法回执的处理见下行 M1 审计整改。Go 用例 `core/sysproxy/sysproxy_test.go` 15 条（假注册表），Dart 用例 `test/app/sysproxy_ownership_test.dart` 4 条。已加入 CI 包清单。真实 Internet Settings 未在本机改动，按约定由用户验证。 |
 | M1 审计整改 | 已实现，待独立审计 | 针对 046fb74 的审计（P1-01—P1-06、P2-01—P2-03）。**P1-01** 每次部署记录阶段证据（`DeployAttempt`：prepared→coreChanging→loaded→healthy→committed，或 rollingBack→rolledBack/rollbackFailed），内核一旦被触碰就按证据补偿，不再依赖对象身份；`serving` 只在数据库提交后更新。**P1-02** 切换前从 mihomo 读回实际选择（含 url-test 固定），回滚后按它重新选择并对照内核与数据库核实，差异记为 `selectionIssues`，不算完整恢复。**P1-03** 旧版备份不能证明 MimoX 写过哪些值：凡与原值不同的字段一律 `unknown_owner`，不写入、保留备份，Set 也拒绝，直到用户选择「恢复备份里的设置／保留现在的设置」（原代码仅在外部值恰与旧 MimoX 写入值相同时误判，见用例两个子测试）。**P1-04** Set 每个字段写前重读，发现外部修改即停止、把外部值记为原值并撤回已写字段。**P1-05** 请求关闭但仍开启或无法确认的资源（系统代理、TUN 停止未确认）保持 Degraded，Idle 要求全部证实关闭。**P1-06** 断开、退出、恢复备份、内核退出都按回执释放系统代理，不依赖内存端口；部分 Set 失败立即释放，释放失败报告为未知而非关闭；系统代理写入串行化。**P2-01** 注册表按原始类型与字节读写（含终止符、多 NUL、零长度）；读写改用 `NtQueryValueKey`／`NtSetValueKey`，因为实测 `RegSetValueExW` 会在无终止符字符串后恰好为零字节时把终止符一并写入（`TestRegistryStoreWritesNoHiddenTerminator`）。**P2-02** 平台范围：RuntimeFacts 只建模桌面的内核、系统代理和 TUN／进程代理；Android 的 VpnService 状态不在 M1 模型内，属于 M4/R6，Android 上 capture 恒为未请求。**P2-03** 回执严格校验（未知字段、阶段、四个值齐全、类型与长度），非法或未来版本一律 `ErrInvalidReceipt`，不写入、不删除。用例：`core/sysproxy/sysproxy_m1_test.go`、`sysproxy_windows_test.go`（真实注册表，仅在 HKCU\Software 下的临时键）、`test/app/m1_exception_after_core_reload_test.dart`、`m1_rollback_live_selection_test.dart`、`m1_runtime_facts_integrity_test.dart`、`m1_sysproxy_partial_apply_cleanup_test.dart`。CI 补齐 Linux 原生依赖与 Android Gradle wrapper 生成。 |
 | M1 二次审计整改 | 已实现，待独立审计 | 针对 bdba3f2 的审计。**P1-01** 只要还有 MimoX 值就判为冲突（不写、保留回执），只有 MimoX 改过的值全部被替换才视为外部接管；原先 `ProxyServer` 被改即删回执会丢失原 PAC。**P1-02** 回滚的数据库记录（失败行的 failed／rolled_back 与恢复行的 last_good、同配置其他服务行 superseded）在一个事务内完成；失败时 `RecoveryResult` 如实区分「内核已恢复」与 `recordError`，不完整、Degraded，可在面板「重新记录」重试且不动内核。**P1-03** 实时选择捕获明确为不适用／已捕获（含空）／不可用；有正在服务的部署却读不到时，在改动内核前取消切换（fail closed）；若被迫在无捕获下恢复，记为恢复问题，不算完整。**P2-01** 每个已捕获的策略组都核实，缺失、类型变化、成员缺失、被拒绝、回读不一致、固定节点未恢复都以「组：原因」记入 `selectionIssues`；不适用于目标配置的历史选择不算问题。**P2-02** 语义：`RuntimeFacts.systemProxy` 表示 MimoX 自己的接管（契约 §3：Idle 针对本应用持有的资源），另增只读的 `osSystemProxy`（`mimox-core sysproxy observe`：系统当前设置与按回执的归属 none／mimox／external／mixed／unknown）；没有回执不等于系统没有代理；读取失败为未知而非关闭；MimoX 已设置但系统显示的不是它的值或无法读取时，其接管为未知、Degraded。观察只在启动、每次设置／释放／修复后及显式刷新时读取，不持续监视。 |
-| M1 | 完成，待独立审计 | 审计通过前不开始 M2：资料和计划快照（D1—D3）。 |
+| M1 | 审计通过（2026-12-02，第五轮，`2cc4fe2`） | 五轮独立审计的问题均已整改（PR #2）。真实 Windows 系统代理、TUN、服务模式仍由用户在本机／VM 验证。 |
+| M2-PLAN-01 | 待审计（2026-12-02） | `lib/domain/compile_plan.dart`；`test/domain/compile_plan_test.dart`（16）、`test/app/m2_shadow_plan_test.dart`（4）；全量 334 通过、`flutter analyze` 无问题；Go 未改动。回退：`ConfigApplier.shadowPlans = false`。 |
