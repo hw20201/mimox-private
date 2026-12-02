@@ -35,6 +35,11 @@ jobs:
       - name: Go race (sysproxy)
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./sysproxy
+      # The Xray supervisor: Apply, the restart watch and the readiness probe
+      # run on separate goroutines (M2-ENG-01).
+      - name: Go race (engine, xrayplug)
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./engine ./xrayplug
 
   flutter:
     name: Flutter Analyze & Test

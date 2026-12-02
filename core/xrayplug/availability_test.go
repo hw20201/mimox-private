@@ -2,9 +2,11 @@ package xrayplug
 
 // M2-ENG-01 (DATA-05): a missing plugin, a taken port and a failed restore,
 // against a fake Xray: this test binary run as a child (TestMain). It reads
-// the config on stdin like Xray, listens on every inbound and blocks; with an
-// outbound tagged "boom", or MIMOX_FAKE_XRAY=exit, it exits at once instead.
-// No real Xray is involved; TestXrayAcceptance (core/engine) is that check.
+// the config on stdin like Xray, listens on every inbound (answering the
+// SOCKS5 password handshake with the inbound's account) and blocks; with an
+// outbound tagged "boom", or MIMOX_FAKE_XRAY=exit, it exits at once instead;
+// MIMOX_FAKE_XRAY=mute listens without ever answering the handshake. No real
+// Xray is involved; TestXrayAcceptance (core/engine) is that check.
 
 import (
 	"encoding/json"
@@ -14,7 +16,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -55,11 +59,41 @@ func fakeXray(mode string) {
 				if err != nil {
 					return
 				}
-				_ = conn.Close()
+				if mode == "mute" {
+					_ = conn.Close()
+					continue
+				}
+				go socksAuth(conn, in)
 			}
 		}()
 	}
 	select {}
+}
+
+// socksAuth answers the RFC 1928/1929 password handshake for in's account.
+func socksAuth(c net.Conn, in inbound) {
+	defer c.Close()
+	b := make([]byte, 3)
+	if _, err := io.ReadFull(c, b); err != nil {
+		return
+	}
+	_, _ = c.Write([]byte{5, 2})
+	if _, err := io.ReadFull(c, b[:2]); err != nil {
+		return
+	}
+	user := make([]byte, b[1])
+	_, _ = io.ReadFull(c, user)
+	if _, err := io.ReadFull(c, b[:1]); err != nil {
+		return
+	}
+	pass := make([]byte, b[0])
+	_, _ = io.ReadFull(c, pass)
+	a := in.Settings.Accounts[0]
+	ok := byte(1)
+	if string(user) == a.User && string(pass) == a.Pass {
+		ok = 0
+	}
+	_, _ = c.Write([]byte{1, ok})
 }
 
 // fakeBin is this test binary, run as the fake Xray.
@@ -83,9 +117,12 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// pluginConfig is one inbound as the app writes it: socks with a password
+// account (lib/domain/xray.dart xrayPluginConfigWithUdp).
 func pluginConfig(port int, outboundTag string) []byte {
 	return []byte(fmt.Sprintf(`{
-		"inbounds": [{"tag":"in-1","listen":"127.0.0.1","port":%d,"protocol":"socks"}],
+		"inbounds": [{"tag":"in-1","listen":"127.0.0.1","port":%d,"protocol":"socks",
+			"settings":{"auth":"password","accounts":[{"user":"u-1","pass":"p-secret"}]}}],
 		"outbounds": [{"tag":%q,"protocol":"freedom"}]
 	}`, port, outboundTag))
 }
@@ -189,4 +226,112 @@ func TestApplyReportsTheStartAndTheRestoreFailure(t *testing.T) {
 	if s.Running() || s.cfg != nil {
 		t.Fatal("nothing runs; the supervisor must not claim the old config")
 	}
+}
+
+// The old process has exited (and stays down: its restart fails) and another
+// program took its port: that port is no longer the supervisor's own, so it
+// is reported before anything is started.
+func TestApplyDoesNotClaimThePortsOfAnExitedProcess(t *testing.T) {
+	s := newSupervisor(t)
+	bin := fakeBin(t, "listen")
+	port := freePort(t)
+	if err := s.Apply(bin, pluginConfig(port, "out-1")); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	old := s.proc
+	_ = old.cmd.Process.Kill()
+	s.mu.Unlock()
+	<-old.done
+	thief, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("take the old port: %v", err)
+	}
+	defer thief.Close()
+
+	err = s.Apply(bin, pluginConfig(port, "out-2"))
+	var pe *PortUnavailableError
+	if !errors.As(err, &pe) || pe.Addr != thief.Addr().String() {
+		t.Fatalf("got %v, want PortUnavailableError for %s", err, thief.Addr())
+	}
+	if strings.Contains(err.Error(), "fake xray") {
+		t.Fatalf("found before anything was started, got a start failure too: %v", err)
+	}
+}
+
+// The port was free when checked and taken before Xray bound it (the check
+// cannot close that window): the start failure is a port failure, the start
+// error is kept, and the old process is back.
+func TestApplyReportsAPortTakenBetweenTheCheckAndTheStart(t *testing.T) {
+	s := newSupervisor(t)
+	bin := fakeBin(t, "listen")
+	prev := pluginConfig(freePort(t), "out-1")
+	if err := s.Apply(bin, prev); err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	beforeSpawn = func() { takePortAt(t, port) }
+	t.Cleanup(func() { beforeSpawn = func() {} })
+
+	err := s.Apply(bin, pluginConfig(port, "out-2"))
+	var pe *PortUnavailableError
+	if !errors.As(err, &pe) || pe.Addr != fmt.Sprintf("127.0.0.1:%d", port) {
+		t.Fatalf("got %v, want PortUnavailableError for port %d", err, port)
+	}
+	if !strings.Contains(err.Error(), "fake xray:") {
+		t.Fatalf("the start failure must be kept: %v", err)
+	}
+	var re *RestoreError
+	if errors.As(err, &re) || !s.Running() || string(s.cfg) != string(prev) {
+		t.Fatalf("the previous config must be running again (err %v)", err)
+	}
+}
+
+// Another program on the port answering connections is not Xray: without the
+// inbound's password handshake the start is not taken as ready.
+func TestApplyNeedsXrayItselfToAnswer(t *testing.T) {
+	old := ReadyTimeout
+	ReadyTimeout = 700 * time.Millisecond
+	t.Cleanup(func() { ReadyTimeout = old })
+	s := newSupervisor(t)
+	err := s.Apply(fakeBin(t, "mute"), pluginConfig(freePort(t), "out-1"))
+	if err == nil || !strings.Contains(err.Error(), "did not open") {
+		t.Fatalf("a listener that does not answer the handshake must not count as ready, got %v", err)
+	}
+	if s.Running() {
+		t.Fatal("nothing may be left running")
+	}
+}
+
+// With a port taken between check and start and the restore failing too,
+// every failure stays in the chain.
+func TestApplyKeepsThePortTheStartAndTheRestoreFailure(t *testing.T) {
+	s := newSupervisor(t)
+	if err := s.Apply(fakeBin(t, "listen"), pluginConfig(freePort(t), "out-1")); err != nil {
+		t.Fatal(err)
+	}
+	port := freePort(t)
+	beforeSpawn = func() { takePortAt(t, port) }
+	t.Cleanup(func() { beforeSpawn = func() {} })
+
+	err := s.Apply(fakeBin(t, "exit"), pluginConfig(port, "out-2"))
+	var pe *PortUnavailableError
+	var re *RestoreError
+	if !errors.As(err, &pe) || !errors.As(err, &re) || !strings.Contains(err.Error(), "fake xray: boom") {
+		t.Fatalf("want the port, the start and the restore failure, got %v", err)
+	}
+	if s.Running() || s.cfg != nil {
+		t.Fatal("nothing runs; the supervisor must not claim the old config")
+	}
+}
+
+// takePortAt listens on port as another program would, until the test ends.
+func takePortAt(t *testing.T, port int) net.Listener {
+	t.Helper()
+	l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("take port %d: %v", port, err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l
 }

@@ -781,7 +781,6 @@ const en = <String, String>{
   '这个节点只有 Xray 能运行，按 JSON 编辑': 'Only Xray can run this node; edit it as JSON',
   '只改 Xray 运行时用的出站，mihomo 的参数不变': 'Changes only the outbound Xray runs; the mihomo settings stay',
   '运行引擎': 'Engine',
-  'Xray 插件': 'Xray plugin',
   'mihomo 不能运行这个节点，只能由 Xray 插件运行': 'mihomo can\'t run this node; only the Xray plugin can',
   '也让 Xray 能运行它': 'Let Xray run it too',
   '按节点参数生成一份 Xray 出站，之后可以切换引擎': 'Builds an Xray outbound from the node settings; then you can switch engines',
@@ -1475,4 +1474,22 @@ const en = <String, String>{
   '安装带 Xray 插件的版本，或把节点改为 mihomo 运行': 'Install a build with the Xray plugin, or run the node on mihomo',
   '再试一次，MimoX 会换一个端口': 'Try again; MimoX will pick another port',
   '检查 Xray 节点的参数': 'Check the parameters of the Xray nodes',
+  // ---- M2-ENG-01 audit round 1
+  '检查节点': 'node check',
+  '启动前检查': 'preflight',
+  '启动': 'start',
+  '后端：{0}　阶段：{1}': 'Backend: {0}  Stage: {1}',
+  '资源：{0}': 'Resource: {0}',
+  '建议：{0}': 'What to do: {0}',
+  '改回 Xray 支持的参数：现在没有其他后端能运行这个节点':
+      'Change back to parameters Xray supports: no other backend can run this node now',
+  '现在没有后端能运行这个节点：安装带 Xray 插件的版本，再把节点改为 Xray 或自动运行':
+      'No backend can run this node now: install a build with the Xray plugin, then run the node on Xray or automatically',
+  '安装带 Xray 插件的版本：只有 Xray 能运行这个节点': 'Install a build with the Xray plugin: only Xray can run this node',
+  '安装带 Xray 插件的版本': 'Install a build with the Xray plugin',
+  '现在不能运行': 'Cannot run now',
+  '改回自动后重新应用没有成功': 'Applying again after going back to automatic did not succeed',
+  '内核现在运行的配置无法确认：{0}；恢复原来的配置失败：{1}':
+      'What the core runs now cannot be confirmed: {0}; putting the previous config back failed: {1}',
+  '自动换内核没有完成：{0}；改回时也出错：{1}': 'The automatic engine change did not finish: {0}; changing back failed too: {1}',
 };

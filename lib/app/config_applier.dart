@@ -40,6 +40,14 @@ class ApplyOutcome {
   /// the core's.
   List<EngineIssue> get issues => [...?gen?.engineIssues, ?coreIssue];
 
+  /// What the user reads: a coded core failure explained by node name (its
+  /// raw text is the core's and can carry the plugin's own output); any
+  /// other failure as it is (the generator explains its node issues).
+  String? get message => switch (coreIssue) {
+    final i? => i.explain(gen?.nameByNodeId[i.nodeId]),
+    null => error,
+  };
+
   /// Set when a hot reload failed and the previous deployment had to be put
   /// back (runtime contract R1): whether that worked, and why not.
   final RecoveryResult? recovery;
@@ -91,12 +99,12 @@ class ConfigApplier {
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
 
-  /// M2-ENG-01: the core's last word on the Xray plugin. True once its check
-  /// reported the plugin missing; false again once it checked a config with
-  /// Xray nodes. While true, builds place no node on Xray and the auto
-  /// engine does not move nodes there. The plugin is found when the core
-  /// starts, so this holds for the life of the app.
-  bool xrayPluginMissing = false;
+  /// M2-ENG-01: whether the core finds the Xray plugin, as it last said;
+  /// null until a deployment with Xray nodes asked ([build] `askPlugin`).
+  /// While false, builds place no node on Xray and the auto engine does not
+  /// move nodes there.
+  bool? xrayPluginFound;
+  bool get xrayPluginMissing => xrayPluginFound == false;
 
   /// M2-PLAN-01: every build also compiles a frozen copy of its input,
   /// replaying the scripts' recorded output, and compares the plans
@@ -123,6 +131,14 @@ class ConfigApplier {
 
   AppDb get db => repo.db;
 
+  /// Asks the core about the plugin with [xrayPluginProbe]: null when its
+  /// answer is about something else (asked again next time).
+  Future<bool?> _pluginFound() async {
+    final err = await core.validate(xrayPluginProbe);
+    if (err == null) return true;
+    return CoreFailure.parse(err)?.code == EngineIssueCode.pluginMissing ? false : null;
+  }
+
   /// The core's coded failure as a diagnosis. Every code the core reports so
   /// far is the Xray plugin's; a port names its node when one has it.
   EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage) {
@@ -146,38 +162,27 @@ class ConfigApplier {
     List<Map<String, Object?>> extraListeners = const [],
   }) async {
     // ①–⑦ candidate + overrides + static checks
-    var built = await build(profileId, managed: managed, persistOrphans: true, xrayPlugin: !xrayPluginMissing);
+    final built = await build(profileId, managed: managed, persistOrphans: true, askPlugin: true);
     if (!built.ok) return built;
-    // The saved choices travel with the config: the core starts on them
-    // instead of each group's first member (restoreSelections stays as the
-    // check afterwards).
-    Future<String> toCore(GenResult gen) async =>
-        withSelections(withListeners(gen.yaml!, extraListeners), await selectionsFor(profileId, gen));
-    var yaml = await toCore(built.gen!);
-
-    // ⑧ core check
-    var invalid = await core.validate(yaml);
-    var failure = CoreFailure.parse(invalid);
-    if (failure?.code == EngineIssueCode.pluginMissing) {
-      // M2-ENG-01: the config passed and only the Xray plugin is missing.
-      // Built again without it: auto-engine nodes run on mihomo; a node only
-      // Xray runs, or one the user locked to Xray, is refused by name.
-      xrayPluginMissing = true;
-      built = await build(profileId, managed: managed, persistOrphans: true, xrayPlugin: false);
-      if (!built.ok) return built;
-      yaml = await toCore(built.gen!);
-      invalid = await core.validate(yaml);
-      failure = CoreFailure.parse(invalid);
-    } else if (invalid == null && built.gen!.xrayNodeIds.isNotEmpty) {
-      xrayPluginMissing = false;
-    }
     final gen = built.gen!;
     final warnings = built.warnings;
     final logs = built.scriptLogs;
+    // The saved choices travel with the config: the core starts on them
+    // instead of each group's first member (restoreSelections stays as the
+    // check afterwards).
+    final yaml = withSelections(withListeners(gen.yaml!, extraListeners), await selectionsFor(profileId, gen));
+
+    // ⑧ core check
+    final invalid = await core.validate(yaml);
     if (invalid != null) {
+      final failure = CoreFailure.parse(invalid);
+      // The plugin was found and is gone now: this attempt fails by name,
+      // the next one is built without it.
+      if (failure?.code == EngineIssueCode.pluginMissing) xrayPluginFound = false;
       return ApplyOutcome.fail(tr('内核检查'), invalid,
           gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: _coreIssue(failure, EngineStage.preflight));
     }
+    if (gen.xrayNodeIds.isNotEmpty) xrayPluginFound = true;
 
     // record the candidate
     final rel = 'applied/${DateTime.now().millisecondsSinceEpoch}.yaml';
@@ -346,9 +351,16 @@ class ConfigApplier {
       List<OverrideItem>? overrides,
       bool persistOrphans = false,
       bool compare = true,
-      bool? xrayPlugin}) async {
-    final input =
-        await repo.buildGenInput(profileId, managed: managed, xrayPlugin: xrayPlugin ?? !xrayPluginMissing);
+      bool askPlugin = false}) async {
+    var input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: !xrayPluginMissing);
+    if (askPlugin && xrayPluginFound == null && input.nodes.any((n) => n.xray != null)) {
+      // M2-ENG-01: asked before anything below runs (scripts included), so a
+      // missing plugin costs one more input, never a second script run.
+      // Without it auto-engine nodes run on mihomo; a node only Xray runs,
+      // or one the user locked to Xray, is refused by name.
+      xrayPluginFound = await _pluginFound();
+      if (xrayPluginMissing) input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: false);
+    }
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;

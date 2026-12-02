@@ -6,82 +6,23 @@
 // "[plugin_missing] ...", only after the config itself passed. No real Xray
 // runs here; TestXrayAcceptance is that check, recorded separately.
 import 'dart:convert';
-
-import 'package:drift/drift.dart' show OrderingTerm;
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/data/db.dart';
+import 'package:mimox/data/custom_repo.dart';
+import 'package:mimox/data/db.dart' show Node;
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/domain/engine_capability.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/node_builder.dart';
-import 'package:mimox/domain/share_link.dart';
-import 'package:mimox/domain/xray.dart';
-import 'package:mimox/domain/clash_profile.dart' show tryLoadYamlMap;
+import 'package:mimox/domain/overrides.dart' show OverrideKind;
 
 import 'support/m1_fakes.dart';
-
-/// [ScriptedCore] whose check knows whether the Xray plugin is installed.
-class PluginCore extends ScriptedCore {
-  PluginCore(super.mihomo);
-  bool plugin = true;
-  final checked = <String>[];
-
-  @override
-  Future<String?> validate(String configYaml) async {
-    checked.add(configYaml);
-    if (!plugin && configYaml.contains(xrayPluginKey)) {
-      return '[plugin_missing] xray plugin: xray plugin is not installed';
-    }
-    return null;
-  }
-}
-
-const trojanTcp = 'trojan://pw@m.example.com:443?sni=m.example.com&type=tcp#M-trojan';
-const vlessXhttp =
-    'vless://b831381d-6324-4d53-ad4f-8cda48b30811@x.example.com:443?encryption=none&security=tls&sni=x.example.com&type=xhttp&path=%2Fx&mode=auto#X-xhttp';
-const vlessKcp = 'vless://b831381d-6324-4d53-ad4f-8cda48b30811@k.example.com:2053?encryption=none&type=kcp#K-kcp';
-const realityTcp =
-    'vless://b831381d-6324-4d53-ad4f-8cda48b30811@r.example.com:443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=6ba85179e30d4fc2&type=tcp#R-reality';
-
-/// A node both engines can run, as an import stores it.
-NodeInput dual(String link, {String engine = engineAuto}) =>
-    NodeInput(parseShareLink(link), xray: xrayOutboundFromLink(link), engine: engine);
-
-/// A node only Xray runs (mihomo has no mKCP): no mihomo spec.
-NodeInput xrayOnly(String link, {String engine = engineAuto}) {
-  final out = xrayOutboundFromLink(link);
-  return NodeInput(
-    xraySummary(out, name: 'K-kcp'),
-    xray: out,
-    xrayOnly: true,
-    engine: engine,
-  );
-}
-
-/// A node only mihomo runs (MimoX never puts socks5 on Xray).
-NodeInput mihomoOnly() => NodeInput({'name': 'M-socks', 'type': 'socks5', 'server': 's.example.com', 'port': 1080});
-
-Map<String, Object?> configOf(String yaml) => Map<String, Object?>.from(tryLoadYamlMap(yaml)!);
-
-List<String> proxyNames(String yaml) => [for (final p in (configOf(yaml)['proxies'] as List)) '${(p as Map)['name']}'];
-
-Map<String, Object?> proxyNamed(String yaml, String name) =>
-    Map<String, Object?>.from((configOf(yaml)['proxies'] as List).cast<Map>().singleWhere((p) => p['name'] == name));
-
-/// Everything in the catalog a failed attempt must leave as it was.
-Future<String> catalogSnapshot(AppDb db) async => jsonEncode({
-  'nodes': [
-    for (final n in await (db.select(db.nodes)..orderBy([(n) => OrderingTerm.asc(n.id)])).get())
-      [n.id, n.engine, n.mihomoSpec, n.xrayOutbound, n.userPatch, n.sortOrder],
-  ],
-  'selections': [for (final s in await db.select(db.selections).get()) s.toJson()],
-  'picks': [for (final p in await db.select(db.libraryPicks).get()) p.toJson()],
-});
+import 'support/m2_engine_fakes.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -212,6 +153,62 @@ void main() {
     });
   });
 
+  group('audit P1-04: a refresh never overrides the user\'s engine', () {
+    // The same server and name: first both engines can run it (REALITY
+    // over TCP), then the subscription moves it to mKCP, which only Xray runs.
+    const before = realityTcp;
+    final after = 'vless://b831381d-6324-4d53-ad4f-8cda48b30811@r.example.com:443?encryption=none&type=kcp#R-reality';
+    String body(String link) => base64.encode(utf8.encode('$link\n'));
+
+    Future<(int, int)> subscribed(String engine) async {
+      final sub = await repo.createSubscription(url: 'https://sub.example.com/s', name: 'S');
+      await repo.applySubscriptionContent(sub, FetchResult(body: body(before)));
+      final n = (await repo.nodesOf(sub)).single;
+      await repo.setEngine(n.id, engine);
+      await repo.saveNodeSpec(n.id, {...repo.effectiveSpec(n), 'udp': false});
+      return (sub, n.id);
+    }
+
+    for (final (chosen, kept) in [
+      ('mihomo', 'mihomo'),
+      ('xray', 'xray'),
+      (engineAuto, engineAutoXray),
+      (engineAutoXray, engineAutoXray),
+    ]) {
+      test('$chosen before an Xray-only refresh: $kept after', () async {
+        final (sub, id) = await subscribed(chosen);
+        final patch = (await repo.node(id))!.userPatch;
+        expect(patch, isNotNull);
+
+        await repo.applySubscriptionContent(sub, FetchResult(body: body(after)));
+        final n = (await repo.nodesOf(sub)).single;
+        expect(n.id, id, reason: 'the same node');
+        expect(n.engine, kept);
+        expect(n.userPatch, patch);
+        expect(n.mihomoSpec, isNull, reason: 'mihomo cannot run mKCP');
+        expect(jsonDecode(n.xrayOutbound!)['streamSettings']['network'], 'kcp');
+        final run = engineRun(n);
+        if (chosen == 'mihomo') {
+          expect((run as EngineBlocked).issue.backend, Backend.mihomo, reason: 'refused, not moved');
+          expect(run.issue.action, contains('Xray'));
+        } else {
+          expect(run, isA<OnXray>());
+        }
+      });
+    }
+
+    test('a refresh the core rejects leaves every row as it was', () async {
+      final (sub, _) = await subscribed('mihomo');
+      final snapshot = await catalogSnapshot(f.state.db);
+      core.xrayCheck = '[outbound_invalid] xray plugin: outbound: rejected';
+      await expectLater(
+        repo.applySubscriptionContent(sub, FetchResult(body: body(after))),
+        throwsA(isA<ProfileRejected>()),
+      );
+      expect(await catalogSnapshot(f.state.db), snapshot);
+    });
+  });
+
   group('DATA-05: the Xray plugin is missing', () {
     test('a config without Xray nodes is not affected', () async {
       await library([mihomoOnly()]);
@@ -244,6 +241,44 @@ void main() {
       for (final yaml in core.checked) {
         expect(configOf(yaml)[xrayPluginKey], isNotNull, reason: 'the only config checked still asks for Xray');
       }
+    });
+
+    test('a script override runs once: the plugin is asked about before it', () async {
+      final [x] = await library([dual(vlessXhttp)]);
+      final script = await repo.saveOverride(
+        name: 'count',
+        kind: OverrideKind.script,
+        content: 'function main(c){return c}',
+      );
+      core.plugin = false;
+      await serveA();
+      final runs = core.scriptRuns;
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isTrue, reason: '${out.error}');
+      expect(core.scriptRuns - runs, 1, reason: 'one apply, one real script run');
+      expect(out.scriptLogs[script], ['run ${core.scriptRuns}'], reason: 'its log once');
+      expect(core.checked.first, xrayPluginProbe, reason: 'asked before the build');
+      final deployed = configOf(core.loaded!);
+      expect(deployed['rules'], contains('DOMAIN,script.example.com,DIRECT'));
+      expect(deployed[xrayPluginKey], isNull);
+      expect(proxyNamed(core.loaded!, 'X-xhttp')['type'], 'vless', reason: 'the auto engine fell back to mihomo');
+      expect((await repo.node(x))!.engine, engineAuto);
+      final shadow = (await applier.shadowSettled)!;
+      expect(shadow.scriptsRecorded, 1);
+      expect(shadow.agrees, isTrue, reason: '$shadow');
+      expect(core.scriptRuns - runs, 1, reason: 'the shadow replayed, it did not run the script');
+
+      // Asked once: the next apply does not ask again, nor run the script twice.
+      core.checked.clear();
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
+      expect(core.checked, isNot(contains(xrayPluginProbe)));
+      expect(core.scriptRuns - runs, 2);
+    });
+
+    test('the probe is the one the core keeps passing (core/engine TestPluginProbe)', () {
+      final go = File('core/engine/availability_test.go').readAsStringSync();
+      expect(go, contains('const pluginProbe = ${jsonEncode(xrayPluginProbe)}'));
     });
 
     test('auto engine, mihomo able: runs on mihomo; the auto engine stops moving nodes to Xray', () async {
@@ -321,6 +356,78 @@ void main() {
       expect(xrayRetryCandidates(['R-reality'], byName, {}, xrayPluginMissing: true), isEmpty);
     });
 
+    group('audit P2-03: the stored engine matches what runs', () {
+      late int r;
+      late Map<String, Node> cands;
+
+      Future<bool> reapply() async {
+        final out = await applier.apply(lib, managed: f.state.settings.managed);
+        return reapplyResult(out.ok, out.recovery, out.error);
+      }
+
+      /// The node is stored on Xray exactly when the running config has it there.
+      Future<void> matches() async {
+        final engine = (await repo.node(r))!.engine;
+        final onXray = proxyNamed(core.loaded!, 'R-reality')['server'] == '127.0.0.1';
+        expect(onXray, engine == engineAutoXray, reason: 'stored $engine');
+      }
+
+      setUp(() async {
+        [r] = await library([dual(realityTcp)]);
+        cands = {'R-reality': (await repo.node(r))!};
+        await serveA();
+        expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
+        await matches();
+      });
+
+      test('the trial cannot be applied (the core untouched): false, back to auto', () async {
+        core.xrayCheck = '[outbound_invalid] xray plugin: outbound: rejected';
+        final ok = await tryOnXray(cands, setEngine: repo.setEngine, reapply: reapply, delay: (_) async => 99);
+        expect(ok, isEmpty);
+        expect((await repo.node(r))!.engine, engineAuto);
+        await matches();
+      });
+
+      test('on Xray, the test fails, going back fails and the trial is restored: stored on Xray', () async {
+        final ok = await tryOnXray(
+          cands,
+          setEngine: repo.setEngine,
+          reapply: reapply,
+          delay: (_) async {
+            core.failReloads = 1; // the reload back to mihomo; the restore works
+            return null;
+          },
+        );
+        expect(ok, isEmpty);
+        expect(applier.lastAttempt?.recovery?.restored, isTrue);
+        expect((await repo.node(r))!.engine, engineAutoXray, reason: 'the trial deployment runs');
+        await matches();
+      });
+
+      test('going back fails and so does every restore: unknown, both failures kept, nothing guessed', () async {
+        Object? thrown;
+        try {
+          await tryOnXray(
+            cands,
+            setEngine: repo.setEngine,
+            reapply: reapply,
+            delay: (_) async {
+              core.failReloads = 4; // back to mihomo and its restore, twice
+              return null;
+            },
+          );
+        } catch (e) {
+          thrown = e;
+        }
+        final err = thrown as AutoEngineRollbackError;
+        expect(err.cause, isA<AutoEngineUnknownState>());
+        expect('${err.cause}', allOf(contains('reload 1 refused'), contains('reload 2 refused')));
+        expect('$err', contains('reload 3 refused'));
+        expect(applier.serving, isNull, reason: 'nothing claims to know what runs');
+        expect((await repo.node(r))!.engine, engineAuto, reason: 'the user\'s choice, not a guess');
+      });
+    });
+
     test('a failed rollback is reported with the failure, never dropped', () async {
       final [r] = await library([dual(realityTcp)]);
       final cands = {'R-reality': (await repo.node(r))!};
@@ -363,6 +470,27 @@ void main() {
           }
         }
       }
+    });
+
+    test('audit P2-02: what to do offers only a backend that can run the node now', () async {
+      final [both, only, mihomoNode] = await library([
+        dual(realityTcp, engine: 'xray'),
+        xrayOnly(vlessKcp, engine: 'mihomo'),
+        NodeInput({...mihomoOnly().spec, 'name': 'M-xray'}, engine: 'xray'),
+      ]);
+      Future<String> action(int id, {bool plugin = true}) async =>
+          (engineRun((await repo.node(id))!, xrayPlugin: plugin) as EngineBlocked).issue.action;
+
+      // Both engines able, the plugin missing: mihomo is offered.
+      expect(await action(both, plugin: false), '安装带 Xray 插件的版本，或把节点改为 mihomo 运行');
+      // Only Xray able: never mihomo; with the plugin missing, nothing runs it.
+      expect(await action(only), '把节点改为 Xray 或自动运行');
+      expect(await action(only, plugin: false), '现在没有后端能运行这个节点：安装带 Xray 插件的版本，再把节点改为 Xray 或自动运行');
+      // Locked to Xray, only mihomo able: mihomo is offered.
+      expect(await action(mihomoNode), '把节点改为 mihomo 或自动运行，或改回 Xray 支持的参数');
+      // An Xray-only node with the plugin missing on the auto engine.
+      await repo.setEngine(only, engineAuto);
+      expect(await action(only, plugin: false), '安装带 Xray 插件的版本：只有 Xray 能运行这个节点');
     });
 
     test('the core\'s code is read from its prefix only', () {

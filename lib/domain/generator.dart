@@ -223,7 +223,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
     r.nameByNodeId[n.id] = name;
     r.nodeIdByName[name] = n.id;
     if (n.unavailable case final issue?) {
-      r.errors.add(GenIssue(tr('托管层'), '${issue.describe(name)}。${issue.action}'));
+      r.errors.add(GenIssue(tr('托管层'), issue.explain(name)));
       r.engineIssues.add(issue);
       continue;
     }

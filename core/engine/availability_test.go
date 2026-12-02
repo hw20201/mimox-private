@@ -80,3 +80,22 @@ func TestCodedFailures(t *testing.T) {
 		t.Fatal("an unknown failure keeps no code")
 	}
 }
+
+// The app asks whether the plugin is there with this config (Dart
+// xrayPluginProbe in lib/domain/engine_capability.dart, the same text): it
+// must pass every other check, so the only answer it can get without the
+// plugin is CodePluginMissing, and with the plugin none.
+const pluginProbe = "mode: rule\nrules:\n  - MATCH,DIRECT\nx-mimox-xray: {}\n"
+
+func TestPluginProbe(t *testing.T) {
+	dir := t.TempDir()
+	err := ValidateWithXray(dir, filepath.Join(dir, "xray-not-here"), []byte(pluginProbe))
+	var ce *CodedError
+	if !errors.As(err, &ce) || ce.Code != CodePluginMissing {
+		t.Fatalf("probe without the plugin: got %v, want CodePluginMissing", err)
+	}
+	bin := xrayBin(t) // the real binary from here on
+	if err := ValidateWithXray(dir, bin, []byte(pluginProbe)); err != nil {
+		t.Fatalf("probe with the plugin: %v", err)
+	}
+}

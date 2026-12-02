@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -98,8 +99,20 @@ func Extract(configYAML []byte) ([]byte, error) {
 }
 
 type inbound struct {
-	Listen string `json:"listen"`
-	Port   int    `json:"port"`
+	Listen   string `json:"listen"`
+	Port     int    `json:"port"`
+	Settings struct {
+		Accounts []struct {
+			User string `json:"user"`
+			Pass string `json:"pass"`
+		} `json:"accounts"`
+	} `json:"settings"`
+}
+
+// endpoint is one inbound the plugin must open: where, and the socks account
+// that proves the process answering there is this Xray ([endpoint.answers]).
+type endpoint struct {
+	Addr, User, Pass string
 }
 
 // Validate checks the extracted plugin config (loopback-only inbounds,
@@ -108,7 +121,7 @@ func Validate(cfg []byte) error {
 	if len(cfg) == 0 {
 		return nil
 	}
-	if _, err := inboundAddrs(cfg); err != nil {
+	if _, err := endpoints(cfg); err != nil {
 		return err
 	}
 	return validateOutbounds(cfg)
@@ -260,17 +273,17 @@ func validateOutbounds(cfg []byte) error {
 	return nil
 }
 
-// inboundAddrs checks the plugin config and returns the host:port endpoints to
-// wait for. Inbounds must be loopback-only: the plugin never opens anything to
+// endpoints checks the plugin config and returns the inbounds the process must
+// open. Inbounds must be loopback-only: the plugin never opens anything to
 // the LAN.
-func inboundAddrs(cfg []byte) ([]string, error) {
+func endpoints(cfg []byte) ([]endpoint, error) {
 	var c struct {
 		Inbounds []inbound `json:"inbounds"`
 	}
 	if err := json.Unmarshal(cfg, &c); err != nil {
 		return nil, fmt.Errorf("xray config: %w", err)
 	}
-	addrs := make([]string, 0, len(c.Inbounds))
+	eps := make([]endpoint, 0, len(c.Inbounds))
 	for _, in := range c.Inbounds {
 		ip := net.ParseIP(in.Listen)
 		if ip == nil || !ip.IsLoopback() {
@@ -279,9 +292,13 @@ func inboundAddrs(cfg []byte) ([]string, error) {
 		if in.Port <= 0 || in.Port > 65535 {
 			return nil, fmt.Errorf("xray inbound has no port")
 		}
-		addrs = append(addrs, net.JoinHostPort(ip.String(), strconv.Itoa(in.Port)))
+		e := endpoint{Addr: net.JoinHostPort(ip.String(), strconv.Itoa(in.Port))}
+		if len(in.Settings.Accounts) > 0 {
+			e.User, e.Pass = in.Settings.Accounts[0].User, in.Settings.Accounts[0].Pass
+		}
+		eps = append(eps, e)
 	}
-	return addrs, nil
+	return eps, nil
 }
 
 // Supervisor owns at most one Xray process.
@@ -322,7 +339,7 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 		s.cfg = nil
 		return nil
 	}
-	addrs, err := inboundAddrs(cfg)
+	eps, err := endpoints(cfg)
 	if err != nil {
 		return err
 	}
@@ -334,21 +351,33 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 	}
 	hadPrev := s.proc != nil && len(s.cfg) > 0
 	prevBin, prevCfg := s.bin, s.cfg
-	var owned []string
+	var prevEps, held []endpoint
 	if hadPrev {
-		owned, _ = inboundAddrs(prevCfg) // accepted when it was applied
+		prevEps, _ = endpoints(prevCfg) // accepted when it was applied
+		// Only a live process holds its ports: once it has exited another
+		// program may have taken them.
+		if !s.proc.exited() {
+			held = prevEps
+		}
 	}
-	if err := checkListen(addrs, owned); err != nil {
+	if err := checkListen(eps, held); err != nil {
 		return err
 	}
+	beforeSpawn()
 	s.stopLocked()
-	p, err := spawnProcess(bin, cfg, addrs, nil)
+	p, err := spawnProcess(bin, cfg, eps, nil)
 	if err != nil {
+		// The new process is gone. A port it could not have is one another
+		// program took after checkListen: reported as such, with the start
+		// failure kept.
+		if perr := checkListen(eps, nil); perr != nil {
+			err = errors.Join(perr, err)
+		}
 		if hadPrev {
-			restored, rerr := spawnProcess(prevBin, prevCfg, owned, nil)
+			restored, rerr := spawnProcess(prevBin, prevCfg, prevEps, nil)
 			if rerr == nil {
 				s.bin, s.cfg, s.proc = prevBin, prevCfg, restored
-				go s.watch(restored, owned)
+				go s.watch(restored, prevEps)
 				return err
 			}
 			err = errors.Join(err, &RestoreError{Err: rerr})
@@ -357,9 +386,13 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 		return err
 	}
 	s.bin, s.cfg, s.restarts, s.proc = bin, cfg, 0, p
-	go s.watch(p, addrs)
+	go s.watch(p, eps)
 	return nil
 }
+
+// beforeSpawn runs between the port check and the start (tests take a port
+// there).
+var beforeSpawn = func() {}
 
 // Stop ends the plugin process, if any.
 func (s *Supervisor) Stop() {
@@ -417,34 +450,61 @@ func (p *process) exited() bool {
 	}
 }
 
-// checkListen listens once on each addr the current process does not already
-// hold ([owned]) and releases it, so a port another program took since the
-// app chose it is reported before the running process is stopped. Xray could
-// still lose such a port in the moment before it binds; spawnProcess then
-// sees it exit.
-func checkListen(addrs, owned []string) error {
-	held := make(map[string]bool, len(owned))
-	for _, a := range owned {
-		held[a] = true
+// checkListen listens once on each endpoint the running process does not
+// hold ([held]) and releases it, so a port another program took since the
+// app chose it is reported before the running process is stopped. Xray can
+// still lose such a port in the moment before it binds; Apply checks again
+// after a failed start.
+func checkListen(eps, held []endpoint) error {
+	own := make(map[string]bool, len(held))
+	for _, e := range held {
+		own[e.Addr] = true
 	}
-	for _, addr := range addrs {
-		if held[addr] {
+	for _, e := range eps {
+		if own[e.Addr] {
 			continue
 		}
-		l, err := net.Listen("tcp", addr)
+		l, err := net.Listen("tcp", e.Addr)
 		if err != nil {
-			return &PortUnavailableError{Addr: addr, Err: err}
+			return &PortUnavailableError{Addr: e.Addr, Err: err}
 		}
 		_ = l.Close()
 	}
 	return nil
 }
 
-// spawnProcess starts Xray with cfg on stdin and waits for every addr to listen,
-// aborting early if quit is closed. A connection alone is not the proof: the
-// process must still be running once every addr answers, since another
-// program may be the one listening there.
-func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) (*process, error) {
+// answers reports whether this Xray is the one listening at e. A connection
+// alone may be another program's: where the inbound has an account, the
+// SOCKS5 username/password handshake (RFC 1928, 1929) must succeed with it.
+func (e endpoint) answers() bool {
+	c, err := net.DialTimeout("tcp", e.Addr, 300*time.Millisecond)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	if e.User == "" {
+		return true
+	}
+	_ = c.SetDeadline(time.Now().Add(time.Second))
+	var r [2]byte
+	if _, err := c.Write([]byte{5, 1, 2}); err != nil {
+		return false
+	}
+	if _, err := io.ReadFull(c, r[:]); err != nil || r != [2]byte{5, 2} {
+		return false
+	}
+	auth := append([]byte{1, byte(len(e.User))}, e.User...)
+	auth = append(append(auth, byte(len(e.Pass))), e.Pass...)
+	if _, err := c.Write(auth); err != nil {
+		return false
+	}
+	_, err = io.ReadFull(c, r[:])
+	return err == nil && r == [2]byte{1, 0}
+}
+
+// spawnProcess starts Xray with cfg on stdin and waits until it answers on
+// every endpoint ([endpoint.answers]), aborting early if quit is closed.
+func spawnProcess(bin string, cfg []byte, eps []endpoint, quit <-chan struct{}) (*process, error) {
 	cmd := exec.Command(bin, "run", "-config", "stdin:")
 	cmd.Stdin = bytes.NewReader(cfg)
 	tail := &tailBuffer{max: 30}
@@ -463,7 +523,7 @@ func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) 
 	}()
 
 	deadline := time.Now().Add(ReadyTimeout)
-	for _, addr := range addrs {
+	for _, e := range eps {
 		for {
 			select {
 			case <-quit:
@@ -475,15 +535,13 @@ func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) 
 			if p.exited() {
 				return nil, fmt.Errorf("xray exited: %s", p.reason())
 			}
-			c, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
-			if err == nil {
-				c.Close()
+			if e.answers() {
 				break
 			}
 			if time.Now().After(deadline) {
 				_ = cmd.Process.Kill()
 				<-p.done
-				return nil, fmt.Errorf("xray did not open %s in time: %s", addr, p.tail.String())
+				return nil, fmt.Errorf("xray did not open %s in time: %s", e.Addr, p.tail.String())
 			}
 			select {
 			case <-quit:
@@ -497,7 +555,7 @@ func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) 
 	if p.exited() {
 		return nil, fmt.Errorf("xray exited: %s", p.reason())
 	}
-	log.Infoln("[Xray] plugin started (pid %d, %d node(s))", cmd.Process.Pid, len(addrs))
+	log.Infoln("[Xray] plugin started (pid %d, %d node(s))", cmd.Process.Pid, len(eps))
 	return p, nil
 }
 
@@ -511,7 +569,7 @@ func (p *process) reason() string {
 
 // watch restarts the process when it dies on its own, with a back-off that
 // resets once it has stayed up for a while.
-func (s *Supervisor) watch(p *process, addrs []string) {
+func (s *Supervisor) watch(p *process, eps []endpoint) {
 	backoff := 500 * time.Millisecond
 	for {
 		started := time.Now()
@@ -547,7 +605,7 @@ func (s *Supervisor) watch(p *process, addrs []string) {
 			s.mu.Unlock()
 
 			// Spawn outside s.mu so Stop() / Apply() never stall for ReadyTimeout.
-			np, err := spawnProcess(bin, cfg, addrs, p.quit)
+			np, err := spawnProcess(bin, cfg, eps, p.quit)
 			if err != nil {
 				select {
 				case <-p.quit:

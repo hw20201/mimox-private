@@ -22,6 +22,7 @@ import '../data/process_rules_repo.dart';
 import '../data/profile_repo.dart';
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
+import '../domain/engine_capability.dart';
 import '../domain/generator.dart';
 import '../domain/import_analyzer.dart';
 import '../domain/member_ref.dart';
@@ -487,10 +488,12 @@ class AppState extends ChangeNotifier {
     lastWarnings = out.warnings;
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
-      lastError = tr('{0}：{1}', [out.layer, out.error]);
+      lastError = tr('{0}：{1}', [out.layer, out.message]);
+      lastIssues = out.issues;
       lastRecovery = out.recovery;
       return false;
     }
+    lastIssues = const [];
     lastRecovery = null;
     gen = out.gen;
     await _attach();
@@ -1160,7 +1163,7 @@ class AppState extends ChangeNotifier {
       final ok = await tryOnXray(
         cands,
         setEngine: repo.setEngine,
-        reapply: _apply,
+        reapply: () async => reapplyResult(await _apply(), lastRecovery, lastError),
         delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
       );
       delays.addAll(ok);
@@ -1533,6 +1536,10 @@ class AppState extends ChangeNotifier {
   /// The last failed switch's restore attempt while it still describes the
   /// running core; null after a successful apply or a disconnect.
   RecoveryResult? lastRecovery;
+
+  /// M2-ENG-01: the engine diagnoses of the last failed deployment ([lastError]
+  /// shows them explained); empty after one that succeeded.
+  List<EngineIssue> lastIssues = const [];
 
   /// What the app can prove about the core and the takeover resources
   /// (docs/architecture/runtime-contract.md §3). Read-only: the existing

@@ -495,6 +495,13 @@ class ProfileRepo {
       final plan = await _planRefresh(profileId, incoming);
 
       final idByName = <String, int>{};
+      // M2-ENG-01: a node now only Xray can run moves to Xray only when the
+      // user left the engine to MimoX; a manual choice stays, and engineRun
+      // says why it cannot run.
+      final matchedIds = [for (final m in plan.matched.values) m.$1];
+      final engineOf = {
+        for (final n in await (db.select(db.nodes)..where((n) => n.id.isIn(matchedIds))).get()) n.id: n.engine,
+      };
       for (final e in plan.matched.entries) {
         final p = incoming[e.key];
         final fp = fingerprint(p);
@@ -509,7 +516,7 @@ class ProfileRepo {
           mihomoSpec: Value(xo ? null : jsonEncode(p)),
           xrayOutbound: Value(incomingXray[e.key] == null ? null : jsonEncode(incomingXray[e.key])),
           caps: Value(ni.caps),
-          engine: xo ? const Value(engineAutoXray) : const Value.absent(),
+          engine: xo && isAutoChoice(engineOf[id]!) ? const Value(engineAutoXray) : const Value.absent(),
           stale: const Value(false),
           needsReview: const Value(false),
           sortOrder: Value(e.key),
@@ -1378,7 +1385,10 @@ XrayOutbound? xrayOf(Node n) =>
 /// - `mihomo` / `xray`: the user chose.
 const engineAuto = 'auto', engineAutoXray = 'auto:xray';
 
-bool isAutoEngine(Node n) => n.engine.startsWith('auto');
+bool isAutoEngine(Node n) => isAutoChoice(n.engine);
+
+/// An engine value that leaves the choice to MimoX (`auto`, `auto:xray`).
+bool isAutoChoice(String engine) => engine.startsWith('auto');
 
 /// True when the Xray plugin runs this node (SPEC §6.4).
 bool runsOnXray(Node n) => engineRun(n) is OnXray;
@@ -1410,8 +1420,9 @@ class EngineBlocked extends EngineRun {
 EngineRun engineRun(Node n, {bool xrayPlugin = true}) {
   final xray = _xrayForEdits(n);
   final mihomo = n.mihomoSpec != null;
+  final usable = {if (mihomo) Backend.mihomo, if (xray != null && xrayPlugin) Backend.xray};
   EngineBlocked refused(Backend b, EngineIssueCode code, {EngineStage stage = EngineStage.static, String? field}) =>
-      EngineBlocked(EngineIssue(backend: b, stage: stage, code: code, nodeId: n.id, field: field));
+      EngineBlocked(EngineIssue(backend: b, stage: stage, code: code, nodeId: n.id, field: field, usable: usable));
   EngineRun onXray(XrayOutbound x) =>
       xrayPlugin ? OnXray(x) : refused(Backend.xray, EngineIssueCode.pluginMissing, stage: EngineStage.preflight);
   switch (n.engine) {

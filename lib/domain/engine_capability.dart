@@ -71,7 +71,13 @@ enum EngineStage {
   preflight,
 
   /// While the core starts or reloads it.
-  start,
+  start;
+
+  String get label => switch (this) {
+    EngineStage.static => tr('检查节点'),
+    EngineStage.preflight => tr('启动前检查'),
+    EngineStage.start => tr('启动'),
+  };
 }
 
 /// Stable codes: a code keeps its meaning across versions. The ones the
@@ -104,6 +110,7 @@ class EngineIssue {
     this.nodeId,
     this.resource,
     this.field,
+    this.usable = const {},
   });
 
   final Backend backend;
@@ -118,6 +125,11 @@ class EngineIssue {
 
   /// The node field (path) that makes the backend refuse ("dialer-proxy").
   final String? field;
+
+  /// The backends that can run the node now (its static capability, with
+  /// the plugin left out when it is missing): what [action] may suggest.
+  /// Empty for a failure that is not about one node.
+  final Set<Backend> usable;
 
   /// Whether trying again without changing anything can succeed: a port can
   /// be free again (the app picks a new one); everything else needs the user.
@@ -141,20 +153,39 @@ class EngineIssue {
     };
   }
 
-  /// What the user can do about it.
+  /// What the user can do about it: only a backend in [usable] is offered.
   String get action => switch (code) {
-    EngineIssueCode.engineUnsupported when backend == Backend.xray => tr('把节点改为 mihomo 或自动运行，或改回 Xray 支持的参数'),
-    EngineIssueCode.engineUnsupported => tr('把节点改为 Xray 或自动运行'),
-    EngineIssueCode.pluginMissing => tr('安装带 Xray 插件的版本，或把节点改为 mihomo 运行'),
+    EngineIssueCode.engineUnsupported when backend == Backend.xray =>
+      usable.contains(Backend.mihomo) ? tr('把节点改为 mihomo 或自动运行，或改回 Xray 支持的参数') : tr('改回 Xray 支持的参数：现在没有其他后端能运行这个节点'),
+    // Locked to mihomo: Xray can run it, or could once the plugin is there.
+    EngineIssueCode.engineUnsupported =>
+      usable.contains(Backend.xray) ? tr('把节点改为 Xray 或自动运行') : tr('现在没有后端能运行这个节点：安装带 Xray 插件的版本，再把节点改为 Xray 或自动运行'),
+    EngineIssueCode.pluginMissing when usable.contains(Backend.mihomo) => tr('安装带 Xray 插件的版本，或把节点改为 mihomo 运行'),
+    EngineIssueCode.pluginMissing when nodeId != null => tr('安装带 Xray 插件的版本：只有 Xray 能运行这个节点'),
+    EngineIssueCode.pluginMissing => tr('安装带 Xray 插件的版本'),
     EngineIssueCode.localPortUnavailable => tr('再试一次，MimoX 会换一个端口'),
     EngineIssueCode.outboundInvalid => tr('检查 Xray 节点的参数'),
   };
+
+  /// Everything the user needs, one line each: what failed (on which node or
+  /// resource), on which backend and where, and what to do.
+  String explain([String? node]) => [
+    describe(node),
+    tr('后端：{0}　阶段：{1}', [backend.label, stage.label]),
+    if (resource != null) tr('资源：{0}', [resource]),
+    tr('建议：{0}', [action]),
+  ].join('\n');
 
   @override
   String toString() =>
       '${code.code}(${backend.name}, ${stage.name}${nodeId == null ? '' : ', node $nodeId'}'
       '${resource == null ? '' : ', $resource'}${field == null ? '' : ', $field'})';
 }
+
+/// A config that passes every check of the core's preflight except the
+/// one for the Xray plugin, which it needs: the core answers `[plugin_missing]`
+/// exactly when the plugin is not there (core/engine TestPluginProbe).
+const xrayPluginProbe = 'mode: rule\nrules:\n  - MATCH,DIRECT\nx-mimox-xray: {}\n';
 
 /// The code (and its one parameter) the core put in front of an error text:
 /// "[code] ..." or "[code resource] ..." (core/engine CodedError). An error
