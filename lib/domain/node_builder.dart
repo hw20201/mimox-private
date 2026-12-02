@@ -332,6 +332,24 @@ class NodeDraft {
   bool get mihomoOk => mihomoBlocker == null;
   bool get xrayOk => xrayBlocker == null;
 
+  /// Why [engine] ('mihomo' / 'xray'; null: let MimoX choose) cannot run
+  /// this draft, or null. A choice the parameters no longer allow stays the
+  /// user's: it is reported, never swapped for another engine (M2-ENG-01).
+  String? blockerFor(String? engine) => switch (engine) {
+    'mihomo' => mihomoBlocker,
+    'xray' => xrayBlocker,
+    _ => null,
+  };
+
+  /// The first reason this draft cannot be saved to run on [engine].
+  String? problemFor(String? engine) => problem ?? blockerFor(engine);
+
+  /// `nodes.engine` for a draft saved with [engine]: no choice, or the
+  /// recommended one, stays on the auto engine (F-PRX-12); another choice is
+  /// the user's lock. Only for a draft [problemFor] accepts.
+  String engineToSave(String? engine) =>
+      engine == null || engine == recommended ? 'auto' : engine;
+
   /// The engine MimoX recommends (F-PRX-12, same rule as the auto engine).
   String get recommended {
     if (!mihomoOk) return 'xray';

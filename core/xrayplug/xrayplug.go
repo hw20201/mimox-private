@@ -35,6 +35,44 @@ const Key = "x-mimox-xray"
 // ErrNoBinary means the build has no Xray plugin.
 var ErrNoBinary = errors.New("xray plugin is not installed")
 
+// ErrOutboundInvalid means the Xray binary rejected the config (`xray run -test`).
+var ErrOutboundInvalid = errors.New("xray rejected the config")
+
+// PortUnavailableError means a loopback port a new inbound needs cannot be
+// listened on (another program holds it, or the OS refuses it).
+type PortUnavailableError struct {
+	Addr string
+	Err  error
+}
+
+func (e *PortUnavailableError) Error() string {
+	return fmt.Sprintf("xray inbound %s cannot listen: %v", e.Addr, e.Err)
+}
+
+func (e *PortUnavailableError) Unwrap() error { return e.Err }
+
+// RestoreError is the failure to bring the previous config back after a new
+// one failed to start; it is joined to that first failure, never replaces it.
+type RestoreError struct{ Err error }
+
+func (e *RestoreError) Error() string {
+	return "restoring the previous xray config failed: " + e.Err.Error()
+}
+
+func (e *RestoreError) Unwrap() error { return e.Err }
+
+// locate checks that the plugin binary exists: the one rule Apply and the
+// preflight share.
+func locate(bin string) error {
+	if bin == "" {
+		return ErrNoBinary
+	}
+	if _, err := os.Stat(bin); err != nil {
+		return fmt.Errorf("%w (%s)", ErrNoBinary, bin)
+	}
+	return nil
+}
+
 // ReadyTimeout bounds how long Apply waits for every inbound to listen.
 var ReadyTimeout = 8 * time.Second
 
@@ -76,8 +114,10 @@ func Validate(cfg []byte) error {
 	return validateOutbounds(cfg)
 }
 
-// ValidateWithBinary additionally runs `xray run -test -config stdin:` when
-// the Xray binary exists on disk so invalid outbounds are caught at preflight.
+// ValidateWithBinary is the preflight of a config that is about to run:
+// the static checks of [Validate] first, then the plugin must exist
+// ([ErrNoBinary]) and accept the config (`xray run -test`,
+// [ErrOutboundInvalid]). A config without Xray nodes needs neither.
 func ValidateWithBinary(bin string, cfg []byte) error {
 	if len(cfg) == 0 {
 		return nil
@@ -85,11 +125,8 @@ func ValidateWithBinary(bin string, cfg []byte) error {
 	if err := Validate(cfg); err != nil {
 		return err
 	}
-	if bin == "" {
-		return nil
-	}
-	if _, err := os.Stat(bin); err != nil {
-		return nil
+	if err := locate(bin); err != nil {
+		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -105,7 +142,7 @@ func ValidateWithBinary(bin string, cfg []byte) error {
 		if msg == "" {
 			msg = err.Error()
 		}
-		return fmt.Errorf("xray test: %s", msg)
+		return fmt.Errorf("%w: %s", ErrOutboundInvalid, msg)
 	}
 	return nil
 }
@@ -259,21 +296,23 @@ type Supervisor struct {
 
 type process struct {
 	cmd  *exec.Cmd
-	done chan struct{}  // closed when the process has exited
-	quit chan struct{}  // closed when we stop it on purpose
-	tail *tailBuffer    // last lines of output, for error messages
-	err  error          // exit error, valid after done
+	done chan struct{} // closed when the process has exited
+	quit chan struct{} // closed when we stop it on purpose
+	tail *tailBuffer   // last lines of output, for error messages
+	err  error         // exit error, valid after done
 }
 
 // Default is the process-wide supervisor the engine uses.
 var Default = &Supervisor{}
 
 // Apply makes the running plugin match cfg (JSON). An empty cfg stops it.
-// Same config and a live process: nothing happens. Otherwise the old process
-// is stopped (its ports may be reused) and a new one must have every inbound
-// listening before Apply returns; if starting the new config fails while an
-// older config was running, the old process is restored so active traffic stays
-// intact (SPEC §3.9).
+// Same config and a live process: nothing happens. Otherwise the ports the
+// new config adds must be free ([PortUnavailableError]; the old process is
+// left running), the old process is stopped (its ports may be reused) and a
+// new one must have every inbound listening before Apply returns; if starting
+// the new config fails while an older config was running, the old process is
+// restored so active traffic stays intact (SPEC §3.9). When that restore
+// fails too, both failures are returned ([RestoreError]).
 func (s *Supervisor) Apply(bin string, cfg []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -290,25 +329,29 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 	if s.proc != nil && bin == s.bin && bytes.Equal(cfg, s.cfg) && !s.proc.exited() {
 		return nil
 	}
-	if bin == "" {
-		return ErrNoBinary
-	}
-	if _, err := os.Stat(bin); err != nil {
-		return fmt.Errorf("%w (%s)", ErrNoBinary, bin)
+	if err := locate(bin); err != nil {
+		return err
 	}
 	hadPrev := s.proc != nil && len(s.cfg) > 0
 	prevBin, prevCfg := s.bin, s.cfg
+	var owned []string
+	if hadPrev {
+		owned, _ = inboundAddrs(prevCfg) // accepted when it was applied
+	}
+	if err := checkListen(addrs, owned); err != nil {
+		return err
+	}
 	s.stopLocked()
 	p, err := spawnProcess(bin, cfg, addrs, nil)
 	if err != nil {
 		if hadPrev {
-			if prevAddrs, perr := inboundAddrs(prevCfg); perr == nil {
-				if restored, rerr := spawnProcess(prevBin, prevCfg, prevAddrs, nil); rerr == nil {
-					s.bin, s.cfg, s.proc = prevBin, prevCfg, restored
-					go s.watch(restored, prevAddrs)
-					return err
-				}
+			restored, rerr := spawnProcess(prevBin, prevCfg, owned, nil)
+			if rerr == nil {
+				s.bin, s.cfg, s.proc = prevBin, prevCfg, restored
+				go s.watch(restored, owned)
+				return err
 			}
+			err = errors.Join(err, &RestoreError{Err: rerr})
 		}
 		s.cfg = nil
 		return err
@@ -374,8 +417,33 @@ func (p *process) exited() bool {
 	}
 }
 
+// checkListen listens once on each addr the current process does not already
+// hold ([owned]) and releases it, so a port another program took since the
+// app chose it is reported before the running process is stopped. Xray could
+// still lose such a port in the moment before it binds; spawnProcess then
+// sees it exit.
+func checkListen(addrs, owned []string) error {
+	held := make(map[string]bool, len(owned))
+	for _, a := range owned {
+		held[a] = true
+	}
+	for _, addr := range addrs {
+		if held[addr] {
+			continue
+		}
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			return &PortUnavailableError{Addr: addr, Err: err}
+		}
+		_ = l.Close()
+	}
+	return nil
+}
+
 // spawnProcess starts Xray with cfg on stdin and waits for every addr to listen,
-// aborting early if quit is closed.
+// aborting early if quit is closed. A connection alone is not the proof: the
+// process must still be running once every addr answers, since another
+// program may be the one listening there.
 func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) (*process, error) {
 	cmd := exec.Command(bin, "run", "-config", "stdin:")
 	cmd.Stdin = bytes.NewReader(cfg)
@@ -425,6 +493,9 @@ func spawnProcess(bin string, cfg []byte, addrs []string, quit <-chan struct{}) 
 			case <-time.After(50 * time.Millisecond):
 			}
 		}
+	}
+	if p.exited() {
+		return nil, fmt.Errorf("xray exited: %s", p.reason())
 	}
 	log.Infoln("[Xray] plugin started (pid %d, %d node(s))", cmd.Process.Pid, len(addrs))
 	return p, nil

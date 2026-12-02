@@ -9,6 +9,7 @@ import '../domain/catalog_ledger.dart';
 
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart';
+import '../domain/engine_capability.dart';
 import '../domain/generator.dart' as gen;
 import '../domain/import_analyzer.dart';
 import '../domain/member_ref.dart';
@@ -615,15 +616,20 @@ class ProfileRepo {
         rawRelPath: Value(rawRel),
       ));
 
-      // ---- SPEC §3.5: the new data must still produce a usable config
-      final candidate = gen.generateConfig(await buildGenInput(profileId));
+      // ---- SPEC §3.5: the new data must still produce a usable config.
+      // A content check (M2-ENG-01): the user's engine choices and whether
+      // the Xray plugin is installed decide the deployment, not the data.
+      final candidate = gen.generateConfig(await buildGenInput(profileId, engineChoice: false));
       if (!candidate.ok) {
         throw ProfileRejected([for (final e in candidate.errors) '$e']);
       }
       final v = validator;
       if (v != null) {
         final err = await v(candidate.yaml!);
-        if (err != null) throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
+        // The core reports a missing plugin only after the config passed.
+        if (err != null && CoreFailure.parse(err)?.code != EngineIssueCode.pluginMissing) {
+          throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
+        }
       }
       report.warnings.addAll(candidate.warnings.map((w) => '$w'));
       });
@@ -722,22 +728,40 @@ class ProfileRepo {
 
   // ================================================================ generation input
 
-  gen.GenNode _genNode(Node n) => gen.GenNode(
-        id: n.id,
-        spec: effectiveSpec(n),
-        displayName: n.remark ?? n.upstreamName,
-        stale: n.stale,
-        xray: xrayToRun(n),
-      );
+  /// [n] as the generator gets it: on mihomo, on the Xray plugin, or
+  /// refused with the reason (M2-ENG-01). [engineChoice] false places it
+  /// where it can run regardless of the user's choice: the content check of
+  /// a subscription refresh asks whether the new data is usable, and an
+  /// engine the user locked is a deployment question.
+  gen.GenNode _genNode(Node n, {required bool xrayPlugin, required bool engineChoice}) {
+    final run = engineRun(engineChoice ? n : n.copyWith(engine: engineAuto), xrayPlugin: xrayPlugin);
+    return gen.GenNode(
+      id: n.id,
+      spec: effectiveSpec(n),
+      displayName: n.remark ?? n.upstreamName,
+      stale: n.stale,
+      xray: run is OnXray ? run.outbound : null,
+      unavailable: run is EngineBlocked ? run.issue : null,
+    );
+  }
 
-  /// The outbound the Xray plugin runs for [n], or null when mihomo runs it.
+  /// The outbound the Xray plugin runs for [n], or null when it does not.
   /// The user's edits to a subscription node apply to Xray too: its outbound
   /// is rebuilt from the edited spec when that fits Xray without loss;
   /// otherwise the subscription's outbound runs as it is.
-  XrayOutbound? xrayToRun(Node n) => runsOnXray(n) ? _xrayForEdits(n) : null;
+  XrayOutbound? xrayToRun(Node n) => switch (engineRun(n)) {
+        OnXray(:final outbound) => outbound,
+        _ => null,
+      };
 
-  /// Assembles layers ① ② ③ of SPEC §3.9 for a profile.
-  Future<gen.GenInput> buildGenInput(int profileId, {gen.ManagedSettings managed = const gen.ManagedSettings()}) async {
+  /// Assembles layers ① ② ③ of SPEC §3.9 for a profile. [xrayPlugin] false:
+  /// the core reported the plugin missing, so no node is placed on it
+  /// ([engineRun]); [engineChoice] see [_genNode].
+  Future<gen.GenInput> buildGenInput(int profileId,
+      {gen.ManagedSettings managed = const gen.ManagedSettings(),
+      bool xrayPlugin = true,
+      bool engineChoice = true}) async {
+    gen.GenNode genNode(Node n) => _genNode(n, xrayPlugin: xrayPlugin, engineChoice: engineChoice);
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     var own = await (db.select(db.nodes)
           ..where((n) => n.ownerProfile.equals(profileId) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))
@@ -788,7 +812,7 @@ class ProfileRepo {
     final included = <Node>[...own, ...extra];
     final includedIds = {for (final n in included) n.id};
     final includedNames = {for (final n in included) n.remark ?? n.upstreamName};
-    var frontier = [for (final n in included) _genNode(n)];
+    var frontier = [for (final n in included) genNode(n)];
     List<Node>? allCandidateNodes;
     while (frontier.isNotEmpty) {
       final wanted = <String>[];
@@ -822,12 +846,12 @@ class ProfileRepo {
           includedIds.add(match.id);
           includedNames.add(match.remark ?? match.upstreamName);
           included.add(match);
-          next.add(_genNode(match));
+          next.add(genNode(match));
         }
       }
       frontier = next;
     }
-    final nodes = [for (final n in included) _genNode(n)];
+    final nodes = [for (final n in included) genNode(n)];
 
     final userRules = await (db.select(db.rules)
           ..where((r) => (r.profileId.equals(profileId) | r.profileId.isNull()) & r.source.equals('user') & r.enabled.equals(true))
@@ -846,7 +870,7 @@ class ProfileRepo {
       if (lender != null) {
         final skel = await lenderSkeleton(lender.id);
         final map = syncMap(skel, await borrowMap(profileId)).map;
-        final out = borrow(skel, [for (final n in own) _genNode(n)], map);
+        final out = borrow(skel, [for (final n in own) genNode(n)], map);
         return gen.GenInput(
           baseExtra: out.extra,
           nodes: nodes,
@@ -866,7 +890,7 @@ class ProfileRepo {
     if (ruleSource != null && ruleSource.startsWith('template:')) {
       final t = parseRuleTemplate(ruleSource);
       // Template groups only cover this profile's own nodes; additions are layered on top.
-      final tpl = buildTemplate(t, [for (final n in own) _genNode(n)]);
+      final tpl = buildTemplate(t, [for (final n in own) genNode(n)]);
       return gen.GenInput(
         nodes: nodes,
         groups: tpl.groups,
@@ -1357,15 +1381,75 @@ const engineAuto = 'auto', engineAutoXray = 'auto:xray';
 bool isAutoEngine(Node n) => n.engine.startsWith('auto');
 
 /// True when the Xray plugin runs this node (SPEC §6.4).
-bool runsOnXray(Node n) {
-  if (n.xrayOutbound == null) return false;
-  if (n.mihomoSpec == null) return true;
-  final byEngine = switch (n.engine) {
-    'xray' || engineAutoXray => true,
-    engineAuto => xrayPreferred(xrayOf(n)!),
-    _ => false,
-  };
-  return byEngine && _xrayForEdits(n) != null;
+bool runsOnXray(Node n) => engineRun(n) is OnXray;
+
+/// How a node runs (M2-ENG-01): on mihomo, on the Xray plugin, or nowhere.
+sealed class EngineRun {
+  const EngineRun();
+}
+
+class OnMihomo extends EngineRun {
+  const OnMihomo();
+}
+
+class OnXray extends EngineRun {
+  const OnXray(this.outbound);
+  final XrayOutbound outbound;
+}
+
+class EngineBlocked extends EngineRun {
+  const EngineBlocked(this.issue);
+  final EngineIssue issue;
+}
+
+/// Where [n] runs. Joins its static capability (a mihomo spec; an Xray
+/// outbound that matches the user's edits, [_xrayForEdits]), the runtime
+/// availability of the plugin ([xrayPlugin] false once the core reported it
+/// missing) and the user's choice. Only the auto engines choose: `mihomo`
+/// and `xray` run there or are refused, never moved to the other engine.
+EngineRun engineRun(Node n, {bool xrayPlugin = true}) {
+  final xray = _xrayForEdits(n);
+  final mihomo = n.mihomoSpec != null;
+  EngineBlocked refused(Backend b, EngineIssueCode code, {EngineStage stage = EngineStage.static, String? field}) =>
+      EngineBlocked(EngineIssue(backend: b, stage: stage, code: code, nodeId: n.id, field: field));
+  EngineRun onXray(XrayOutbound x) =>
+      xrayPlugin ? OnXray(x) : refused(Backend.xray, EngineIssueCode.pluginMissing, stage: EngineStage.preflight);
+  switch (n.engine) {
+    case 'mihomo':
+      return mihomo ? const OnMihomo() : refused(Backend.mihomo, EngineIssueCode.engineUnsupported);
+    case 'xray':
+      return xray == null
+          ? refused(Backend.xray, EngineIssueCode.engineUnsupported, field: _xrayRefusedField(n))
+          : onXray(xray);
+  }
+  // auto, auto:xray (an unknown value prefers mihomo, as it always did).
+  if (xray != null) {
+    final prefersXray = switch (n.engine) {
+      engineAutoXray => true,
+      engineAuto => xrayPreferred(xrayOf(n)!),
+      _ => false,
+    };
+    if (!mihomo) return onXray(xray);
+    if (prefersXray && xrayPlugin) return OnXray(xray);
+  }
+  return const OnMihomo();
+}
+
+/// The fields of [n] that keep Xray from running it as edited (a front
+/// proxy, or the edited keys Xray has no counterpart for); null when it
+/// never had an Xray outbound. Field names only, never values.
+String? _xrayRefusedField(Node n) {
+  if (n.xrayOutbound == null || n.mihomoSpec == null) return null;
+  final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
+  final edited = n.userPatch == null
+      ? base
+      : mergePatch(base, Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
+  if (hasDialerProxy(edited)) return 'dialer-proxy';
+  final changed = [
+    for (final k in {...base.keys, ...edited.keys})
+      if (!_xrayNeutralKeys.contains(k) && canonicalJson(base[k]) != canonicalJson(edited[k])) k,
+  ]..sort();
+  return changed.isEmpty ? null : changed.join(', ');
 }
 
 /// Fields Xray has no counterpart for, so changing them keeps an outbound

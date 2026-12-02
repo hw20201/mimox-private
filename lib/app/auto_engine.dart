@@ -3,14 +3,18 @@ import '../data/profile_repo.dart';
 
 /// F-PRX-12 auto engine: of the nodes that just failed a test, the ones
 /// worth retrying on the Xray plugin — on the auto engine, currently run by
-/// mihomo, with an Xray outbound, and not tried within [retryAfter].
+/// mihomo, with an Xray outbound, and not tried within [retryAfter]. None
+/// while the core reports the plugin missing ([xrayPluginMissing]): an
+/// outbound alone does not make Xray able to run it (M2-ENG-01).
 Map<String, Node> xrayRetryCandidates(
   Iterable<String> failed,
   Map<String, Node> nodeByName,
   Map<int, DateTime> triedAt, {
   DateTime? now,
   Duration retryAfter = const Duration(minutes: 30),
+  bool xrayPluginMissing = false,
 }) {
+  if (xrayPluginMissing) return const {};
   final t = now ?? DateTime.now();
   return {
     for (final name in failed)
@@ -68,15 +72,33 @@ Future<Map<String, int>> tryOnXray(
       }
     }
     return ok;
-  } catch (_) {
+  } catch (e, st) {
+    // Put the nodes back on the auto engine and the core on that; whatever
+    // fails here is reported with the first failure, never dropped.
+    final rollback = <Object>[];
     for (final n in switched) {
       try {
         await setEngine(n.id, engineAuto);
-      } catch (_) {}
+      } catch (r) {
+        rollback.add(r);
+      }
     }
     try {
-      await reapply();
-    } catch (_) {}
-    rethrow;
+      if (!await reapply()) rollback.add(StateError('re-apply after the rollback failed'));
+    } catch (r) {
+      rollback.add(r);
+    }
+    if (rollback.isEmpty) rethrow;
+    Error.throwWithStackTrace(AutoEngineRollbackError(e, rollback), st);
   }
+}
+
+/// [tryOnXray] failed, and so did putting the nodes back (M2-ENG-01).
+class AutoEngineRollbackError implements Exception {
+  AutoEngineRollbackError(this.cause, this.rollback);
+  final Object cause;
+  final List<Object> rollback;
+
+  @override
+  String toString() => '$cause; rollback: ${rollback.join('; ')}';
 }

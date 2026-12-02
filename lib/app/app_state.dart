@@ -1149,7 +1149,8 @@ class AppState extends ChangeNotifier {
   Future<void> _autoEngine(List<String> failed) async {
     if (_autoEngineBusy || failed.isEmpty || api == null) return;
     final now = DateTime.now();
-    final cands = xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, now: now);
+    final cands = xrayRetryCandidates(failed, nodeByName, _xrayTriedAt,
+        now: now, xrayPluginMissing: applier.xrayPluginMissing);
     if (cands.isEmpty) return;
     _autoEngineBusy = true;
     try {
@@ -1189,7 +1190,8 @@ class AppState extends ChangeNotifier {
     }
     final n = name == null ? null : nodeByName[name];
     if (n == null) return;
-    final xrayEligible = n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n);
+    final xrayEligible =
+        n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) && !applier.xrayPluginMissing;
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
     final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);

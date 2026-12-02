@@ -1,3 +1,4 @@
+import 'engine_capability.dart';
 import 'clash_profile.dart' show ClashProfile, convertRelayGroups;
 import 'member_ref.dart';
 import 'openvpn.dart';
@@ -9,7 +10,14 @@ import '../l10n/l10n.dart';
 /// A node as the generator sees it: the effective mihomo map (user patch
 /// already applied) plus its permanent id.
 class GenNode {
-  const GenNode({required this.id, required this.spec, required this.displayName, this.stale = false, this.xray});
+  const GenNode({
+    required this.id,
+    required this.spec,
+    required this.displayName,
+    this.stale = false,
+    this.xray,
+    this.unavailable,
+  });
   final int id;
   final ProxyMap spec;
   final String displayName;
@@ -18,6 +26,11 @@ class GenNode {
   /// Set when the Xray plugin runs this node (SPEC §6.4): mihomo then gets a
   /// socks5 proxy of the same name that points at the plugin.
   final XrayOutbound? xray;
+
+  /// Set when no engine may run this node (M2-ENG-01): the config fails with
+  /// this reason instead of running the node somewhere the user did not
+  /// choose (mihomo for a node locked to Xray, a direct connection, ...).
+  final EngineIssue? unavailable;
 }
 
 class GenGroup {
@@ -151,6 +164,9 @@ class GenResult {
   /// Nodes that run on the Xray plugin.
   final xrayNodeIds = <int>{};
 
+  /// Why nodes could not be placed on any engine (each also in [errors]).
+  final engineIssues = <EngineIssue>[];
+
   bool get ok => errors.isEmpty && yaml != null;
 }
 
@@ -206,6 +222,11 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
     taken.add(name);
     r.nameByNodeId[n.id] = name;
     r.nodeIdByName[name] = n.id;
+    if (n.unavailable case final issue?) {
+      r.errors.add(GenIssue(tr('托管层'), '${issue.describe(name)}。${issue.action}'));
+      r.engineIssues.add(issue);
+      continue;
+    }
     final x = n.xray;
     if (x != null && hasDialerProxy(n.spec)) {
       // The plugin dials the server itself; a dialer-proxy set in mihomo would be skipped.

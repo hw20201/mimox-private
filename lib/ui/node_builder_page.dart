@@ -113,15 +113,13 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     d.normalize();
   });
 
-  String get _engineNow {
-    final e = _engine;
-    if (e == 'mihomo' && d.mihomoOk) return e!;
-    if (e == 'xray' && d.xrayOk) return e!;
-    return d.recommended;
-  }
+  /// The user's choice, kept even when the parameters no longer allow it
+  /// (shown with the reason, and not saved until they change one or the
+  /// other); no choice yet: the recommended engine.
+  String get _engineNow => _engine ?? d.recommended;
 
   Future<void> _save() async {
-    final err = d.problem;
+    final err = d.problemFor(_engine);
     if (err != null) {
       setState(() => _showErrors = true);
       snack(context, err);
@@ -129,7 +127,6 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     }
     setState(() => _saving = true);
     try {
-      final engine = _engineNow;
       final s = ref.read(appStateProvider);
       await s.createBuiltNode(
         mihomo: d.toMihomo(),
@@ -137,9 +134,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         name: d.name.trim().isNotEmpty
             ? d.name.trim()
             : '${d.server.trim()}:${d.port}',
-        // The recommended core stays on the auto engine (F-PRX-12); another
-        // choice is the user's and is kept.
-        engine: engine == d.recommended ? 'auto' : engine,
+        engine: d.engineToSave(_engine),
         addToLibrary: _addToLibrary,
       );
       if (!mounted) return;
@@ -665,19 +660,27 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     final m = Mimo.of(context);
     final rec = d.recommended;
     final now = _engineNow;
-    Widget tile(String e, String title, String sub) => RadioListTile<String>(
-      value: e,
-      title: Row(
-        children: [
-          Text(title),
-          if (e == rec) ...[
-            const SizedBox(width: 8),
-            Tag(tr('推荐'), color: Mimo.violet),
+    Widget tile(String e, String title, String sub) {
+      final blocker = d.blockerFor(e);
+      return RadioListTile<String>(
+        value: e,
+        // A blocked engine can stay chosen (and be left), not be picked anew.
+        enabled: blocker == null || e == now,
+        title: Row(
+          children: [
+            Text(title),
+            if (e == rec) ...[
+              const SizedBox(width: 8),
+              Tag(tr('推荐'), color: Mimo.violet),
+            ],
           ],
-        ],
-      ),
-      subtitle: Text(sub),
-    );
+        ),
+        subtitle: Text(
+          blocker ?? sub,
+          style: blocker == null ? null : TextStyle(color: e == now ? m.bad : m.muted),
+        ),
+      );
+    }
     final why = rec == 'xray' && d.mihomoOk
         ? tr('XHTTP 是 Xray 自己的传输方式，用 Xray 运行更可靠')
         : rec == 'mihomo' && d.xrayOk
@@ -689,21 +692,13 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       child: SettingsGroup(
         title: tr('运行内核'),
         children: [
-          if (d.mihomoOk)
-            tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
-          if (d.xrayOk) tile('xray', 'Xray', tr('由 Xray 插件运行，Xray 的新特性最全')),
-          if (why != null || !d.mihomoOk || !d.xrayOk)
+          tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
+          tile('xray', 'Xray', tr('由 Xray 插件运行，Xray 的新特性最全')),
+          if (why != null)
             Container(
               alignment: Alignment.centerLeft,
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              child: Text(
-                [
-                  ?why,
-                  if (!d.mihomoOk) d.mihomoBlocker!,
-                  if (!d.xrayOk && d.mihomoOk) d.xrayBlocker!,
-                ].join('\n'),
-                style: TextStyle(color: m.muted, fontSize: 12.5),
-              ),
+              child: Text(why, style: TextStyle(color: m.muted, fontSize: 12.5)),
             ),
         ],
       ),

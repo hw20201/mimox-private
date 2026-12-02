@@ -1457,4 +1457,22 @@ const en = <String, String>{
   'Windows 系统代理': 'Windows system proxy',
   '无法读取': 'Cannot be read',
   '由其他程序设置': 'Set by another program',
+  // ---- M2-ENG-01 engine diagnoses
+  '节点「{0}」锁定由 Xray 运行，但它没有可用的 Xray 出站': 'Node "{0}" is locked to Xray, but it has no usable Xray outbound',
+  '节点「{0}」锁定由 Xray 运行，但 Xray 不能运行它当前的参数（{1}）':
+      'Node "{0}" is locked to Xray, but Xray cannot run its current parameters ({1})',
+  '节点「{0}」锁定由 {1} 运行，但 {1} 不能运行它': 'Node "{0}" is locked to {1}, but {1} cannot run it',
+  '配置需要 Xray 插件，但本机没有安装': 'The config needs the Xray plugin, which is not installed',
+  '节点「{0}」需要 Xray 插件运行，但本机没有安装': 'Node "{0}" needs the Xray plugin, which is not installed',
+  'Xray 插件的本机端口 {0} 无法监听（可能被其他程序占用）':
+      'The Xray plugin cannot listen on local port {0} (another program may be using it)',
+  '节点「{0}」的 Xray 本机端口 {1} 无法监听（可能被其他程序占用）':
+      'The Xray local port {1} of node "{0}" cannot listen (another program may be using it)',
+  'Xray 插件检查配置没有通过': 'The Xray plugin rejected the config',
+  '把节点改为 mihomo 或自动运行，或改回 Xray 支持的参数':
+      'Run the node on mihomo or automatically, or change back to parameters Xray supports',
+  '把节点改为 Xray 或自动运行': 'Run the node on Xray or automatically',
+  '安装带 Xray 插件的版本，或把节点改为 mihomo 运行': 'Install a build with the Xray plugin, or run the node on mihomo',
+  '再试一次，MimoX 会换一个端口': 'Try again; MimoX will pick another port',
+  '检查 Xray 节点的参数': 'Check the parameters of the Xray nodes',
 };

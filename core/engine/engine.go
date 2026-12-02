@@ -171,9 +171,50 @@ func applyXray(opts Options, configYAML []byte) error {
 		return fmt.Errorf("xray plugin: %w", err)
 	}
 	if err := xrayplug.Default.Apply(opts.XrayBin, x); err != nil {
-		return fmt.Errorf("xray plugin: %w", err)
+		return coded(fmt.Errorf("xray plugin: %w", err))
 	}
 	return nil
+}
+
+// Failure codes the app turns into a diagnosis (lib/domain/engine_capability.dart).
+// They are stable: a code keeps its meaning across versions.
+const (
+	CodePluginMissing   = "plugin_missing"
+	CodePortUnavailable = "local_port_unavailable"
+	CodeOutboundInvalid = "outbound_invalid"
+)
+
+// CodedError carries a failure code across the desktop CLI and the Android
+// JNI, which pass errors on as text: its text starts with "[code] ", or
+// "[code resource] " when it is about one local resource (an address).
+type CodedError struct {
+	Code     string
+	Resource string
+	Err      error
+}
+
+func (e *CodedError) Error() string {
+	head := e.Code
+	if e.Resource != "" {
+		head += " " + e.Resource
+	}
+	return "[" + head + "] " + e.Err.Error()
+}
+
+func (e *CodedError) Unwrap() error { return e.Err }
+
+// coded gives err the code of the first known failure it carries, if any.
+func coded(err error) error {
+	var port *xrayplug.PortUnavailableError
+	switch {
+	case errors.Is(err, xrayplug.ErrNoBinary):
+		return &CodedError{Code: CodePluginMissing, Err: err}
+	case errors.As(err, &port):
+		return &CodedError{Code: CodePortUnavailable, Resource: port.Addr, Err: err}
+	case errors.Is(err, xrayplug.ErrOutboundInvalid):
+		return &CodedError{Code: CodeOutboundInvalid, Err: err}
+	}
+	return err
 }
 
 // Stop shuts down every listener (TUN included) and the controller.
@@ -211,7 +252,9 @@ func Validate(homeDir string, configYAML []byte) error {
 
 // ValidateWithXray is like Validate, but explicitly specifies the Xray binary
 // path (needed on Android where libxray.so lives in nativeLibraryDir rather
-// than next to os.Executable()).
+// than next to os.Executable()). Every static check runs first; the plugin is
+// looked for last, so [CodePluginMissing] means the config itself passed and
+// only the plugin is missing.
 func ValidateWithXray(homeDir, xrayBin string, configYAML []byte) error {
 	mu.Lock()
 	defer mu.Unlock()
@@ -226,6 +269,9 @@ func ValidateWithXray(homeDir, xrayBin string, configYAML []byte) error {
 	if _, err := parse(configYAML); err != nil {
 		return err
 	}
+	if _, err := extractSelections(configYAML); err != nil {
+		return err
+	}
 	x, err := xrayplug.Extract(configYAML)
 	if err != nil {
 		return fmt.Errorf("xray plugin: %w", err)
@@ -234,10 +280,7 @@ func ValidateWithXray(homeDir, xrayBin string, configYAML []byte) error {
 		xrayBin = defaultXrayBin()
 	}
 	if err := xrayplug.ValidateWithBinary(xrayBin, x); err != nil {
-		return fmt.Errorf("xray plugin: %w", err)
-	}
-	if _, err := extractSelections(configYAML); err != nil {
-		return err
+		return coded(fmt.Errorf("xray plugin: %w", err))
 	}
 	return nil
 }

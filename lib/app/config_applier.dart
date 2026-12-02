@@ -11,6 +11,7 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
+import '../domain/engine_capability.dart';
 import '../domain/compile_plan.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
@@ -25,10 +26,19 @@ class ApplyOutcome {
       : ok = true,
         layer = null,
         error = null,
-        recovery = null;
+        recovery = null,
+        coreIssue = null;
   ApplyOutcome.fail(this.layer, this.error,
-      {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.recovery})
+      {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.recovery, this.coreIssue})
       : ok = false;
+
+  /// M2-ENG-01: the coded failure the core reported (a missing plugin, a
+  /// port that cannot listen, a config Xray rejects), as a diagnosis.
+  final EngineIssue? coreIssue;
+
+  /// Every engine diagnosis of this attempt: nodes no engine may run, then
+  /// the core's.
+  List<EngineIssue> get issues => [...?gen?.engineIssues, ?coreIssue];
 
   /// Set when a hot reload failed and the previous deployment had to be put
   /// back (runtime contract R1): whether that worked, and why not.
@@ -81,6 +91,13 @@ class ConfigApplier {
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
 
+  /// M2-ENG-01: the core's last word on the Xray plugin. True once its check
+  /// reported the plugin missing; false again once it checked a config with
+  /// Xray nodes. While true, builds place no node on Xray and the auto
+  /// engine does not move nodes there. The plugin is found when the core
+  /// starts, so this holds for the life of the app.
+  bool xrayPluginMissing = false;
+
   /// M2-PLAN-01: every build also compiles a frozen copy of its input,
   /// replaying the scripts' recorded output, and compares the plans
   /// ([lastShadow]). Turning it off is the slice's rollback; the old path
@@ -106,6 +123,20 @@ class ConfigApplier {
 
   AppDb get db => repo.db;
 
+  /// The core's coded failure as a diagnosis. Every code the core reports so
+  /// far is the Xray plugin's; a port names its node when one has it.
+  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage) {
+    if (f == null) return null;
+    final port = f.code == EngineIssueCode.localPortUnavailable ? int.tryParse(f.resource?.split(':').last ?? '') : null;
+    return EngineIssue(
+      backend: Backend.xray,
+      stage: stage,
+      code: f.code,
+      resource: f.resource,
+      nodeId: port == null ? null : xrayPorts.nodeAt(port),
+    );
+  }
+
   /// [startRequest] builds the platform start request when the core is idle;
   /// when it is null and the core is idle, only steps ①–⑧ run (dry run).
   Future<ApplyOutcome> apply(
@@ -115,19 +146,38 @@ class ConfigApplier {
     List<Map<String, Object?>> extraListeners = const [],
   }) async {
     // ①–⑦ candidate + overrides + static checks
-    final built = await build(profileId, managed: managed, persistOrphans: true);
+    var built = await build(profileId, managed: managed, persistOrphans: true, xrayPlugin: !xrayPluginMissing);
     if (!built.ok) return built;
-    final gen = built.gen!;
-    final warnings = built.warnings;
-    final logs = built.scriptLogs;
     // The saved choices travel with the config: the core starts on them
     // instead of each group's first member (restoreSelections stays as the
     // check afterwards).
-    final yaml = withSelections(withListeners(gen.yaml!, extraListeners), await selectionsFor(profileId, gen));
+    Future<String> toCore(GenResult gen) async =>
+        withSelections(withListeners(gen.yaml!, extraListeners), await selectionsFor(profileId, gen));
+    var yaml = await toCore(built.gen!);
 
     // ⑧ core check
-    final invalid = await core.validate(yaml);
-    if (invalid != null) return ApplyOutcome.fail(tr('内核检查'), invalid, gen: gen, warnings: warnings, scriptLogs: logs);
+    var invalid = await core.validate(yaml);
+    var failure = CoreFailure.parse(invalid);
+    if (failure?.code == EngineIssueCode.pluginMissing) {
+      // M2-ENG-01: the config passed and only the Xray plugin is missing.
+      // Built again without it: auto-engine nodes run on mihomo; a node only
+      // Xray runs, or one the user locked to Xray, is refused by name.
+      xrayPluginMissing = true;
+      built = await build(profileId, managed: managed, persistOrphans: true, xrayPlugin: false);
+      if (!built.ok) return built;
+      yaml = await toCore(built.gen!);
+      invalid = await core.validate(yaml);
+      failure = CoreFailure.parse(invalid);
+    } else if (invalid == null && built.gen!.xrayNodeIds.isNotEmpty) {
+      xrayPluginMissing = false;
+    }
+    final gen = built.gen!;
+    final warnings = built.warnings;
+    final logs = built.scriptLogs;
+    if (invalid != null) {
+      return ApplyOutcome.fail(tr('内核检查'), invalid,
+          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: _coreIssue(failure, EngineStage.preflight));
+    }
 
     // record the candidate
     final rel = 'applied/${DateTime.now().millisecondsSinceEpoch}.yaml';
@@ -231,6 +281,7 @@ class ConfigApplier {
     }
     if (err != null) {
       api?.close();
+      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start);
       if (gen.xrayPlugin != null) xrayPorts.reset();
       if (wasRunning && previous != null) {
         // Whatever the core runs now is unproven until the restore is
@@ -239,7 +290,7 @@ class ConfigApplier {
         _serving = null;
         attempt.recovery = await _restoreFor(attempt, previous, 'failed', err, managed: managed);
         return ApplyOutcome.fail(tr('应用'), err,
-            gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery);
+            gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
       }
       try {
         await _setStatus(rowId, 'failed', error: err);
@@ -260,7 +311,7 @@ class ConfigApplier {
         attempt.phase = DeployPhase.stopped;
       }
       return ApplyOutcome.fail(tr('应用'), err,
-          gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery);
+          gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
     }
     // The new config is already live and committed above (with x-mimox-select
     // applied inside the core). Synchronizing remaining selections via REST is
@@ -294,8 +345,10 @@ class ConfigApplier {
       {ManagedSettings managed = const ManagedSettings(),
       List<OverrideItem>? overrides,
       bool persistOrphans = false,
-      bool compare = true}) async {
-    final input = await repo.buildGenInput(profileId, managed: managed);
+      bool compare = true,
+      bool? xrayPlugin}) async {
+    final input =
+        await repo.buildGenInput(profileId, managed: managed, xrayPlugin: xrayPlugin ?? !xrayPluginMissing);
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;

@@ -40,4 +40,7 @@ class XrayPorts {
   /// Forgets every endpoint (after a failed start: a port may have been
   /// taken by another program since).
   void reset() => _byNode.clear();
+
+  /// The node whose endpoint uses [port], if any.
+  int? nodeAt(int port) => _byNode.entries.where((e) => e.value.port == port).firstOrNull?.key;
 }

@@ -423,7 +423,7 @@ rules:
 %s: %s
 `, mixed, inPort, s.Name, xrayplug.Key, plugJSON)
 
-			if err := Validate(home, []byte(cfg)); err != nil {
+			if err := ValidateWithXray(home, bin, []byte(cfg)); err != nil {
 				t.Fatalf("validate: %v", err)
 			}
 			if err := Start(Options{HomeDir: home, ControllerAddr: ctl, Secret: "s", XrayBin: bin}, []byte(cfg)); err != nil {
