@@ -86,9 +86,10 @@ func TestConcurrentOperationsOnOneReceiptAreSerialized(t *testing.T) {
 	}
 }
 
-// Another process (a second handle on the lock file) holds the lock: the
-// operation waits, and gives up with ErrBusy without touching anything.
-func TestLockHeldByAnotherProcessBlocks(t *testing.T) {
+// A second handle on the lock file in this process holds the OS lock (the
+// separate-process case is sysproxy_lockproc_test.go): the operation
+// waits, and gives up with ErrBusy without touching anything.
+func TestLockHeldByAnotherHandleBlocks(t *testing.T) {
 	st, p := newStore(pacUser), receiptPath(t)
 	other, err := os.OpenFile(p+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 type fakeStore struct {
 	vals    Snapshot
 	writes  []string
+	reads   int
 	readErr error
 	// failWrite fails the n-th write (1-based); 0 never.
 	failWrite int
@@ -32,7 +33,10 @@ func newStore(s Snapshot) *fakeStore {
 	return &fakeStore{vals: vals}
 }
 
+func (f *fakeStore) readCalls() int { return f.reads }
+
 func (f *fakeStore) Read() (Snapshot, error) {
+	f.reads++
 	if f.readErr != nil {
 		return nil, f.readErr
 	}

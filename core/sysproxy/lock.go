@@ -12,13 +12,20 @@ import (
 // Every operation on a receipt (Set, Restore, Repair, Status, Observe)
 // holds an exclusive lock for that receipt path: an OS file lock on
 // "<receipt>.lock" so two mimox-core processes (each command is one) never
-// interleave, plus an in-process mutex per path for callers in one process.
+// interleave, plus an in-process lock per path for callers in one process.
 // The OS releases the file lock when a process dies, so a crash never
 // leaves it held. The app also runs its system proxy commands one at a
 // time (AppState._sysProxySerial); this lock does not rely on that.
+//
+// Both waits share one deadline, lockTimeout from the call: past it the
+// operation returns ErrBusy having touched neither the registry nor the
+// receipt, and holds nothing.
 
-// lockTimeout bounds the wait for another operation on the same receipt.
+// lockTimeout bounds the whole wait for another operation on the receipt.
 var lockTimeout = 15 * time.Second
+
+// lockPoll is how often a held OS file lock is tried again.
+const lockPoll = 20 * time.Millisecond
 
 // ErrBusy: another MimoX operation on the system proxy held the lock for
 // longer than [lockTimeout].
@@ -26,54 +33,68 @@ var ErrBusy = errors.New("system proxy: another MimoX operation is still running
 
 var (
 	pathLocksMu sync.Mutex
-	pathLocks   = map[string]*sync.Mutex{}
+	// One-slot channels: a send takes the lock, a receive releases it. A
+	// send can wait in a select with a timer, which sync.Mutex cannot.
+	pathLocks = map[string]chan struct{}{}
 )
 
-func pathLock(path string) *sync.Mutex {
+func pathLock(path string) chan struct{} {
 	key, err := filepath.Abs(path)
 	if err != nil {
 		key = filepath.Clean(path)
 	}
 	pathLocksMu.Lock()
 	defer pathLocksMu.Unlock()
-	m := pathLocks[key]
-	if m == nil {
-		m = &sync.Mutex{}
-		pathLocks[key] = m
+	l := pathLocks[key]
+	if l == nil {
+		l = make(chan struct{}, 1)
+		pathLocks[key] = l
 	}
-	return m
+	return l
 }
 
 // lock takes the receipt's lock and returns the function that releases it.
 func lock(receiptPath string) (func(), error) {
-	m := pathLock(receiptPath)
-	m.Lock()
+	deadline := time.Now().Add(lockTimeout)
+
+	// In this process: wait at most until the deadline.
+	l := pathLock(receiptPath)
+	wait := time.NewTimer(time.Until(deadline))
+	select {
+	case l <- struct{}{}:
+		wait.Stop()
+	case <-wait.C:
+		return nil, ErrBusy
+	}
+	release := func() { <-l }
+
+	// Across processes: the OS file lock, tried until the same deadline.
 	f, err := os.OpenFile(receiptPath+".lock", os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		m.Unlock()
+		release()
 		return nil, fmt.Errorf("system proxy: open the lock: %w", err)
 	}
-	deadline := time.Now().Add(lockTimeout)
 	for {
 		ok, err := tryLockFile(f)
 		if err != nil {
 			f.Close()
-			m.Unlock()
+			release()
 			return nil, fmt.Errorf("system proxy: lock: %w", err)
 		}
 		if ok {
 			break
 		}
-		if time.Now().After(deadline) {
+		left := time.Until(deadline)
+		if left <= 0 {
 			f.Close()
-			m.Unlock()
+			release()
 			return nil, ErrBusy
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(min(lockPoll, left))
 	}
 	return func() {
 		_ = unlockFile(f)
 		f.Close()
-		m.Unlock()
+		release()
 	}, nil
 }
