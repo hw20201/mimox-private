@@ -397,6 +397,8 @@ class AppState extends ChangeNotifier {
       _notices.add(tr('系统代理有一部分被其他程序改过，MimoX 没有改动它。请在首页选择恢复原来的设置，或保留现在的设置'));
     } else if (r.unknownOwner) {
       _notices.add(tr('旧版 MimoX 留下的系统代理备份无法证明现在的设置是谁写的，MimoX 没有改动它。请在首页选择恢复备份里的设置，或保留现在的设置'));
+    } else if (r.unresolved) {
+      _notices.add(tr('MimoX 上次设置系统代理没有完成，无法确认现在的设置是谁写的，MimoX 没有改动它。请在首页选择恢复原来的设置，或保留现在的设置'));
     } else if (r.keptExternal) {
       _notices.add(tr('系统代理已被其他程序修改，MimoX 保留了它的设置'));
     }
@@ -1553,8 +1555,11 @@ class AppState extends ChangeNotifier {
             observed: ResourceState.unknown,
             reason: conflict.unknownOwner
                 ? tr('旧版备份无法证明 {0} 是 MimoX 写的，没有自动恢复', [conflict.unknown.join('、')])
-                : tr('MimoX 的设置（{0}）和其他程序的修改（{1}）混在一起，没有自动恢复',
-                    [conflict.ours.join('、'), conflict.external.join('、')]),
+                : conflict.unresolved
+                    ? tr('上次设置系统代理没有完成（{0}），无法确认 {1} 是谁写的，没有自动恢复',
+                        [conflict.reason, conflict.unknown.join('、')])
+                    : tr('MimoX 的设置（{0}）和其他程序的修改（{1}）混在一起，没有自动恢复',
+                        [conflict.ours.join('、'), conflict.external.join('、')]),
           )
         : unsure != null
             ? ResourceFact(requested: proxyWanted, observed: ResourceState.unknown, reason: unsure)

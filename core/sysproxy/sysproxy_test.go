@@ -233,7 +233,10 @@ func setUntilKilled(st *fakeStore, p string, n int) {
 	st.crashWrite = 0
 }
 
-func TestCrashBetweenWritesRestoresOnlyOurFields(t *testing.T) {
+// Killed between two writes: the receipt stays pending, which proves
+// nothing (another program may have written a value equal to MimoX's).
+// Nothing is restored unasked; the user's repair restores in reverse order.
+func TestCrashBetweenWritesIsUnresolvedUntilRepaired(t *testing.T) {
 	st, p := newStore(pacUser), receiptPath(t)
 	setUntilKilled(st, p, 3) // ProxyEnable, ProxyServer written; killed at ProxyOverride
 	r, _ := LoadReceipt(p)
@@ -242,11 +245,18 @@ func TestCrashBetweenWritesRestoresOnlyOurFields(t *testing.T) {
 	}
 	st.writes = nil
 	res, err := Restore(st, p)
-	if err != nil || res.Outcome != OutcomeRestored {
+	if err != nil || res.Outcome != OutcomeUnresolved || len(st.writes) != 0 || !exists(p) {
+		t.Fatalf("%+v %v writes=%v kept=%v", res, err, st.writes, exists(p))
+	}
+	if !reflect.DeepEqual(res.Unknown, []string{"ProxyEnable", "ProxyServer"}) || len(res.Ours) != 0 {
+		t.Fatalf("ownership %+v", res.Ownership)
+	}
+	res, err = Repair(st, p, true)
+	if err != nil || res.Outcome != OutcomeRestored || exists(p) {
 		t.Fatalf("%+v %v", res, err)
 	}
 	if !reflect.DeepEqual(st.writes, []string{"ProxyServer", "ProxyEnable"}) {
-		t.Fatalf("writes %v: only fields holding MimoX values, in reverse order", st.writes)
+		t.Fatalf("writes %v: reverse order", st.writes)
 	}
 	mustEqual(t, st.vals, pacUser)
 }

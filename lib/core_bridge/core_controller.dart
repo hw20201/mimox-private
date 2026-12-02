@@ -180,12 +180,14 @@ class SysProxyObservation {
 
 /// Outcome of giving the system proxy back (`mimox-core sysproxy restore`).
 class SysProxyRelease {
-  const SysProxyRelease(this.outcome, {this.ours = const [], this.external = const [], this.unknown = const []});
+  const SysProxyRelease(this.outcome,
+      {this.ours = const [], this.external = const [], this.unknown = const [], this.reason = ''});
 
   static const nothing = SysProxyRelease('nothing');
   static const restored = SysProxyRelease('restored');
 
   /// nothing | restored | original | kept_external | conflict | unknown_owner
+  /// | unresolved
   final String outcome;
 
   /// Registry values still holding MimoX's settings.
@@ -194,21 +196,31 @@ class SysProxyRelease {
   /// Registry values another program (or the user) changed.
   final List<String> external;
 
-  /// Registry values an old-format backup cannot attribute to anyone.
+  /// Registry values an old-format backup, or an unfinished takeover,
+  /// cannot attribute to anyone.
   final List<String> unknown;
+
+  /// Why the takeover is unresolved (as the core reports it).
+  final String reason;
 
   bool get conflict => outcome == 'conflict';
   bool get unknownOwner => outcome == 'unknown_owner';
   bool get keptExternal => outcome == 'kept_external';
 
+  /// A takeover that never completed (killed, or stopped and unable to take
+  /// everything back): its receipt proves nothing, so the core restored
+  /// nothing and kept it for the user's decision.
+  bool get unresolved => outcome == 'unresolved';
+
   /// Nothing was written and only the user can settle it (repair).
-  bool get needsDecision => conflict || unknownOwner;
+  bool get needsDecision => conflict || unknownOwner || unresolved;
 
   factory SysProxyRelease.fromJson(Map<String, Object?> j) => SysProxyRelease(
         '${j['outcome'] ?? 'nothing'}',
         ours: [for (final f in (j['ours'] as List? ?? const [])) '$f'],
         external: [for (final f in (j['external'] as List? ?? const [])) '$f'],
         unknown: [for (final f in (j['unknown'] as List? ?? const [])) '$f'],
+        reason: '${j['reason'] ?? ''}',
       );
 }
 

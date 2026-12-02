@@ -12,6 +12,13 @@
 // registry has no cross-process compare-and-swap: re-reading right before
 // and after writing narrows, but cannot close, the window in which another
 // program writes at the same time.
+//
+// Only a receipt of a takeover that completed (applied, or restoring one
+// that did) is evidence of ownership. A pending receipt (a Set that never
+// finished: killed, or stopped and unable to persist what it saw) and an
+// unresolved one (a Set stopped with MimoX values left) are not: nothing is
+// restored from them automatically, only by the user's explicit repair.
+// Operations on one receipt are serialized across processes ([lock]).
 package sysproxy
 
 import (
@@ -194,10 +201,18 @@ func Desired(server, bypass string) Snapshot {
 // ---------------------------------------------------------------- receipt
 
 // Receipt stages.
+//
+//	pending → applied → restoring → (removed)
+//	pending → unresolved            (Set stopped, MimoX values left)
+//	pending | unresolved → (removed) by an explicit repair, or once every
+//	                       value is the original again
+//
+// pending and unresolved are never trusted for an automatic restore.
 const (
-	StagePending   = "pending"   // written before the first registry write
-	StageApplied   = "applied"   // all values read back as Desired
-	StageRestoring = "restoring" // restoring started
+	StagePending    = "pending"    // written before the first registry write; Set not finished
+	StageApplied    = "applied"    // all values read back as Desired
+	StageRestoring  = "restoring"  // restoring an applied takeover started
+	StageUnresolved = "unresolved" // Set stopped and could not take everything back
 )
 
 // Receipt is the persistent evidence of a MimoX takeover of the user's
@@ -208,10 +223,19 @@ type Receipt struct {
 	Stage    string   `json:"stage"`
 	Original Snapshot `json:"original"`
 	Desired  Snapshot `json:"desired"`
+	// Why the takeover stopped (unresolved only).
+	Reason string `json:"reason,omitempty"`
 
 	// Legacy: read from a pre-receipt backup. It recorded the original
 	// only; what MimoX wrote, and so who owns the current values, is unknown.
 	Legacy bool `json:"-"`
+}
+
+// trusted: the receipt proves which values MimoX wrote, so a restore may
+// act on it without asking. A Set that did not complete proves nothing
+// about values equal to MimoX's (another program may have written them).
+func (r *Receipt) trusted() bool {
+	return !r.Legacy && (r.Stage == StageApplied || r.Stage == StageRestoring)
 }
 
 const receiptVersion = 1
@@ -252,7 +276,7 @@ func LoadReceipt(path string) (*Receipt, error) {
 			return nil, bad(err)
 		}
 		switch r.Stage {
-		case StagePending, StageApplied, StageRestoring:
+		case StagePending, StageApplied, StageRestoring, StageUnresolved:
 		default:
 			return nil, bad(fmt.Errorf("stage %q", r.Stage))
 		}
@@ -312,6 +336,19 @@ func saveReceipt(path string, r *Receipt) error {
 // writeReceipt persists a receipt; replaced in tests to fail a write.
 var writeReceipt = writeAtomic
 
+// removeReceipt drops a settled receipt; replaced in tests to fail it.
+var removeReceipt = os.Remove
+
+// dropReceipt removes the receipt once MimoX holds nothing more. When that
+// fails, the result is not reported (the caller gets only the error): the
+// receipt stays, and a later restore settles it from what is on disk.
+func dropReceipt(res Result, path string) (Result, error) {
+	if err := removeReceipt(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Result{}, fmt.Errorf("system proxy: remove the receipt: %w", err)
+	}
+	return res, nil
+}
+
 func writeAtomic(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".sysproxy-*.tmp")
 	if err != nil {
@@ -348,12 +385,20 @@ type Ownership struct {
 }
 
 // Classify compares cur with the receipt. A field equal to both the
-// original and MimoX's value counts as neither.
+// original and MimoX's value counts as neither. With a receipt that is not
+// trusted (legacy, pending, unresolved) every field different from the
+// original is Unknown: MimoX cannot prove it wrote it.
 func Classify(cur Snapshot, r *Receipt) Ownership {
+	return classify(cur, r, !r.trusted())
+}
+
+// classify with untrusted false reads the receipt as evidence as is (Set
+// does so with the receipt it holds in memory and has just checked).
+func classify(cur Snapshot, r *Receipt, untrusted bool) Ownership {
 	o := Ownership{Ours: []string{}, External: []string{}, Unknown: []string{}}
 	for _, f := range Fields {
 		c, orig := cur[f], r.Original[f]
-		if r.Legacy {
+		if r.Legacy || untrusted {
 			if !c.Equal(orig) {
 				o.Unknown = append(o.Unknown, f)
 			}
@@ -379,6 +424,11 @@ func Classify(cur Snapshot, r *Receipt) Ownership {
 // first read, MimoX records that value as the original, puts back what it
 // already wrote and returns [ErrExternalChange] (fail closed).
 func Set(st Store, server, bypass, receiptPath string) error {
+	unlock, err := lock(receiptPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	prev, err := LoadReceipt(receiptPath)
 	if err != nil {
 		return err
@@ -387,11 +437,15 @@ func Set(st Store, server, bypass, receiptPath string) error {
 	if err != nil {
 		return err
 	}
-	if prev != nil {
-		own := Classify(cur, prev)
-		if prev.Legacy && len(own.Unknown) > 0 {
+	if prev != nil && !prev.trusted() {
+		// A receipt that proves nothing (an old backup, a Set that did not
+		// finish): carrying its MimoX values over would count another
+		// program's equal value as MimoX's. Only when every value is the
+		// original again is there nothing to carry over.
+		if len(differing(cur, prev.Original)) > 0 {
 			return ErrOwnershipUnresolved
 		}
+		prev = nil
 	}
 	desired := Desired(server, bypass)
 	orig := Snapshot{}
@@ -430,6 +484,7 @@ func Set(st Store, server, bypass, receiptPath string) error {
 	st.Notify()
 	back, err := st.Read()
 	if err != nil {
+		// The receipt stays pending: nothing is restored from it unasked.
 		return fmt.Errorf("system proxy: read back: %w", err)
 	}
 	if diff := differing(back, desired); len(diff) > 0 {
@@ -440,47 +495,55 @@ func Set(st Store, server, bypass, receiptPath string) error {
 		return abortSet(st, r, receiptPath, written, foreign, fmt.Errorf("%w (%s)", ErrExternalChange, strings.Join(diff, ", ")))
 	}
 	r.Stage = StageApplied
-	return saveReceipt(receiptPath, r)
+	if err := saveReceipt(receiptPath, r); err != nil {
+		// The receipt on disk stays pending: a later restore will not act
+		// on it unasked, although every value is MimoX's.
+		return fmt.Errorf("system proxy: record the takeover: %w", err)
+	}
+	return nil
 }
 
 // abortSet stops a takeover that cannot finish. foreign holds the values
 // Set saw another program write (field → value as observed); each becomes
-// the original as is, also when it equals MimoX's value, and the receipt
-// is persisted before anything is put back. The values MimoX already wrote
-// are put back where they still hold MimoX's value, and the receipt is
-// removed only when the read-back shows nothing of MimoX's left; otherwise
-// it stays as the evidence a later restore uses.
+// the original as is, also when it equals MimoX's value. The receipt is
+// marked unresolved and persisted before anything is put back. The values
+// MimoX already wrote are put back where they still hold MimoX's value; the
+// receipt is removed only when the read-back shows nothing of MimoX's left
+// (judged from the evidence in memory, which has the foreign values).
+// Otherwise it stays, and no restore acts on it unasked: unresolved when it
+// could be saved, still pending (equally untrusted) when the disk refused
+// every save. The returned error keeps every cause.
 func abortSet(st Store, r *Receipt, receiptPath string, written []string, foreign Snapshot, cause error) error {
-	var saveErr error
-	if len(foreign) > 0 {
-		for f, v := range foreign {
-			r.Original[f] = v
-		}
-		saveErr = saveReceipt(receiptPath, r)
+	for f, v := range foreign {
+		r.Original[f] = v
 	}
-	// Even when that save failed, MimoX's own writes are taken back (from
-	// the evidence in memory): the receipt on disk would otherwise count a
-	// foreign value equal to MimoX's as MimoX's.
-	backErr := writeBack(st, r.Original, r.Desired, written)
+	r.Stage, r.Reason = StageUnresolved, cause.Error()
+	errs := []error{cause}
+	var saveErr error
+	if err := saveReceipt(receiptPath, r); err != nil {
+		saveErr = fmt.Errorf("system proxy: update the receipt: %w", err)
+	}
+	if err := writeBack(st, r.Original, r.Desired, written); err != nil {
+		errs = append(errs, fmt.Errorf("system proxy: take back MimoX's values: %w", err))
+	}
 	back, err := st.Read()
-	if err == nil {
-		if own := Classify(back, r); len(own.Ours) == 0 {
-			// Nothing of MimoX's is left: the receipt (stale or not) goes.
-			if err := os.Remove(receiptPath); err != nil {
-				return errors.Join(cause, backErr, err)
-			}
-			return errors.Join(cause, backErr)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("system proxy: read back after stopping: %w", err))
+	} else if own := classify(back, r, false); len(own.Ours) == 0 {
+		// Nothing of MimoX's is left: the receipt (stale or not) goes, and
+		// a failed update of it no longer matters.
+		if err := removeReceipt(receiptPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, saveErr, fmt.Errorf("system proxy: remove the receipt: %w", err))
 		}
-	} else {
-		err = fmt.Errorf("system proxy: read back after stopping: %w", err)
+		return errors.Join(errs...)
 	}
 	if saveErr != nil {
-		// MimoX values may remain: the receipt must say what is foreign.
-		if err2 := saveReceipt(receiptPath, r); err2 != nil {
-			return errors.Join(cause, backErr, err, saveErr, err2)
+		errs = append(errs, saveErr)
+		if err := saveReceipt(receiptPath, r); err != nil {
+			errs = append(errs, fmt.Errorf("system proxy: update the receipt again: %w", err))
 		}
 	}
-	return errors.Join(cause, backErr, err)
+	return errors.Join(append(errs, ErrOwnershipUnresolved)...)
 }
 
 // Restore outcomes.
@@ -491,12 +554,23 @@ const (
 	OutcomeKeptExternal = "kept_external" // another program took over; its settings were kept
 	OutcomeConflict     = "conflict"      // mixed MimoX and foreign values; nothing written
 	OutcomeUnknownOwner = "unknown_owner" // a legacy backup cannot prove who set the values; nothing written
+	OutcomeUnresolved   = "unresolved"    // a Set that did not complete: ownership unproven; nothing written
 )
 
 // Result of [Restore] and [Repair].
 type Result struct {
 	Outcome string `json:"outcome"`
 	Ownership
+	// Why the receipt is unresolved (OutcomeUnresolved).
+	Reason string `json:"reason,omitempty"`
+}
+
+func unresolved(r *Receipt, own Ownership) Result {
+	why := r.Reason
+	if why == "" {
+		why = "a system proxy takeover did not finish"
+	}
+	return Result{Outcome: OutcomeUnresolved, Ownership: own, Reason: why}
 }
 
 // Restore gives the system proxy back. It writes only fields that still
@@ -505,6 +579,11 @@ type Result struct {
 // original is read back (or nothing of MimoX's is left), and kept on a
 // conflict, an unknown owner or an error.
 func Restore(st Store, receiptPath string) (Result, error) {
+	unlock, err := lock(receiptPath)
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
 	r, err := LoadReceipt(receiptPath)
 	if err != nil || r == nil {
 		return Result{Outcome: OutcomeNothing}, err
@@ -516,18 +595,24 @@ func Restore(st Store, receiptPath string) (Result, error) {
 	own := Classify(cur, r)
 	switch {
 	case r.Legacy && len(own.Unknown) > 0:
-		return Result{OutcomeUnknownOwner, own}, nil
+		return Result{Outcome: OutcomeUnknownOwner, Ownership: own}, nil
+	case len(own.Unknown) > 0:
+		// Pending or unresolved: the receipt cannot prove which values are
+		// MimoX's. Nothing is written; the receipt stays for a repair.
+		return unresolved(r, own), nil
 	case len(own.External) > 0 && len(own.Ours) > 0:
 		// Another program changed some values while others still hold
 		// MimoX's (even when it moved ProxyServer: an original PAC URL or
 		// switch state MimoX replaced is still only in the receipt).
 		// Nothing is written; the receipt stays until the user decides.
-		return Result{OutcomeConflict, own}, nil
+		return Result{Outcome: OutcomeConflict, Ownership: own}, nil
 	case len(own.External) > 0:
 		// Nothing of MimoX's is left: a complete takeover. Kept as is.
-		return Result{OutcomeKeptExternal, own}, os.Remove(receiptPath)
+		return dropReceipt(Result{Outcome: OutcomeKeptExternal, Ownership: own}, receiptPath)
 	case len(own.Ours) == 0:
-		return Result{OutcomeOriginal, own}, os.Remove(receiptPath)
+		// Every value is the original (also for an untrusted receipt):
+		// nothing to write, nothing left to protect.
+		return dropReceipt(Result{Outcome: OutcomeOriginal, Ownership: own}, receiptPath)
 	}
 	r.Stage = StageRestoring
 	if err := saveReceipt(receiptPath, r); err != nil {
@@ -539,10 +624,16 @@ func Restore(st Store, receiptPath string) (Result, error) {
 	return confirm(st, r, receiptPath, OutcomeRestored)
 }
 
-// Repair settles a conflict or an unknown owner at the user's explicit
-// request: original puts every field back to the original; otherwise the
-// current settings are kept and MimoX forgets its takeover.
+// Repair settles a conflict, an unknown owner or an unresolved receipt at
+// the user's explicit request: original puts every field back to the
+// original (overwriting what is there now, which the user is warned of);
+// otherwise the current settings are kept and MimoX forgets its takeover.
 func Repair(st Store, receiptPath string, original bool) (Result, error) {
+	unlock, err := lock(receiptPath)
+	if err != nil {
+		return Result{}, err
+	}
+	defer unlock()
 	r, err := LoadReceipt(receiptPath)
 	if err != nil || r == nil {
 		return Result{Outcome: OutcomeNothing}, err
@@ -553,7 +644,7 @@ func Repair(st Store, receiptPath string, original bool) (Result, error) {
 	}
 	own := Classify(cur, r)
 	if !original {
-		return Result{OutcomeKeptExternal, own}, os.Remove(receiptPath)
+		return dropReceipt(Result{Outcome: OutcomeKeptExternal, Ownership: own}, receiptPath)
 	}
 	// Each field is re-read right before its write and skipped unless it
 	// still holds the value read above: a change made while repairing
@@ -569,6 +660,11 @@ func Repair(st Store, receiptPath string, original bool) (Result, error) {
 
 // Status reports ownership without writing anything; nil without a receipt.
 func Status(st Store, receiptPath string) (*Ownership, error) {
+	unlock, err := lock(receiptPath)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	r, err := LoadReceipt(receiptPath)
 	if err != nil || r == nil {
 		return nil, err
@@ -621,14 +717,18 @@ func confirm(st Store, r *Receipt, receiptPath, outcome string) (Result, error) 
 	if diff := differing(back, r.Original); len(diff) > 0 {
 		own := Classify(back, r)
 		if len(own.External) > 0 {
-			return Result{OutcomeConflict, own}, nil
+			return Result{Outcome: OutcomeConflict, Ownership: own}, nil
 		}
 		if r.Legacy && len(own.Unknown) > 0 {
-			return Result{OutcomeUnknownOwner, own}, nil
+			return Result{Outcome: OutcomeUnknownOwner, Ownership: own}, nil
+		}
+		if len(own.Unknown) > 0 {
+			// Changed while repairing an unresolved receipt: kept.
+			return unresolved(r, own), nil
 		}
 		return Result{}, fmt.Errorf("system proxy: %s did not come back", strings.Join(diff, ", "))
 	}
-	return Result{outcome, Classify(back, r)}, os.Remove(receiptPath)
+	return dropReceipt(Result{Outcome: outcome, Ownership: Classify(back, r)}, receiptPath)
 }
 
 func differing(a, b Snapshot) []string {
@@ -644,7 +744,6 @@ func differing(a, b Snapshot) []string {
 // OS is the user's real Internet Settings (nil where unsupported).
 var OS Store = osStore()
 
-// Get reads the current OS settings.
 // Observation is what the OS system proxy is right now and, from the
 // receipt, which of it MimoX can prove is its own. Reading never writes.
 type Observation struct {
@@ -659,12 +758,19 @@ type Observation struct {
 	Applied bool `json:"applied,omitempty"`
 	// Why the receipt could not be used (invalid): ownership unknown.
 	ReceiptError string `json:"receipt_error,omitempty"`
+	// The receipt's stage; pending or unresolved: ownership unproven.
+	Stage string `json:"stage,omitempty"`
 }
 
 // Observe reads the system proxy and classifies it against the receipt
 // without changing either. A failed registry read is an error (the state
 // is unknown, never "off"); an invalid receipt still reports the settings.
 func Observe(st Store, receiptPath string) (Observation, error) {
+	unlock, err := lock(receiptPath)
+	if err != nil {
+		return Observation{}, err
+	}
+	defer unlock()
 	cur, err := st.Read()
 	if err != nil {
 		return Observation{}, err
@@ -676,12 +782,13 @@ func Observe(st Store, receiptPath string) (Observation, error) {
 		o.Receipt, o.ReceiptError = true, err.Error()
 	case r != nil:
 		own := Classify(cur, r)
-		o.Receipt, o.Ownership = true, &own
-		o.Applied = !r.Legacy && len(differing(cur, r.Desired)) == 0
+		o.Receipt, o.Ownership, o.Stage = true, &own, r.Stage
+		o.Applied = r.trusted() && len(differing(cur, r.Desired)) == 0
 	}
 	return o, nil
 }
 
+// Get reads the current OS settings.
 func Get() (Settings, error) {
 	if OS == nil {
 		return Settings{}, ErrUnsupported

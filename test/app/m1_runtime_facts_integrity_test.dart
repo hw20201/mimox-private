@@ -95,6 +95,32 @@ void main() {
       expect(facts.outcome, SessionOutcome.active);
     });
 
+    test('a takeover that never completed → unresolved, degraded until the user decides', () async {
+      final f = await open(
+          stale: SysProxyRelease.fromJson(const {
+        'outcome': 'unresolved',
+        'ours': [],
+        'external': [],
+        'unknown': ['ProxyEnable', 'ProxyServer'],
+        'reason': 'another program changed the system proxy while MimoX was setting it (ProxyServer)',
+      }));
+      await f.state.connect();
+      var facts = f.state.runtimeFacts;
+      final c = f.state.sysProxyConflict;
+      expect(c?.unresolved, isTrue);
+      expect(c?.needsDecision, isTrue);
+      expect(c?.unknownOwner, isFalse);
+      expect(facts.systemProxy.observed, ResourceState.unknown, reason: 'never shown as off or as MimoX\'s');
+      expect(facts.systemProxy.reason, allOf(contains('another program changed'), contains('ProxyServer')));
+      expect(facts.outcome, SessionOutcome.degraded);
+      expect(f.core.targets, isNot(contains('proxy:set')));
+
+      await f.state.repairSystemProxy(restoreOriginal: false);
+      facts = f.state.runtimeFacts;
+      expect(f.state.sysProxyConflict, isNull);
+      expect(facts.outcome, SessionOutcome.active);
+    });
+
     test('core healthy, TUN not wanted but its stop fails → capture unknown, degraded', () async {
       final f = await open();
       final tun = f.state.tunService as FakeTun;

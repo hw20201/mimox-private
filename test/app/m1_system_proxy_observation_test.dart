@@ -136,6 +136,12 @@ void main() {
     expect(parse({'settings': clash, 'receipt': true, 'ownership': own([], [])}).owner, SysProxyOwner.external);
     expect(parse({'settings': clash, 'receipt': true, 'ownership': own([], [], ['ProxyServer'])}).owner,
         SysProxyOwner.unknown);
+    // A takeover that did not complete: the core reports every changed
+    // value as unknown, and it is not counted as applied.
+    expect(
+        parse({'settings': clash, 'receipt': true, 'stage': 'pending', 'ownership': own([], [], ['ProxyEnable', 'ProxyServer'])})
+            .owner,
+        SysProxyOwner.unknown);
     final bad = parse({'settings': clash, 'receipt': true, 'receipt_error': 'invalid receipt'});
     expect((bad.on, bad.owner, bad.error), (true, SysProxyOwner.unknown, 'invalid receipt'));
   });

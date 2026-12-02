@@ -212,15 +212,22 @@ func TestRaceDuringSetWhenTakingBackFailsKeepsEvidence(t *testing.T) {
 	if !r.Original["ProxyServer"].Equal(SZ("127.0.0.1:7890")) {
 		t.Fatal("the foreign value was not recorded as the original")
 	}
-	// Later restore: ProxyEnable is still MimoX's; the server is now the
-	// original, so restoring never touches it.
+	if r.Stage != StageUnresolved {
+		t.Fatalf("stage %q", r.Stage)
+	}
+	// Later restore: unresolved, nothing written. The user's repair puts
+	// back ProxyEnable only: the server is now the original.
 	st.failWrite, st.writes = 0, nil
 	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeUnresolved || len(st.writes) != 0 || !exists(p) {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+	res, err = Repair(st, p, true)
 	if err != nil || res.Outcome != OutcomeRestored || !reflect.DeepEqual(st.writes, []string{"ProxyEnable"}) {
 		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
 	}
 	if !st.vals["ProxyServer"].Equal(SZ("127.0.0.1:7890")) {
-		t.Fatal("foreign server overwritten by restore")
+		t.Fatal("foreign server overwritten by repair")
 	}
 }
 
@@ -473,8 +480,8 @@ func TestRaceDuringSetPreservesForeignChangeEqualToDesired(t *testing.T) {
 		if err != nil || r == nil {
 			t.Fatalf("receipt %v %v", r, err)
 		}
-		if r.Stage == StageApplied {
-			t.Fatal("marked applied")
+		if r.Stage != StageUnresolved {
+			t.Fatalf("stage %q", r.Stage)
 		}
 		if !r.Original["ProxyServer"].Equal(SZ(target)) {
 			t.Fatalf("original ProxyServer %+v: the observed foreign value must be recorded", r.Original["ProxyServer"])
@@ -484,19 +491,28 @@ func TestRaceDuringSetPreservesForeignChangeEqualToDesired(t *testing.T) {
 				t.Fatalf("original %s lost", f)
 			}
 		}
-		// Ownership: only ProxyEnable is MimoX's; ProxyServer is nobody's.
+		// As evidence: only ProxyEnable is MimoX's, ProxyServer nobody's.
+		// The receipt is untrusted, so automatically nothing is MimoX's.
 		cur, _ := st.Read()
-		if own := Classify(cur, r); !reflect.DeepEqual(own.Ours, []string{"ProxyEnable"}) || len(own.External) != 0 {
+		if own := classify(cur, r, false); !reflect.DeepEqual(own.Ours, []string{"ProxyEnable"}) || len(own.External) != 0 {
 			t.Fatalf("ownership %+v", own)
 		}
-		// A later restore puts back only ProxyEnable, never corp:8080.
+		if own := Classify(cur, r); len(own.Ours) != 0 || !reflect.DeepEqual(own.Unknown, []string{"ProxyEnable"}) {
+			t.Fatalf("untrusted ownership %+v", own)
+		}
+		// A later restore writes nothing; the user's repair puts back only
+		// ProxyEnable, never corp:8080.
 		st.failWrite, st.writes = 0, nil
 		res, err := Restore(st, p)
+		if err != nil || res.Outcome != OutcomeUnresolved || len(st.writes) != 0 {
+			t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+		}
+		res, err = Repair(st, p, true)
 		if err != nil || res.Outcome != OutcomeRestored || !reflect.DeepEqual(st.writes, []string{"ProxyEnable"}) {
 			t.Fatalf("%+v %v writes=%v", res, err, st.writes)
 		}
 		if !st.vals["ProxyServer"].Equal(SZ(target)) {
-			t.Fatal("restore wrote the old server over the other program's")
+			t.Fatal("repair wrote the old server over the other program's")
 		}
 		if exists(p) {
 			t.Fatal("receipt kept after a confirmed restore")
@@ -547,8 +563,9 @@ func TestRaceDuringSetWhenReceiptUpdateFailsTakesBackAndDropsStaleReceipt(t *tes
 }
 
 // Same, but MimoX's ProxyEnable cannot be taken back either: its value
-// stays, so the receipt is saved again with the foreign value as the
-// original, and a restore later puts back ProxyEnable only.
+// stays, so the receipt is saved again (unresolved) with the foreign value
+// as the original; restore writes nothing, the user's repair ProxyEnable
+// only.
 func TestRaceDuringSetWhenReceiptUpdateFailsOnceKeepsEvidence(t *testing.T) {
 	const target = "127.0.0.1:7890"
 	st, p := newStore(pacUser), receiptPath(t)
@@ -575,8 +592,15 @@ func TestRaceDuringSetWhenReceiptUpdateFailsOnceKeepsEvidence(t *testing.T) {
 	if err != nil || r == nil || !r.Original["ProxyServer"].Equal(SZ(target)) {
 		t.Fatalf("receipt %+v %v", r, err)
 	}
+	if r.Stage != StageUnresolved {
+		t.Fatalf("stage %q", r.Stage)
+	}
 	st.failWrite, st.writes = 0, nil
 	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeUnresolved || len(st.writes) != 0 {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+	res, err = Repair(st, p, true)
 	if err != nil || res.Outcome != OutcomeRestored || !reflect.DeepEqual(st.writes, []string{"ProxyEnable"}) {
 		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
 	}

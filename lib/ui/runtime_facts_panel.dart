@@ -77,6 +77,11 @@ class RuntimeFactsPanel extends StatelessWidget {
                   o.on == null ? m.bad : m.fair,
                   o.on == null ? o.error : o.target,
                 ),
+              if (s.sysProxyConflict?.unresolved ?? false)
+                Text(
+                  tr('恢复原来的设置会覆盖现在的系统代理，包括其他程序可能做的修改'),
+                  style: TextStyle(color: m.fair, fontSize: 12),
+                ),
               if (s.sysProxyConflict != null)
                 Wrap(
                   spacing: 8,

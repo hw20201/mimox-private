@@ -30,6 +30,11 @@ jobs:
         run: go vet ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./cmd/mimox-core
       - name: Go test
         run: go test -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy
+      # The system proxy receipt is shared by concurrent operations
+      # (sysproxy_lock_test.go); the race detector needs cgo (gcc on Linux).
+      - name: Go race (sysproxy)
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./sysproxy
 
   flutter:
     name: Flutter Analyze & Test
