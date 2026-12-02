@@ -33,13 +33,19 @@ class SubServer {
   final userAgents = <String>[];
   final urls = <String>[];
 
+  /// Whether each request came through a proxy (this server standing in
+  /// for it: a proxied request names the absolute URL).
+  final proxied = <bool>[];
+
   static Future<SubServer> start() async {
     final s = SubServer._(
       await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
     );
     s.server.listen((req) async {
       s.userAgents.add(req.headers.value(HttpHeaders.userAgentHeader) ?? '');
-      s.urls.add('${s.origin}${req.uri}');
+      final viaProxy = req.uri.hasScheme;
+      s.proxied.add(viaProxy);
+      s.urls.add(viaProxy ? '${req.uri}' : '${s.origin}${req.uri}');
       final answer = Completer<String>();
       s._waiting.add((req, answer));
       final body = await answer.future;
@@ -51,6 +57,9 @@ class SubServer {
   }
 
   String get origin => 'http://127.0.0.1:${server.port}';
+
+  /// This server as a proxy target ("host:port").
+  String get asProxy => '127.0.0.1:${server.port}';
   String get url => '$origin/sub';
 
   /// The next request that arrives; answer it with its completer.
@@ -171,14 +180,14 @@ void main() {
       final refreshB = repo.refreshSubscription(id);
       final answerB = await server.next();
       expect(
-        repo.catalogLedger.latest(id),
+        repo.latestRefresh(id),
         2,
         reason: 'B activated while A still waits for its snapshot',
       );
       holdA.complete();
       final answerA = await server.next();
       expect(
-        repo.catalogLedger.latest(id),
+        repo.latestRefresh(id),
         2,
         reason: 'A activating later never lowers it',
       );
@@ -194,39 +203,41 @@ void main() {
       expect(a.staleCommitted, isTrue);
     });
 
-    test(
-      'a refresh whose ticket failed never supersedes the one already running',
-      () async {
-        final (_, repo) = await openRepo();
-        final server = await SubServer.start();
-        final id = await repo.createSubscription(url: server.url, name: 'S');
-        final refreshA = repo.refreshSubscription(id);
-        final answerA = await server.next();
+    for (final failing in const ['snapshot', 'ticket']) {
+      test(
+        'a refresh whose $failing stage failed never supersedes the one already running',
+        () async {
+          final (_, repo) = await openRepo();
+          final server = await SubServer.start();
+          final id = await repo.createSubscription(url: server.url, name: 'S');
+          final refreshA = repo.refreshSubscription(id);
+          final answerA = await server.next();
 
-        repo.debugShadowStage = (stage) {
-          if (stage == 'ticket') throw StateError('injected: ticket');
-        };
-        final refreshB = repo.refreshSubscription(id);
-        (await server.next()).complete(sub([b1], group: ['B1']));
-        expect(
-          (await refreshB).inserted,
-          1,
-          reason: 'the refresh itself is unaffected',
-        );
-        expect(repo.unobservedRefreshes, 1);
-        expect(repo.catalogLedger.latest(id), 1);
+          repo.debugShadowStage = (stage) {
+            if (stage == failing) throw StateError('injected: $stage');
+          };
+          final refreshB = repo.refreshSubscription(id);
+          (await server.next()).complete(sub([b1], group: ['B1']));
+          expect(
+            (await refreshB).inserted,
+            1,
+            reason: 'the refresh itself is unaffected',
+          );
+          expect(repo.unobservedRefreshes, 1);
+          expect(repo.latestRefresh(id), 1);
 
-        answerA.complete(sub([a1], group: ['A1']));
-        await refreshA;
-        final a = repo.refreshShadows.single;
-        expect(a.ticket.seq, 1);
-        expect(
-          a.verdict,
-          RefreshVerdict.revalidate,
-          reason: 'B is unknown to the ledger; its commit moved the catalog',
-        );
-      },
-    );
+          answerA.complete(sub([a1], group: ['A1']));
+          await refreshA;
+          final a = repo.refreshShadows.single;
+          expect(a.ticket.seq, 1);
+          expect(
+            a.verdict,
+            RefreshVerdict.revalidate,
+            reason: 'B is unknown to the ledger; its commit moved the catalog',
+          );
+        },
+      );
+    }
 
     test('the ticket and the HTTP request come from one read: a later user-agent edit reaches neither', () async {
       final (_, repo) = await openRepo();
@@ -252,11 +263,12 @@ void main() {
       final s = shadowOf(repo, id, 1);
       expect(
         s.ticket.sourceKey,
-        repo.catalogLedger.sourceKey(
+        repo.requestKey(
           kind: 'subscription',
           url: server.urls.single,
           userAgent: server.userAgents.single,
           useProxyUpdate: false,
+          viaProxy: null,
         ),
         reason: 'the ticket describes exactly the request that was sent',
       );
@@ -324,7 +336,7 @@ void main() {
     }
 
     test('a backup restore during the download: both refuse; the old ticket is of the old epoch', () async {
-      final (db, repo) = await openRepo();
+      final (_, repo) = await openRepo();
       final server = await SubServer.start();
       final id = await repo.createSubscription(url: server.url, name: 'S');
       final refresh = repo.refreshSubscription(id);
@@ -339,21 +351,8 @@ void main() {
         ShadowStatus.notReached,
         reason: 'refused before the apply',
       );
-      final p = await profile(db, id);
-      expect(
-        repo.catalogLedger.judge(
-          s.ticket,
-          epoch: repo.generation,
-          sourceKey: repo.catalogLedger.sourceKey(
-            kind: p.kind,
-            url: p.url,
-            userAgent: uaClashMeta,
-            useProxyUpdate: p.useProxyUpdate,
-          ),
-          revision: await revisionOf(db),
-        ),
-        RefreshVerdict.staleEpoch,
-      );
+      expect(s.ticket.epoch, 0);
+      expect(repo.generation, 1, reason: 'judged now, the epoch moved');
       expect(await repo.nodesOf(id), isEmpty);
     });
 
@@ -561,6 +560,7 @@ void main() {
               url: url,
               userAgent: uaClashMeta,
               useProxyUpdate: false,
+              viaProxy: null,
             ),
           ),
           reason: 'keyed per process: not recomputable from a guessed URL',
@@ -581,7 +581,7 @@ void main() {
         FetchResult(body: sub([a2], group: ['A2'])),
       );
       expect(repo.refreshShadows, isEmpty);
-      expect(repo.catalogLedger.latest(id), 0);
+      expect(repo.latestRefresh(id), 0);
       expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A2']);
     });
 
@@ -605,7 +605,7 @@ void main() {
       }
     });
 
-    for (final stage in const ['ticket', 'preflight', 'judge']) {
+    for (final stage in const ['snapshot', 'ticket', 'preflight', 'judge']) {
       test('a failing shadow ($stage) never fails the refresh', () async {
         final (_, repo) = await openRepo();
         final server = await SubServer.start();
@@ -618,8 +618,9 @@ void main() {
         final report = await r;
         expect(report.inserted, 1);
         expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A1']);
+        expect(server.urls, [server.url], reason: 'the real request was sent');
         switch (stage) {
-          case 'ticket':
+          case 'snapshot' || 'ticket':
             expect(
               repo.refreshShadows,
               isEmpty,
@@ -643,6 +644,145 @@ void main() {
         }
       });
     }
+  });
+
+  group('DATA-01: the proxy target is part of the request', () {
+    // The subscription server stands in for the app's proxy: a request
+    // through it names the absolute URL, a direct one only the path.
+    test('through the proxy while there is none (direct), then through it: two requests, two keys', () async {
+      final (_, repo) = await openRepo();
+      final server = await SubServer.start();
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      await repo.updateProfileSettings(id, useProxy: true);
+      String? proxy;
+
+      final direct = repo.refreshSubscription(id, currentProxy: () => proxy);
+      (await server.next()).complete(sub([a1], group: ['A1']));
+      await direct;
+      proxy = server.asProxy;
+      final viaProxy = repo.refreshSubscription(id, currentProxy: () => proxy);
+      (await server.next()).complete(sub([a1], group: ['A1']));
+      await viaProxy;
+
+      expect(server.proxied, [false, true]);
+      expect(server.urls, [server.url, server.url]);
+      final d = shadowOf(repo, id, 1), p = shadowOf(repo, id, 2);
+      String key(String? via) => repo.requestKey(
+        kind: 'subscription',
+        url: server.url,
+        userAgent: uaClashMeta,
+        useProxyUpdate: true,
+        viaProxy: via,
+      );
+      expect(d.ticket.sourceKey, key(null), reason: 'the direct request');
+      expect(
+        p.ticket.sourceKey,
+        key(server.asProxy),
+        reason: 'the proxied request',
+      );
+      expect(d.ticket.sourceKey, isNot(p.ticket.sourceKey));
+      for (final s in [d, p]) {
+        expect(s.verdict, RefreshVerdict.commit, reason: 'the target held');
+        expect(s.status, ShadowStatus.agreed, reason: '$s');
+        expect('$s', isNot(contains('127.0.0.1')));
+      }
+    });
+
+    test('not updating through the proxy: the caller\'s proxy is neither used nor judged', () async {
+      final (_, repo) = await openRepo();
+      final server = await SubServer.start();
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      var proxy = server.asProxy;
+      final refresh = repo.refreshSubscription(id, currentProxy: () => proxy);
+      final answer = await server.next();
+      proxy = '127.0.0.1:1';
+      answer.complete(sub([a1], group: ['A1']));
+      await refresh;
+
+      expect(server.proxied, [false]);
+      final s = shadowOf(repo, id, 1);
+      expect(
+        s.ticket.sourceKey,
+        repo.requestKey(
+          kind: 'subscription',
+          url: server.url,
+          userAgent: uaClashMeta,
+          useProxyUpdate: false,
+          viaProxy: null,
+        ),
+      );
+      expect(s.verdict, RefreshVerdict.commit);
+    });
+
+    for (final (change, next) in [
+      ('the proxy port changes', (SubServer other) => other.asProxy),
+      ('the proxy stops', (SubServer other) => null),
+    ]) {
+      test(
+        '$change during the download: the old path commits, the rule refuses',
+        () async {
+          final (_, repo) = await openRepo();
+          final server = await SubServer.start();
+          final other = await SubServer.start();
+          final id = await repo.createSubscription(url: server.url, name: 'S');
+          await repo.updateProfileSettings(id, useProxy: true);
+          String? proxy = server.asProxy;
+          final refresh = repo.refreshSubscription(
+            id,
+            currentProxy: () => proxy,
+          );
+          final answer = await server.next();
+          proxy = next(other);
+          answer.complete(sub([a1], group: ['A1']));
+          await refresh;
+
+          expect(server.proxied, [true]);
+          final s = shadowOf(repo, id, 1);
+          expect(s.verdict, RefreshVerdict.sourceChanged);
+          expect(s.old, OldRefreshOutcome.committed);
+          expect(
+            s.staleCommitted,
+            isTrue,
+            reason: 'fetched through the old target',
+          );
+        },
+      );
+    }
+
+    test('from the app: a background and a manual refresh both go through the running proxy', () async {
+      final server = await SubServer.start();
+      final f = await openM1();
+      await f.state.setActive(f.ids['A']!);
+      await f.state.connect();
+      expect(f.state.running, isTrue);
+      // The fixture's proxy port answers nothing; this server stands in.
+      f.state.settings.mixedPort = server.server.port;
+      f.state.settings.autoUpdate = true;
+      final repo = f.state.repo;
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      await repo.updateProfileSettings(id, useProxy: true);
+
+      final auto = f.state.runAutoUpdate();
+      (await server.next()).complete(sub([a1], group: ['A1']));
+      await auto;
+      final manual = f.state.updateSubscription(id);
+      (await server.next()).complete(sub([a1], group: ['A1']));
+      await manual;
+
+      expect(server.proxied, [true, true]);
+      final expected = repo.requestKey(
+        kind: 'subscription',
+        url: server.url,
+        userAgent: uaClashMeta,
+        useProxyUpdate: true,
+        viaProxy: server.asProxy,
+      );
+      for (final seq in [1, 2]) {
+        final s = shadowOf(repo, id, seq);
+        expect(s.ticket.sourceKey, expected, reason: 'refresh $seq');
+        expect(s.verdict, RefreshVerdict.commit);
+      }
+    });
   });
 
   test('DATA-01 from the app: a background and a manual refresh of one subscription', () async {
@@ -856,11 +996,13 @@ void main() {
         String url = 'u',
         String ua = 'a',
         bool proxy = false,
+        String? via,
       }) => l.sourceKey(
         kind: kind,
         url: url,
         userAgent: ua,
         useProxyUpdate: proxy,
+        viaProxy: via,
       );
       RefreshTicket take(int source) => l.activate(
         source,
@@ -892,6 +1034,7 @@ void main() {
         key(url: 'v'),
         key(ua: 'b'),
         key(proxy: true),
+        key(proxy: true, via: '127.0.0.1:1'),
         key(kind: 'local'),
         null,
       ]) {

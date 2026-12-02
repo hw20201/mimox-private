@@ -1618,7 +1618,7 @@ class AppState extends ChangeNotifier {
     await _guard(() async {
       final id = await repo.createSubscription(url: url.trim(), userAgent: userAgent ?? 'clash.meta');
       try {
-        report = await repo.refreshSubscription(id, viaProxy: _viaProxy);
+        report = await repo.refreshSubscription(id, currentProxy: () => _viaProxy);
       } finally {
         await refreshProfiles();
       }
@@ -1630,7 +1630,7 @@ class AppState extends ChangeNotifier {
     UpdateReport? report;
     await _guard(() async {
       try {
-        report = await repo.refreshSubscription(id, viaProxy: _viaProxy);
+        report = await repo.refreshSubscription(id, currentProxy: () => _viaProxy);
       } finally {
         await refreshProfiles();
       }
@@ -1666,7 +1666,7 @@ class AppState extends ChangeNotifier {
     for (final p in due) {
       if (repo.generation != gen) return;
       try {
-        await repo.refreshSubscription(p.id, viaProxy: _viaProxy);
+        await repo.refreshSubscription(p.id, currentProxy: () => _viaProxy);
         if (repo.generation != gen) return;
         touchedActive |= await _affectsActive(p.id);
       } on StaleRefreshException {
@@ -1824,7 +1824,7 @@ class AppState extends ChangeNotifier {
             url: url,
             name: subs.length == 1 && suggestedName != null && suggestedName.isNotEmpty ? suggestedName : null,
           );
-          await repo.refreshSubscription(id, viaProxy: _viaProxy);
+          await repo.refreshSubscription(id, currentProxy: () => _viaProxy);
         } catch (e) {
           errors.add(tr('订阅导入失败：{0}', [e]));
         }

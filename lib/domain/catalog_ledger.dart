@@ -5,7 +5,8 @@
 /// A refresh reserves its sequence number the moment it is accepted, then
 /// reads one snapshot of its source and the catalog and activates its
 /// ticket from it: the catalog epoch, a keyed digest of the request
-/// (never the URL itself) and the catalog revision. At commit time the
+/// (never the URL itself, including the proxy the request goes through)
+/// and the catalog revision. At commit time the
 /// ticket is judged against the catalog as it is then. The existing
 /// transaction still decides what is written; a [RefreshShadow] records
 /// where the two differ.
@@ -57,8 +58,8 @@ enum RefreshVerdict {
   /// A newer refresh of the same source was accepted: never commit.
   superseded,
 
-  /// The source was deleted, changed kind, or its URL or request options
-  /// changed: never commit.
+  /// The source was deleted, changed kind, or its URL, request options or
+  /// proxy target changed: never commit.
   sourceChanged,
 
   /// A backup restore replaced the catalog: never commit.
@@ -78,15 +79,21 @@ class CatalogLedger {
   final _reserved = <int, int>{};
   final _latest = <int, int>{};
 
-  /// The keyed digest of what a refresh of a source requests. Tickets and
-  /// the source at commit time use this one rule.
+  /// The keyed digest of what a refresh of a source requests: its
+  /// settings and [viaProxy], the proxy the request goes through (null:
+  /// direct). Tickets and the source at commit time use this one rule.
   String sourceKey({
     required String kind,
     required String? url,
     required String userAgent,
     required bool useProxyUpdate,
+    required String? viaProxy,
   }) => _key
-      .convert(utf8.encode(jsonEncode([kind, url, userAgent, useProxyUpdate])))
+      .convert(
+        utf8.encode(
+          jsonEncode([kind, url, userAgent, useProxyUpdate, viaProxy]),
+        ),
+      )
       .toString();
 
   /// The newest active sequence number of [source] (0: none yet).
