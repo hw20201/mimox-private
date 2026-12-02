@@ -24,6 +24,18 @@ M2 的范围（D1—D3）拆成三个切片：**M2-PLAN-01** 冻结编译输入�
 - **入口验收**　从真实的 `ConfigApplier.build`／`apply` 入口驱动：普通配置、含 Xray 节点、含 visual／merge／script 覆写（脚本只运行一次）、脚本＋Xray 兼容路径、attach／离线分组不比较、关闭影子比较、影子各环节故障注入不影响部署。DATA-03、DATA-04 的固定样本在纯函数层断言。
 - **完成证据**　影子比较结果（`ShadowReport`）完成后异步写入该次部署尝试的 `planId`；测试列表、实跑结果、跳过项、回退动作（关闭影子比较）。
 
+## M2 第二张任务卡　M2-CAT-01
+
+本卡做 M2 的第二片（D1：DATA-01、DATA-02），与 M2-PLAN-01 相同的迁移方式：旧刷新事务照常写入，新规则以影子判定并比较，不改写入者。M2-ENG-01 不在本卡。
+
+**用户故事**　用户手动刷新与后台自动刷新同一订阅、刷新途中编辑节点或修改订阅地址、恢复备份时，只有最新受理且仍然有效的刷新可以提交，失效的下载结果不能覆盖较新的资料；订阅重命名、相似节点、被借用节点下架、跨来源同名时，节点 ID、用户补丁、顺序、固定选择与手选引擎保持，有歧义的留待复核。
+
+- **先读**　[资料仓库](../../lib/data/profile_repo.dart) 的 `refreshSubscription`／`applySubscriptionContent`、[节点匹配](../../lib/domain/node_identity.dart)、[应用状态](../../lib/app/app_state.dart) 的 `updateSubscription`／`runAutoUpdate`、[资料契约 §2 并发刷新](data-contract.md)。
+- **实现范围**　纯函数层 `CatalogLedger`：每来源刷新序号（申请时记录 URL、请求选项摘要、世代与资料修订），提交时按「世代 → 来源（删除、类型、URL、请求选项）→ 序号 → 资料修订」给出判定：可提交、世代失效、来源已变、已被较新刷新取代、修订已变需从新快照重验。资料修订首期由业务数据的内容摘要给出（不含 `last_updated_at`、`last_error`、流量信息、启用标记、排序、测速结果等遥测与展示字段），不改 schema。刷新提交前在写事务外从同一读快照预演身份匹配与新节点 ID（按 `sqlite_sequence` 推算），与旧事务内的实际匹配和实际 ID 比较。每次刷新留下影子记录（来源、序号、判定、旧路径结果、身份比较），只报告差异，不含节点凭证或订阅地址。影子出错不影响刷新；`ProfileRepo.shadowCatalog` 可关闭。
+- **不做**　不改数据库 schema 与迁移、不改旧刷新事务的写入与校验、不改节点匹配规则、不持久化世代与序号（M5 条件写入时再定）、不开始 M2-ENG-01。
+- **入口验收**　从真实入口驱动：本机 HTTP 服务器提供订阅，`refreshSubscription` 并发 A、B（B 先提交、A 最后返回）、期间修改 URL 或请求选项、恢复备份（`invalidateInFlight`）、刷新途中编辑节点补丁；`AppState.updateSubscription` 与 `runAutoUpdate` 同时刷新同一订阅。DATA-02 样本：订阅重命名、相似节点冲突（待复核）、被借用／被选中节点下架、跨来源同名，断言旧 ID、补丁、顺序、固定选择与手选引擎。
+- **完成证据**　影子记录与判定、旧路径与新规则不一致之处的清单（作为替换刷新事务前要处理的问题）、测试列表、实跑结果、跳过项、回退动作（关闭影子判定）。
+
 ## 顺序、门槛与回退
 
 | 阶段 | 交付面及前置 | 合入／放量证据 | 回退动作 |
@@ -73,3 +85,4 @@ M2 的范围（D1—D3）拆成三个切片：**M2-PLAN-01** 冻结编译输入�
 | M1 二次审计整改 | 已实现，待独立审计 | 针对 bdba3f2 的审计。**P1-01** 只要还有 MimoX 值就判为冲突（不写、保留回执），只有 MimoX 改过的值全部被替换才视为外部接管；原先 `ProxyServer` 被改即删回执会丢失原 PAC。**P1-02** 回滚的数据库记录（失败行的 failed／rolled_back 与恢复行的 last_good、同配置其他服务行 superseded）在一个事务内完成；失败时 `RecoveryResult` 如实区分「内核已恢复」与 `recordError`，不完整、Degraded，可在面板「重新记录」重试且不动内核。**P1-03** 实时选择捕获明确为不适用／已捕获（含空）／不可用；有正在服务的部署却读不到时，在改动内核前取消切换（fail closed）；若被迫在无捕获下恢复，记为恢复问题，不算完整。**P2-01** 每个已捕获的策略组都核实，缺失、类型变化、成员缺失、被拒绝、回读不一致、固定节点未恢复都以「组：原因」记入 `selectionIssues`；不适用于目标配置的历史选择不算问题。**P2-02** 语义：`RuntimeFacts.systemProxy` 表示 MimoX 自己的接管（契约 §3：Idle 针对本应用持有的资源），另增只读的 `osSystemProxy`（`mimox-core sysproxy observe`：系统当前设置与按回执的归属 none／mimox／external／mixed／unknown）；没有回执不等于系统没有代理；读取失败为未知而非关闭；MimoX 已设置但系统显示的不是它的值或无法读取时，其接管为未知、Degraded。观察只在启动、每次设置／释放／修复后及显式刷新时读取，不持续监视。 |
 | M1 | 审计通过（2026-12-02，第五轮，`2cc4fe2`） | 五轮独立审计的问题均已整改（PR #2）。真实 Windows 系统代理、TUN、服务模式仍由用户在本机／VM 验证。 |
 | M2-PLAN-01 | 待复审（2026-12-02，第三轮整改：isolate 语言一致） | `lib/domain/compile_plan.dart`、`lib/domain/overrides.dart`（稳定排序）、`lib/app/config_applier.dart`（影子隔离与测试接口）；`test/domain/compile_plan_test.dart`（44；上一轮报告的 40 有误，实为 38）、`test/app/m2_shadow_plan_test.dart`（14，含 5 项故障注入）、`test/domain/m2_shadow_cost_test.dart`（3）；`flutter analyze` 无问题；全量 flutter test 与 CI 结果见提交与 PR #3；Go、数据库 schema 与迁移、部署写入者均未改动。主 isolate 开销（2000 节点、5001 条规则，冻结＋脚本记录＋启动比较）：0 个脚本约 12 ms、1 个约 19 ms、10 个约 94 ms（每次记录约 8 ms）；比较本身在另一个 isolate 上约 0.3–0.45 s。跳过：真机；`dart format` 只用于本片新增的四个文件（仓库现有代码大多未按 `dart format` 排版，`config_applier.dart` 格式化会改写约 230 行既有部署代码，未做）；Android 上的 Dart isolate 未运行（本机无设备、模拟器与 adb；在 CI 运行需新增模拟器作业与 `integration_test` 依赖，超出本片允许的文件；Android Kotlin Compile 通过不代表 isolate 已验证）；Go race 只在 Linux 运行（需要 cgo），Windows 跳过；`ech_test` 依赖真实 mihomo 下载 GeoSite.dat，本机网络超时时失败，与本片无关。限制：脚本覆写＋Xray 节点只校验受管绑定；旧路径每次连接仍构建 3 次。回退：`ConfigApplier.shadowPlans = false`。 |
+| M2-CAT-01 | 待审计（2026-12-02） | `lib/domain/catalog_ledger.dart`、`lib/data/catalog_revision.dart`、`lib/data/profile_repo.dart`（影子钩子，只读）；`test/data/m2_catalog_test.dart`（20，含 4 项故障注入）；全量 flutter test 395 通过（两次）、`flutter analyze` 无问题；schema、迁移、刷新写入与匹配规则、Go 均未改动。影子发现旧路径与新规则不一致两处：①同一来源并发刷新时，较早发起、最后返回的刷新仍会提交并覆盖较新的结果（`runAutoUpdate` 不经 `_guard`，可与手动刷新并发）；②下载期间修改请求选项（User-Agent、经代理更新）后旧路径仍提交。这两处是替换刷新事务前要处理的问题。开销：2000 节点、5001 条规则的订阅一次应用多约 60–90 ms，其中修订摘要约 44 ms 在写事务内。跳过：真机；世代与刷新序号只在内存（进程重启后从 0 开始），持久化待 M5；托管设置（偏好）不在资料修订内。回退：`ProfileRepo.shadowCatalog = false`。 |

@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/drift.dart';
+import '../domain/catalog_ledger.dart';
 
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart';
@@ -13,6 +15,7 @@ import '../domain/node_identity.dart';
 import '../domain/rule_template.dart';
 import '../domain/share_link.dart';
 import '../domain/xray.dart';
+import 'catalog_revision.dart';
 import 'db.dart';
 import 'subscription_fetcher.dart';
 import '../domain/subscription_headers.dart' show subscriptionNameFromUrl;
@@ -72,6 +75,94 @@ class ProfileRepo {
   /// Invalidates any in-flight subscription refreshes so stale responses
   /// cannot overwrite newly restored profiles.
   void invalidateInFlight() => _generation++;
+
+  // ================================================================ M2-CAT-01 shadow
+
+  /// M2-CAT-01: every refresh takes a ticket from [catalogLedger] and is
+  /// judged by the new commit rule next to the existing transaction
+  /// ([refreshShadows]). The existing transaction still decides what is
+  /// written; turning this off is the slice's rollback.
+  bool shadowCatalog = true;
+  final catalogLedger = CatalogLedger();
+
+  /// The latest refreshes as the new rule saw them (newest last, at most 50).
+  final refreshShadows = <RefreshShadow>[];
+
+  /// Called with each shadow record (diagnostics, tests).
+  void Function(RefreshShadow)? onRefreshShadow;
+
+  /// Test seam: runs after a refresh took its ticket, before it downloads.
+  Future<void> Function(int profileId)? debugAfterTicket;
+
+  /// Test seam (fault injection): called in each shadow stage ('ticket',
+  /// 'preflight', 'judge'); a throw there must never reach the refresh.
+  void Function(String stage)? debugShadowFault;
+
+  static String _requestOptions(Profile p) =>
+      sha256.convert(utf8.encode('${p.userAgent ?? uaClashMeta}\u0000${p.useProxyUpdate}')).toString();
+
+  Future<RefreshTicket?> _ticket(int profileId) async {
+    if (!shadowCatalog) return null;
+    try {
+      final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
+      if (p == null) return null;
+      debugShadowFault?.call('ticket');
+      String? revision;
+      try {
+        revision = await catalogRevision(db);
+      } catch (_) {}
+      return catalogLedger.request(profileId,
+          epoch: _generation, kind: p.kind, url: p.url, options: _requestOptions(p), revision: revision);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _recordShadow(RefreshShadow s) {
+    refreshShadows.add(s);
+    if (refreshShadows.length > 50) refreshShadows.removeAt(0);
+    try {
+      onRefreshShadow?.call(s);
+    } catch (_) {}
+  }
+
+  static OldRefreshOutcome _outcomeOf(Object e) => switch (e) {
+        StaleRefreshException() => OldRefreshOutcome.stale,
+        ProfileRejected() || FetchException() => OldRefreshOutcome.rejected,
+        _ => OldRefreshOutcome.failed,
+      };
+
+  /// Identities predicted from one read snapshot, outside the write
+  /// transaction: the same match as the transaction does, and the ids the
+  /// inserts would get from the allocator.
+  Future<IdentityPlan> _preflightIdentity(int profileId, List<ProxyMap> incoming) async {
+    debugShadowFault?.call('preflight');
+    return db.transaction(() async {
+        final oldRows = await (db.select(db.nodes)
+              ..where((n) => n.ownerProfile.equals(profileId) & n.source.equals('subscription')))
+            .get();
+        final referenced = await _referencedNodeIds();
+        final plan = planUpdate([
+          for (final o in oldRows)
+            StoredNode(
+              id: o.id,
+              type: o.type,
+              upstreamName: o.upstreamName,
+              upstreamId: o.upstreamId,
+              fp: NodeFingerprint(o.fpCore, o.fpFull),
+              hasUserData: o.userPatch != null || o.remark != null || o.favorite || referenced.contains(o.id),
+            ),
+        ], incoming);
+        var next = await nextNodeId(db);
+        return IdentityPlan(
+          matched: {for (final e in plan.matched.entries) e.key: e.value.$1},
+          inserted: {for (final i in plan.inserts) i: next++},
+          deleted: plan.deletes,
+          stale: plan.stale,
+          needsReview: plan.needsReview.toList(),
+        );
+      });
+  }
 
   // ================================================================ library
 
@@ -173,22 +264,33 @@ class ProfileRepo {
     final gen = _generation;
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     final expectedUrl = p.url;
+    final ticket = await _ticket(profileId);
+    var reachedApply = false;
     try {
+      if (ticket != null) await debugAfterTicket?.call(profileId);
       final res = await fetchSubscription(Uri.parse(expectedUrl!),
           userAgent: p.userAgent ?? uaClashMeta, viaProxy: p.useProxyUpdate ? viaProxy : null);
       if (_generation != gen) throw const StaleRefreshException();
+      reachedApply = true;
       final report = await applySubscriptionContent(
         profileId,
         res,
         expectedGeneration: gen,
         expectedUrl: expectedUrl,
+        ticket: ticket,
       );
       if (_generation != gen) throw const StaleRefreshException();
       report.borrowerChanges.addAll(await syncBorrowers(profileId));
       return report;
     } on StaleRefreshException {
+      if (ticket != null && !reachedApply) {
+        _recordShadow(RefreshShadow(ticket: ticket, verdict: null, old: OldRefreshOutcome.stale));
+      }
       rethrow;
     } catch (e) {
+      if (ticket != null && !reachedApply) {
+        _recordShadow(RefreshShadow(ticket: ticket, verdict: null, old: _outcomeOf(e)));
+      }
       if (_generation != gen) throw const StaleRefreshException();
       final cur = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
       if (cur == null || cur.kind != 'subscription' || cur.url != expectedUrl) {
@@ -207,6 +309,64 @@ class ProfileRepo {
     FetchResult res, {
     int? expectedGeneration,
     String? expectedUrl,
+    RefreshTicket? ticket,
+  }) async {
+    // M2-CAT-01: a direct apply (a local YAML edit, an import) takes its own
+    // ticket here; a refresh brings the one it took when it started.
+    ticket ??= await _ticket(profileId);
+    RefreshVerdict? verdict;
+    IdentityPlan? preflight, actual;
+    String? shadowError;
+    void record(OldRefreshOutcome old) {
+      final t = ticket;
+      if (t == null) return;
+      _recordShadow(RefreshShadow(
+          ticket: t, verdict: verdict, old: old, preflight: preflight, actual: actual, error: shadowError));
+    }
+
+    try {
+      final report = await _applySubscriptionContent(profileId, res,
+          expectedGeneration: expectedGeneration,
+          expectedUrl: expectedUrl,
+          shadow: ticket == null
+              ? null
+              : _ApplyShadow(
+                  preflight: (incoming) async {
+                    try {
+                      preflight = await _preflightIdentity(profileId, incoming);
+                    } catch (e) {
+                      shadowError ??= 'preflight: $e';
+                    }
+                  },
+                  judge: (p0) async {
+                    try {
+                      debugShadowFault?.call('judge');
+                      verdict = catalogLedger.judge(ticket!,
+                          epoch: _generation,
+                          source: p0 == null
+                              ? const SourceNow(exists: false)
+                              : SourceNow(exists: true, kind: p0.kind, url: p0.url, options: _requestOptions(p0)),
+                          revision: await catalogRevision(db));
+                    } catch (e) {
+                      shadowError ??= 'judge: $e';
+                    }
+                  },
+                  assigned: (plan) => actual = plan,
+                ));
+      record(OldRefreshOutcome.committed);
+      return report;
+    } catch (e) {
+      record(_outcomeOf(e));
+      rethrow;
+    }
+  }
+
+  Future<UpdateReport> _applySubscriptionContent(
+    int profileId,
+    FetchResult res, {
+    int? expectedGeneration,
+    String? expectedUrl,
+    _ApplyShadow? shadow,
   }) async {
     final items = analyzeImport(res.body);
     ClashProfile? clash;
@@ -267,10 +427,15 @@ class ProfileRepo {
     final tmpRaw = File('${rawFile.path}.tmp');
     await tmpRaw.writeAsString(res.body, flush: true);
     await tmpRaw.rename(rawFile.path);
+    await shadow?.preflight(incoming);
 
     String? prevRawRel;
     try {
       await db.transaction(() async {
+        if (shadow != null) {
+          // The new rule, judged where the existing checks run (reads only).
+          await shadow.judge(await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull());
+        }
         if (expectedGeneration != null && _generation != expectedGeneration) {
           throw const StaleRefreshException();
         }
@@ -319,6 +484,7 @@ class ProfileRepo {
         ));
         idByName[p['name'] as String] = id;
       }
+      final insertedIds = <int, int>{};
       for (final i in plan.inserts) {
         final p = incoming[i];
         final xo = incomingXrayOnly[i];
@@ -329,7 +495,15 @@ class ProfileRepo {
               NodeInput(p, xray: incomingXray[i], xrayOnly: xo, engine: xo ? engineAutoXray : engineAuto),
             ).copyWith(sortOrder: Value(i)));
         idByName[p['name'] as String] = id;
+        insertedIds[i] = id;
       }
+      shadow?.assigned(IdentityPlan(
+        matched: {for (final e in plan.matched.entries) e.key: e.value.$1},
+        inserted: insertedIds,
+        deleted: plan.deletes,
+        stale: plan.stale,
+        needsReview: plan.needsReview.toList(),
+      ));
       if (plan.deletes.isNotEmpty) {
         await (db.delete(db.nodes)..where((n) => n.id.isIn(plan.deletes))).go();
       }
@@ -1247,4 +1421,18 @@ abstract final class NodeCaps {
   static const runMihomo = 4;
   static const runXray = 8;
   static const exportLink = 16;
+}
+
+/// M2-CAT-01: the hooks the shadow needs inside one apply (observation only).
+class _ApplyShadow {
+  _ApplyShadow({required this.preflight, required this.judge, required this.assigned});
+
+  /// After parsing, before the write transaction.
+  final Future<void> Function(List<ProxyMap> incoming) preflight;
+
+  /// At the start of the write transaction, with the source as it is then.
+  final Future<void> Function(Profile? source) judge;
+
+  /// The identities the transaction assigned.
+  final void Function(IdentityPlan plan) assigned;
 }
