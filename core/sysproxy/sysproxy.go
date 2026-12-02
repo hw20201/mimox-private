@@ -2,14 +2,16 @@
 // docs/architecture/runtime-contract.md §4 "Windows 用户态与系统代理").
 //
 // Ownership is decided from a persistent receipt, written before the first
-// registry write: the exact original values (present or not, type, bytes),
-// the values MimoX writes, and the stage. Restoring writes back only the
-// fields that still hold MimoX's own value; a field another program changed
-// is never overwritten. When MimoX values and foreign values are mixed the
-// current settings are kept and a conflict is reported for an explicit
-// repair. The registry has no cross-process compare-and-swap: re-reading
-// right before and after writing narrows, but cannot close, the window in
-// which another program writes at the same time.
+// registry write: the exact original values (present or not, type, raw
+// bytes), the values MimoX writes, and the stage. Setting re-reads every
+// value right before writing it and stops when another program changed it;
+// restoring writes back only the fields that still hold MimoX's own value.
+// When MimoX values and foreign values are mixed, or when ownership cannot
+// be proven at all, nothing is written, the receipt is kept and the caller
+// gets a conflict or unknown-owner result for an explicit repair. The
+// registry has no cross-process compare-and-swap: re-reading right before
+// and after writing narrows, but cannot close, the window in which another
+// program writes at the same time.
 package sysproxy
 
 import (
@@ -24,18 +26,21 @@ import (
 	"unicode/utf16"
 )
 
-// Registry value types used here (winnt.h).
+// Registry value types (winnt.h).
 const (
+	TypeNone     uint32 = 0
 	TypeSZ       uint32 = 1
 	TypeExpandSZ uint32 = 2
 	TypeDWORD    uint32 = 4
+	typeMax      uint32 = 11 // REG_QWORD
 )
 
 // The four Internet Settings values MimoX writes, in write order.
 var Fields = []string{"ProxyEnable", "ProxyServer", "ProxyOverride", "AutoConfigURL"}
 
-// Value is one registry value exactly as found: absent, or a type and raw
-// bytes (strings without their terminating NUL).
+// Value is one registry value exactly as found: absent, or a type and the
+// raw bytes the registry returned (strings keep whatever terminators they
+// had). Decoding for display is separate ([Decode]).
 type Value struct {
 	Present bool   `json:"present"`
 	Type    uint32 `json:"type,omitempty"`
@@ -50,15 +55,48 @@ func (v Value) Equal(o Value) bool {
 	return !v.Present || (v.Type == o.Type && bytes.Equal(v.Data, o.Data))
 }
 
+func (v Value) valid() error {
+	if !v.Present {
+		if v.Type != 0 || len(v.Data) != 0 {
+			return errors.New("absent value with a type or data")
+		}
+		return nil
+	}
+	if v.Type > typeMax {
+		return fmt.Errorf("unknown registry type %d", v.Type)
+	}
+	if v.Type == TypeDWORD && len(v.Data) != 4 {
+		return fmt.Errorf("REG_DWORD with %d bytes", len(v.Data))
+	}
+	return nil
+}
+
 // Snapshot holds the values of [Fields] by name.
 type Snapshot map[string]Value
+
+func (s Snapshot) valid() error {
+	if len(s) != len(Fields) {
+		return fmt.Errorf("%d values, want %d", len(s), len(Fields))
+	}
+	for _, f := range Fields {
+		v, ok := s[f]
+		if !ok {
+			return fmt.Errorf("%s missing", f)
+		}
+		if err := v.valid(); err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+	}
+	return nil
+}
 
 // Store reads and writes the user's Internet Settings. Read fails as a
 // whole when a value cannot be read (for example access denied); a value
 // that does not exist is returned as not Present.
 type Store interface {
 	Read() (Snapshot, error)
-	// Write sets a value, or deletes it when v is not Present.
+	// Write sets a value exactly (type and bytes), or deletes it when v is
+	// not Present.
 	Write(name string, v Value) error
 	// Notify tells WinINet-based programs that the settings changed.
 	Notify()
@@ -79,6 +117,14 @@ const DefaultBypass = "localhost;127.*;10.*;172.16.*;172.17.*;172.18.*;172.19.*;
 // ErrUnsupported is returned on platforms without an implementation yet.
 var ErrUnsupported = errors.New("system proxy is not supported on this platform yet")
 
+// ErrExternalChange: another program changed a value while MimoX was
+// setting the proxy; MimoX did not take over.
+var ErrExternalChange = errors.New("another program changed the system proxy while MimoX was setting it")
+
+// ErrOwnershipUnresolved: a receipt whose ownership is unknown or in
+// conflict must be repaired before MimoX sets the proxy again.
+var ErrOwnershipUnresolved = errors.New("the system proxy has an unresolved MimoX receipt; repair it first")
+
 // DWORD builds a REG_DWORD value.
 func DWORD(n uint32) Value {
 	b := make([]byte, 4)
@@ -86,9 +132,10 @@ func DWORD(n uint32) Value {
 	return Value{Present: true, Type: TypeDWORD, Data: b}
 }
 
-// SZ builds a REG_SZ value (UTF-16LE, no terminator).
+// SZ builds a REG_SZ value as Windows stores one written by RegSetValueEx
+// with a terminated string: UTF-16LE plus one NUL.
 func SZ(s string) Value {
-	u := utf16.Encode([]rune(s))
+	u := append(utf16.Encode([]rune(s)), 0)
 	b := make([]byte, 2*len(u))
 	for i, c := range u {
 		binary.LittleEndian.PutUint16(b[2*i:], c)
@@ -96,13 +143,19 @@ func SZ(s string) Value {
 	return Value{Present: true, Type: TypeSZ, Data: b}
 }
 
+// str decodes a string value for display: up to the first NUL.
 func (v Value) str() string {
-	if !v.Present || (v.Type != TypeSZ && v.Type != TypeExpandSZ) || len(v.Data)%2 != 0 {
+	if !v.Present || (v.Type != TypeSZ && v.Type != TypeExpandSZ) {
 		return ""
 	}
-	u := make([]uint16, len(v.Data)/2)
-	for i := range u {
-		u[i] = binary.LittleEndian.Uint16(v.Data[2*i:])
+	n := len(v.Data) / 2
+	u := make([]uint16, 0, n)
+	for i := 0; i < n; i++ {
+		c := binary.LittleEndian.Uint16(v.Data[2*i:])
+		if c == 0 {
+			break
+		}
+		u = append(u, c)
 	}
 	return string(utf16.Decode(u))
 }
@@ -155,18 +208,23 @@ type Receipt struct {
 	Stage    string   `json:"stage"`
 	Original Snapshot `json:"original"`
 	Desired  Snapshot `json:"desired"`
-	// Legacy: converted from a pre-receipt backup; Desired is inferred.
-	Legacy bool `json:"legacy,omitempty"`
+
+	// Legacy: read from a pre-receipt backup. It recorded the original
+	// only; what MimoX wrote, and so who owns the current values, is unknown.
+	Legacy bool `json:"-"`
 }
 
 const receiptVersion = 1
 
-// LoadReceipt reads the receipt at path; nil when there is none. A backup
-// from an older MimoX (plain Settings JSON) is converted: its original
-// keeps only what that format recorded (an empty string reads as absent),
-// and MimoX's values are inferred from what older versions wrote (enabled,
-// a loopback server as found in cur, the default bypass, no PAC).
-func LoadReceipt(path string, cur Snapshot) (*Receipt, error) {
+// ErrInvalidReceipt wraps every reason a receipt file cannot be used. The
+// file is never removed or acted on in that case.
+var ErrInvalidReceipt = errors.New("invalid system proxy receipt")
+
+// LoadReceipt reads the receipt at path; nil when there is none. A receipt
+// must match version 1 exactly (all four values, known stage, valid value
+// shapes, no unknown fields). A backup from an older MimoX (the exact
+// Settings JSON it wrote) is read as a legacy receipt.
+func LoadReceipt(path string) (*Receipt, error) {
 	buf, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -174,25 +232,56 @@ func LoadReceipt(path string, cur Snapshot) (*Receipt, error) {
 	if err != nil {
 		return nil, err
 	}
-	var probe struct {
-		V int `json:"v"`
-	}
+	bad := func(why error) error { return fmt.Errorf("%w %s: %v", ErrInvalidReceipt, path, why) }
+	var probe map[string]json.RawMessage
 	if err := json.Unmarshal(buf, &probe); err != nil {
-		return nil, fmt.Errorf("system proxy receipt %s: %w", path, err)
+		return nil, bad(err)
 	}
-	if probe.V > receiptVersion {
-		return nil, fmt.Errorf("system proxy receipt %s has version %d, newer than this MimoX", path, probe.V)
-	}
-	if probe.V == receiptVersion {
+	if rawV, ok := probe["v"]; ok {
+		var v int
+		if err := json.Unmarshal(rawV, &v); err != nil {
+			return nil, bad(fmt.Errorf("version: %w", err))
+		}
+		if v != receiptVersion {
+			return nil, bad(fmt.Errorf("version %d, this MimoX reads %d", v, receiptVersion))
+		}
 		var r Receipt
-		if err := json.Unmarshal(buf, &r); err != nil {
-			return nil, fmt.Errorf("system proxy receipt %s: %w", path, err)
+		dec := json.NewDecoder(bytes.NewReader(buf))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&r); err != nil {
+			return nil, bad(err)
+		}
+		switch r.Stage {
+		case StagePending, StageApplied, StageRestoring:
+		default:
+			return nil, bad(fmt.Errorf("stage %q", r.Stage))
+		}
+		if err := r.Original.valid(); err != nil {
+			return nil, bad(fmt.Errorf("original: %w", err))
+		}
+		if err := r.Desired.valid(); err != nil {
+			return nil, bad(fmt.Errorf("desired: %w", err))
 		}
 		return &r, nil
 	}
+	return loadLegacy(probe, bad)
+}
+
+// loadLegacy accepts only what older versions wrote: exactly the four
+// Settings keys with their JSON types.
+func loadLegacy(probe map[string]json.RawMessage, bad func(error) error) (*Receipt, error) {
+	if len(probe) != 4 {
+		return nil, bad(fmt.Errorf("legacy backup with %d keys, want enabled/server/bypass/pac_url", len(probe)))
+	}
 	var old Settings
-	if err := json.Unmarshal(buf, &old); err != nil {
-		return nil, fmt.Errorf("system proxy backup %s: %w", path, err)
+	for key, dst := range map[string]any{"enabled": &old.Enabled, "server": &old.Server, "bypass": &old.Bypass, "pac_url": &old.PACURL} {
+		raw, ok := probe[key]
+		if !ok {
+			return nil, bad(fmt.Errorf("legacy backup without %q", key))
+		}
+		if err := json.Unmarshal(raw, dst); err != nil {
+			return nil, bad(fmt.Errorf("legacy %q: %w", key, err))
+		}
 	}
 	str := func(s string) Value {
 		if s == "" {
@@ -204,20 +293,14 @@ func LoadReceipt(path string, cur Snapshot) (*Receipt, error) {
 	if old.Enabled {
 		en = 1
 	}
-	server := Value{Present: true, Type: TypeSZ, Data: []byte("\x00not-mimox")}
-	if s := cur["ProxyServer"].str(); strings.HasPrefix(s, "127.0.0.1:") {
-		server = SZ(s)
-	}
-	return &Receipt{
-		V:        receiptVersion,
-		Stage:    StageApplied,
-		Legacy:   true,
-		Original: Snapshot{"ProxyEnable": DWORD(en), "ProxyServer": str(old.Server), "ProxyOverride": str(old.Bypass), "AutoConfigURL": str(old.PACURL)},
-		Desired:  Snapshot{"ProxyEnable": DWORD(1), "ProxyServer": server, "ProxyOverride": SZ(DefaultBypass), "AutoConfigURL": {}},
-	}, nil
+	orig := Snapshot{"ProxyEnable": DWORD(en), "ProxyServer": str(old.Server), "ProxyOverride": str(old.Bypass), "AutoConfigURL": str(old.PACURL)}
+	return &Receipt{V: receiptVersion, Stage: StageApplied, Legacy: true, Original: orig}, nil
 }
 
 func saveReceipt(path string, r *Receipt) error {
+	if r.Legacy {
+		return errors.New("system proxy: a legacy backup is never rewritten")
+	}
 	r.V = receiptVersion
 	buf, err := json.Marshal(r)
 	if err != nil {
@@ -256,14 +339,24 @@ type Ownership struct {
 	// Fields holding a value neither original nor MimoX's: another program
 	// (or the user) changed them.
 	External []string `json:"external"`
+	// Fields whose owner cannot be told (legacy backup: MimoX's values were
+	// never recorded).
+	Unknown []string `json:"unknown"`
 }
 
 // Classify compares cur with the receipt. A field equal to both the
 // original and MimoX's value counts as neither.
 func Classify(cur Snapshot, r *Receipt) Ownership {
-	o := Ownership{Ours: []string{}, External: []string{}}
+	o := Ownership{Ours: []string{}, External: []string{}, Unknown: []string{}}
 	for _, f := range Fields {
-		c, orig, want := cur[f], r.Original[f], r.Desired[f]
+		c, orig := cur[f], r.Original[f]
+		if r.Legacy {
+			if !c.Equal(orig) {
+				o.Unknown = append(o.Unknown, f)
+			}
+			continue
+		}
+		want := r.Desired[f]
 		switch {
 		case c.Equal(want) && !c.Equal(orig):
 			o.Ours = append(o.Ours, f)
@@ -278,21 +371,30 @@ func Classify(cur Snapshot, r *Receipt) Ownership {
 
 // Set points the system proxy at server. The receipt is written first; a
 // port change keeps the earliest original, and a value another program set
-// in between becomes the original to come back to.
+// in between becomes the original to come back to. Each value is re-read
+// right before it is written: when another program changed it since the
+// first read, MimoX records that value as the original, puts back what it
+// already wrote and returns [ErrExternalChange] (fail closed).
 func Set(st Store, server, bypass, receiptPath string) error {
+	prev, err := LoadReceipt(receiptPath)
+	if err != nil {
+		return err
+	}
 	cur, err := st.Read()
 	if err != nil {
 		return err
 	}
+	if prev != nil {
+		own := Classify(cur, prev)
+		if prev.Legacy && len(own.Unknown) > 0 {
+			return ErrOwnershipUnresolved
+		}
+	}
 	desired := Desired(server, bypass)
 	orig := Snapshot{}
-	prev, err := LoadReceipt(receiptPath, cur)
-	if err != nil {
-		return err
-	}
 	for _, f := range Fields {
 		orig[f] = cur[f]
-		if prev != nil && (cur[f].Equal(prev.Original[f]) || cur[f].Equal(prev.Desired[f])) {
+		if prev != nil && (cur[f].Equal(prev.Original[f]) || (!prev.Legacy && cur[f].Equal(prev.Desired[f]))) {
 			orig[f] = prev.Original[f]
 		}
 	}
@@ -300,14 +402,22 @@ func Set(st Store, server, bypass, receiptPath string) error {
 	if err := saveReceipt(receiptPath, r); err != nil {
 		return err
 	}
+	var written []string
 	for _, f := range Fields {
-		if cur[f].Equal(desired[f]) {
+		now, err := st.Read()
+		if err != nil {
+			return abortSet(st, r, receiptPath, written, nil, fmt.Errorf("system proxy: re-read before writing %s: %w", f, err))
+		}
+		if !now[f].Equal(cur[f]) && !now[f].Equal(desired[f]) {
+			return abortSet(st, r, receiptPath, written, []string{f}, fmt.Errorf("%w (%s)", ErrExternalChange, f))
+		}
+		if now[f].Equal(desired[f]) {
 			continue
 		}
 		if err := st.Write(f, desired[f]); err != nil {
-			st.Notify()
-			return fmt.Errorf("system proxy: write %s: %w", f, err)
+			return abortSet(st, r, receiptPath, written, nil, fmt.Errorf("system proxy: write %s: %w", f, err))
 		}
+		written = append(written, f)
 	}
 	st.Notify()
 	back, err := st.Read()
@@ -315,10 +425,43 @@ func Set(st Store, server, bypass, receiptPath string) error {
 		return fmt.Errorf("system proxy: read back: %w", err)
 	}
 	if diff := differing(back, desired); len(diff) > 0 {
-		return fmt.Errorf("system proxy: %s changed while being set", strings.Join(diff, ", "))
+		return abortSet(st, r, receiptPath, written, diff, fmt.Errorf("%w (%s)", ErrExternalChange, strings.Join(diff, ", ")))
 	}
 	r.Stage = StageApplied
 	return saveReceipt(receiptPath, r)
+}
+
+// abortSet stops a takeover that cannot finish. Values another program
+// wrote become the original (persisted first), the values MimoX already
+// wrote are put back where they still hold MimoX's value, and the receipt
+// is removed only when nothing of MimoX's is left; otherwise it stays as
+// the evidence a later restore uses.
+func abortSet(st Store, r *Receipt, receiptPath string, written, external []string, cause error) error {
+	if len(external) > 0 {
+		if now, err := st.Read(); err == nil {
+			for _, f := range external {
+				if !now[f].Equal(r.Desired[f]) {
+					r.Original[f] = now[f]
+				}
+			}
+		}
+		if err := saveReceipt(receiptPath, r); err != nil {
+			return errors.Join(cause, err)
+		}
+	}
+	if err := writeBack(st, r.Original, r.Desired, written); err != nil {
+		return errors.Join(cause, err)
+	}
+	back, err := st.Read()
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("system proxy: read back after stopping: %w", err))
+	}
+	if own := Classify(back, r); len(own.Ours) == 0 {
+		if err := os.Remove(receiptPath); err != nil {
+			return errors.Join(cause, err)
+		}
+	}
+	return cause
 }
 
 // Restore outcomes.
@@ -328,6 +471,7 @@ const (
 	OutcomeOriginal     = "original"      // already the original; receipt dropped
 	OutcomeKeptExternal = "kept_external" // another program took over; its settings were kept
 	OutcomeConflict     = "conflict"      // mixed MimoX and foreign values; nothing written
+	OutcomeUnknownOwner = "unknown_owner" // a legacy backup cannot prove who set the values; nothing written
 )
 
 // Result of [Restore] and [Repair].
@@ -337,23 +481,23 @@ type Result struct {
 }
 
 // Restore gives the system proxy back. It writes only fields that still
-// hold MimoX's value; with foreign values present it writes nothing.
-// The receipt is removed once the original is read back (or nothing of
-// MimoX's is left), and kept on a conflict or an error.
+// hold MimoX's value; with foreign values present, or when ownership
+// cannot be proven, it writes nothing. The receipt is removed once the
+// original is read back (or nothing of MimoX's is left), and kept on a
+// conflict, an unknown owner or an error.
 func Restore(st Store, receiptPath string) (Result, error) {
-	if !hasReceipt(receiptPath) {
-		return Result{Outcome: OutcomeNothing}, nil
+	r, err := LoadReceipt(receiptPath)
+	if err != nil || r == nil {
+		return Result{Outcome: OutcomeNothing}, err
 	}
 	cur, err := st.Read()
 	if err != nil {
 		return Result{}, err
 	}
-	r, err := LoadReceipt(receiptPath, cur)
-	if err != nil || r == nil {
-		return Result{Outcome: OutcomeNothing}, err
-	}
 	own := Classify(cur, r)
 	switch {
+	case r.Legacy && len(own.Unknown) > 0:
+		return Result{OutcomeUnknownOwner, own}, nil
 	case contains(own.External, "ProxyServer"):
 		// The proxy now points somewhere else: whatever other values still
 		// equal MimoX's (ProxyEnable=1 is common to every proxy client)
@@ -376,20 +520,17 @@ func Restore(st Store, receiptPath string) (Result, error) {
 	return confirm(st, r, receiptPath, OutcomeRestored)
 }
 
-// Repair settles a conflict at the user's explicit request: original puts
-// every field back to the original; otherwise the current settings are
-// kept and MimoX forgets its takeover.
+// Repair settles a conflict or an unknown owner at the user's explicit
+// request: original puts every field back to the original; otherwise the
+// current settings are kept and MimoX forgets its takeover.
 func Repair(st Store, receiptPath string, original bool) (Result, error) {
-	if !hasReceipt(receiptPath) {
-		return Result{Outcome: OutcomeNothing}, nil
+	r, err := LoadReceipt(receiptPath)
+	if err != nil || r == nil {
+		return Result{Outcome: OutcomeNothing}, err
 	}
 	cur, err := st.Read()
 	if err != nil {
 		return Result{}, err
-	}
-	r, err := LoadReceipt(receiptPath, cur)
-	if err != nil || r == nil {
-		return Result{Outcome: OutcomeNothing}, err
 	}
 	own := Classify(cur, r)
 	if !original {
@@ -403,15 +544,12 @@ func Repair(st Store, receiptPath string, original bool) (Result, error) {
 
 // Status reports ownership without writing anything; nil without a receipt.
 func Status(st Store, receiptPath string) (*Ownership, error) {
-	if !hasReceipt(receiptPath) {
-		return nil, nil
+	r, err := LoadReceipt(receiptPath)
+	if err != nil || r == nil {
+		return nil, err
 	}
 	cur, err := st.Read()
 	if err != nil {
-		return nil, err
-	}
-	r, err := LoadReceipt(receiptPath, cur)
-	if err != nil || r == nil {
 		return nil, err
 	}
 	own := Classify(cur, r)
@@ -463,13 +601,6 @@ func confirm(st Store, r *Receipt, receiptPath, outcome string) (Result, error) 
 		return Result{}, fmt.Errorf("system proxy: %s did not come back", strings.Join(diff, ", "))
 	}
 	return Result{outcome, Classify(back, r)}, os.Remove(receiptPath)
-}
-
-// hasReceipt is false only when the file certainly does not exist: any
-// other stat error is left to the read that follows.
-func hasReceipt(path string) bool {
-	_, err := os.Stat(path)
-	return !errors.Is(err, os.ErrNotExist)
 }
 
 func contains(list []string, s string) bool {

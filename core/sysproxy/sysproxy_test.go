@@ -5,7 +5,6 @@ package sysproxy
 // touches the real registry.
 
 import (
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,6 +18,8 @@ type fakeStore struct {
 	readErr error
 	// failWrite fails the n-th write (1-based); 0 never.
 	failWrite int
+	// crashWrite panics at the n-th write: the process is killed there.
+	crashWrite int
 	// afterWrite runs after every successful write (another program racing).
 	afterWrite func(f *fakeStore)
 }
@@ -43,6 +44,9 @@ func (f *fakeStore) Read() (Snapshot, error) {
 }
 
 func (f *fakeStore) Write(name string, v Value) error {
+	if f.crashWrite > 0 && len(f.writes)+1 == f.crashWrite {
+		panic("process killed")
+	}
 	if f.failWrite > 0 && len(f.writes)+1 == f.failWrite {
 		f.writes = append(f.writes, "FAIL "+name)
 		return errors.New("injected write failure")
@@ -87,7 +91,7 @@ func TestSetRestoreKeepsPACAndAbsentValuesExactly(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustEqual(t, st.vals, Desired("127.0.0.1:7897", ""))
-	r, _ := LoadReceipt(p, st.vals)
+	r, _ := LoadReceipt(p)
 	if r.Stage != StageApplied {
 		t.Fatalf("stage %q", r.Stage)
 	}
@@ -108,7 +112,7 @@ func TestOddTypesAndEmptyStringRoundTrip(t *testing.T) {
 	odd := Snapshot{
 		"ProxyEnable":   {Present: true, Type: TypeSZ, Data: SZ("1").Data}, // wrong type, kept as is
 		"ProxyServer":   {Present: true, Type: TypeExpandSZ, Data: SZ("%HOST%:3128").Data},
-		"ProxyOverride": SZ(""), // present but empty: not the same as absent
+		"ProxyOverride": SZ(""), // present, only a terminator: not the same as absent
 		"AutoConfigURL": {},
 	}
 	st, p := newStore(odd), receiptPath(t)
@@ -204,17 +208,25 @@ func TestRepairToOriginal(t *testing.T) {
 	}
 }
 
+// setUntilKilled runs Set and kills it (no deferred cleanup of Set runs)
+// on the n-th registry write: the process ends between two writes.
+func setUntilKilled(st *fakeStore, p string, n int) {
+	st.crashWrite = n
+	func() {
+		defer func() { _ = recover() }()
+		_ = Set(st, "127.0.0.1:7897", "", p)
+	}()
+	st.crashWrite = 0
+}
+
 func TestCrashBetweenWritesRestoresOnlyOurFields(t *testing.T) {
 	st, p := newStore(pacUser), receiptPath(t)
-	st.failWrite = 3 // ProxyEnable, ProxyServer written; ProxyOverride fails
-	if err := Set(st, "127.0.0.1:7897", "", p); err == nil {
-		t.Fatal("injected failure not reported")
-	}
-	r, _ := LoadReceipt(p, st.vals)
+	setUntilKilled(st, p, 3) // ProxyEnable, ProxyServer written; killed at ProxyOverride
+	r, _ := LoadReceipt(p)
 	if r == nil || r.Stage != StagePending {
 		t.Fatalf("receipt %+v", r)
 	}
-	st.failWrite, st.writes = 0, nil
+	st.writes = nil
 	res, err := Restore(st, p)
 	if err != nil || res.Outcome != OutcomeRestored {
 		t.Fatalf("%+v %v", res, err)
@@ -225,11 +237,23 @@ func TestCrashBetweenWritesRestoresOnlyOurFields(t *testing.T) {
 	mustEqual(t, st.vals, pacUser)
 }
 
+// A write that fails (instead of a kill) is taken back by Set itself.
+func TestWriteFailureDuringSetIsTakenBack(t *testing.T) {
+	st, p := newStore(pacUser), receiptPath(t)
+	st.failWrite = 3
+	if err := Set(st, "127.0.0.1:7897", "", p); err == nil {
+		t.Fatal("injected failure not reported")
+	}
+	mustEqual(t, st.vals, pacUser)
+	if exists(p) {
+		t.Fatal("receipt kept although everything was taken back")
+	}
+}
+
 func TestCrashBeforeFirstWrite(t *testing.T) {
 	st, p := newStore(pacUser), receiptPath(t)
-	st.failWrite = 1
-	_ = Set(st, "127.0.0.1:7897", "", p)
-	st.failWrite, st.writes = 0, nil
+	setUntilKilled(st, p, 1)
+	st.writes = nil
 	res, err := Restore(st, p)
 	if err != nil || res.Outcome != OutcomeOriginal || len(st.writes) != 0 || exists(p) {
 		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
@@ -278,30 +302,6 @@ func TestNoReceiptNeedsNoRegistry(t *testing.T) {
 	}
 }
 
-func TestLegacyBackupStillRestores(t *testing.T) {
-	st, p := newStore(Desired("127.0.0.1:7897", "")), receiptPath(t)
-	old, _ := json.Marshal(Settings{Enabled: false, Server: "corp:8080", PACURL: "http://wpad.corp/proxy.pac"})
-	if err := os.WriteFile(p, old, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res, err := Restore(st, p)
-	if err != nil || res.Outcome != OutcomeRestored {
-		t.Fatalf("%+v %v", res, err)
-	}
-	mustEqual(t, st.vals, pacUser)
-}
-
-func TestLegacyBackupWithForeignProxyKeepsIt(t *testing.T) {
-	foreign := Snapshot{"ProxyEnable": DWORD(1), "ProxyServer": SZ("10.0.0.1:3128"), "ProxyOverride": SZ(DefaultBypass)}
-	st, p := newStore(foreign), receiptPath(t)
-	old, _ := json.Marshal(Settings{})
-	_ = os.WriteFile(p, old, 0o600)
-	res, err := Restore(st, p)
-	if err != nil || res.Outcome != OutcomeKeptExternal || len(st.writes) != 0 {
-		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
-	}
-}
-
 func TestSetAfterExternalChangeAdoptsItAsOriginal(t *testing.T) {
 	st, p := newStore(pacUser), receiptPath(t)
 	if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
@@ -321,15 +321,4 @@ func TestSetAfterExternalChangeAdoptsItAsOriginal(t *testing.T) {
 	}
 	want["ProxyOverride"] = SZ("*.corp;<local>")
 	mustEqual(t, st.vals, want)
-}
-
-func TestFutureReceiptVersionIsRefused(t *testing.T) {
-	st, p := newStore(pacUser), receiptPath(t)
-	_ = os.WriteFile(p, []byte(`{"v":99}`), 0o600)
-	if _, err := Restore(st, p); err == nil {
-		t.Fatal("a newer receipt was interpreted")
-	}
-	if len(st.writes) != 0 {
-		t.Fatal("wrote")
-	}
 }

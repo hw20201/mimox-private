@@ -1,0 +1,246 @@
+package sysproxy
+
+// M1 audit fixes (P1-03, P1-04, P2-01, P2-03). Fake registry only.
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"reflect"
+	"testing"
+)
+
+func writeLegacy(t *testing.T, p string, old Settings) {
+	t.Helper()
+	buf, _ := json.Marshal(old)
+	if err := os.WriteFile(p, buf, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An older MimoX crashed with its proxy set. Its backup never recorded what
+// it wrote, so even a loopback server cannot be proven to be MimoX's.
+func TestLegacyBackupCannotProveOwnershipWritesNothing(t *testing.T) {
+	st, p := newStore(Desired("127.0.0.1:7897", "")), receiptPath(t)
+	writeLegacy(t, p, Settings{Enabled: false, Server: "corp:8080", PACURL: "http://wpad.corp/proxy.pac"})
+
+	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeUnknownOwner || len(st.writes) != 0 || !exists(p) {
+		t.Fatalf("%+v %v writes=%v kept=%v", res, err, st.writes, exists(p))
+	}
+	// The user chooses to restore the original recorded by the old backup.
+	res, err = Repair(st, p, true)
+	if err != nil || res.Outcome != OutcomeRestored || exists(p) {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got := Decode(st.vals); got != (Settings{Server: "corp:8080", PACURL: "http://wpad.corp/proxy.pac"}) {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestLegacyBackupWithForeignLoopbackProxyKeepsIt(t *testing.T) {
+	// The second case is the one the old code got wrong: the other client
+	// uses the same bypass list old MimoX wrote, so every value looked like
+	// MimoX's and was overwritten.
+	for name, bypass := range map[string]string{"own bypass list": "localhost;<local>", "same bypass as old MimoX": DefaultBypass} {
+		t.Run(name, func(t *testing.T) { legacyForeignLoopback(t, bypass) })
+	}
+}
+
+func legacyForeignLoopback(t *testing.T, bypass string) {
+	// Given: an old MimoX backup, and another proxy client on 127.0.0.1:7897.
+	clash := Snapshot{"ProxyEnable": DWORD(1), "ProxyServer": SZ("127.0.0.1:7897"), "ProxyOverride": SZ(bypass), "AutoConfigURL": {}}
+	st, p := newStore(clash), receiptPath(t)
+	writeLegacy(t, p, Settings{Enabled: false})
+
+	// When: MimoX starts and restores the stale backup.
+	res, err := Restore(st, p)
+
+	// Then: nothing is written, the backup stays, ownership is unknown.
+	if err != nil || res.Outcome != OutcomeUnknownOwner {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if len(st.writes) != 0 {
+		t.Fatalf("overwrote the other client: %v", st.writes)
+	}
+	mustEqual(t, st.vals, clash)
+	if !exists(p) {
+		t.Fatal("unresolved backup deleted")
+	}
+	// Setting the proxy is refused until the user decides.
+	if err := Set(st, "127.0.0.1:7898", "", p); !errors.Is(err, ErrOwnershipUnresolved) || len(st.writes) != 0 {
+		t.Fatalf("set over an unresolved backup: %v writes=%v", err, st.writes)
+	}
+	// "Keep current" settles it without writing.
+	if res, err := Repair(st, p, false); err != nil || res.Outcome != OutcomeKeptExternal || exists(p) || len(st.writes) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	mustEqual(t, st.vals, clash)
+}
+
+func TestLegacyBackupThatIsAlreadyOriginalIsDropped(t *testing.T) {
+	st, p := newStore(Snapshot{"ProxyEnable": DWORD(0), "ProxyServer": {}, "ProxyOverride": {}, "AutoConfigURL": {}}), receiptPath(t)
+	writeLegacy(t, p, Settings{})
+	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeOriginal || exists(p) || len(st.writes) != 0 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestReceiptSchemaFailsClosed(t *testing.T) {
+	good := func() map[string]any {
+		r := &Receipt{V: 1, Stage: StageApplied, Original: pacUser, Desired: Desired("127.0.0.1:7897", "")}
+		buf, _ := json.Marshal(r)
+		var m map[string]any
+		_ = json.Unmarshal(buf, &m)
+		return m
+	}
+	edit := func(f func(m map[string]any)) func() []byte {
+		return func() []byte {
+			m := good()
+			f(m)
+			b, _ := json.Marshal(m)
+			return b
+		}
+	}
+	section := func(m map[string]any, k string) map[string]any { return m[k].(map[string]any) }
+	cases := map[string]func() []byte{
+		"truncated":          func() []byte { return []byte(`{"v":1,"stage":"app`) },
+		"not an object":      func() []byte { return []byte(`[1,2]`) },
+		"future version":     func() []byte { return []byte(`{"v":2}`) },
+		"version as string":  func() []byte { return []byte(`{"v":"1"}`) },
+		"version zero":       func() []byte { return []byte(`{"v":0,"stage":"applied"}`) },
+		"any json":           func() []byte { return []byte(`{"foo":1}`) },
+		"empty object":       func() []byte { return []byte(`{}`) },
+		"legacy wrong type":  func() []byte { return []byte(`{"enabled":"yes","server":"","bypass":"","pac_url":""}`) },
+		"legacy extra key":   func() []byte { return []byte(`{"enabled":true,"server":"","bypass":"","pac_url":"","x":1}`) },
+		"legacy missing key": func() []byte { return []byte(`{"enabled":true,"server":"","bypass":"","pacurl":""}`) },
+		"bad stage":          edit(func(m map[string]any) { m["stage"] = "done" }),
+		"unknown field":      edit(func(m map[string]any) { m["extra"] = true }),
+		"missing value":      edit(func(m map[string]any) { delete(section(m, "original"), "ProxyServer") }),
+		"extra value":        edit(func(m map[string]any) { section(m, "desired")["ProxyBypass"] = map[string]any{"present": false} }),
+		"missing desired":    edit(func(m map[string]any) { delete(m, "desired") }),
+		"short dword": edit(func(m map[string]any) {
+			section(m, "desired")["ProxyEnable"] = map[string]any{"present": true, "type": 4, "data": "AQ=="}
+		}),
+		"absent with data": edit(func(m map[string]any) {
+			section(m, "desired")["AutoConfigURL"] = map[string]any{"present": false, "data": "AQ=="}
+		}),
+		"unknown registry type": edit(func(m map[string]any) {
+			section(m, "original")["ProxyServer"] = map[string]any{"present": true, "type": 99, "data": "AA=="}
+		}),
+		"value not an object": edit(func(m map[string]any) { section(m, "original")["ProxyServer"] = "127.0.0.1:1" }),
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			st, p := newStore(Desired("127.0.0.1:7897", "")), receiptPath(t)
+			raw := body()
+			if err := os.WriteFile(p, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ops := map[string]func() error{
+				"restore": func() error { _, err := Restore(st, p); return err },
+				"repair":  func() error { _, err := Repair(st, p, true); return err },
+				"status":  func() error { _, err := Status(st, p); return err },
+				"set":     func() error { return Set(st, "127.0.0.1:7898", "", p) },
+			}
+			for op, run := range ops {
+				if err := run(); !errors.Is(err, ErrInvalidReceipt) {
+					t.Fatalf("%s: err %v, want ErrInvalidReceipt", op, err)
+				}
+			}
+			if len(st.writes) != 0 {
+				t.Fatalf("wrote %v", st.writes)
+			}
+			if got, _ := os.ReadFile(p); string(got) != string(raw) {
+				t.Fatal("invalid receipt changed or removed")
+			}
+		})
+	}
+}
+
+func TestRaceDuringSetPreservesForeignChange(t *testing.T) {
+	// Given: the user's settings, and another program that writes its
+	// server right after MimoX's first write.
+	st, p := newStore(pacUser), receiptPath(t)
+	st.afterWrite = func(f *fakeStore) {
+		f.afterWrite = nil
+		f.vals["ProxyServer"] = SZ("127.0.0.1:7890")
+	}
+
+	// When: MimoX sets its proxy.
+	err := Set(st, "127.0.0.1:7897", "", p)
+
+	// Then: it stops, the foreign server is not overwritten, and its own
+	// ProxyEnable write is taken back.
+	if !errors.Is(err, ErrExternalChange) {
+		t.Fatalf("err %v", err)
+	}
+	if !reflect.DeepEqual(st.writes, []string{"ProxyEnable", "ProxyEnable"}) {
+		t.Fatalf("writes %v", st.writes)
+	}
+	if !st.vals["ProxyServer"].Equal(SZ("127.0.0.1:7890")) {
+		t.Fatal("foreign server overwritten")
+	}
+	if !st.vals["ProxyEnable"].Equal(pacUser["ProxyEnable"]) {
+		t.Fatal("MimoX's ProxyEnable left behind")
+	}
+	if exists(p) {
+		t.Fatal("receipt kept although nothing of MimoX's is left")
+	}
+	// A later restore has nothing to do and writes nothing.
+	st.writes = nil
+	if res, err := Restore(st, p); err != nil || res.Outcome != OutcomeNothing || len(st.writes) != 0 {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+}
+
+func TestRaceDuringSetWhenTakingBackFailsKeepsEvidence(t *testing.T) {
+	st, p := newStore(pacUser), receiptPath(t)
+	st.afterWrite = func(f *fakeStore) {
+		f.afterWrite = nil
+		f.vals["ProxyServer"] = SZ("127.0.0.1:7890")
+		f.failWrite = 2 // taking back ProxyEnable fails
+	}
+	if err := Set(st, "127.0.0.1:7897", "", p); !errors.Is(err, ErrExternalChange) {
+		t.Fatalf("err %v", err)
+	}
+	r, err := LoadReceipt(p)
+	if err != nil || r == nil {
+		t.Fatalf("receipt %v %v", r, err)
+	}
+	if !r.Original["ProxyServer"].Equal(SZ("127.0.0.1:7890")) {
+		t.Fatal("the foreign value was not recorded as the original")
+	}
+	// Later restore: ProxyEnable is still MimoX's; the server is now the
+	// original, so restoring never touches it.
+	st.failWrite, st.writes = 0, nil
+	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeRestored || !reflect.DeepEqual(st.writes, []string{"ProxyEnable"}) {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+	if !st.vals["ProxyServer"].Equal(SZ("127.0.0.1:7890")) {
+		t.Fatal("foreign server overwritten by restore")
+	}
+}
+
+func TestRawBytesRoundTrip(t *testing.T) {
+	raw := func(typ uint32, b ...byte) Value { return Value{Present: true, Type: typ, Data: b} }
+	odd := Snapshot{
+		"ProxyEnable":   raw(TypeSZ, '1', 0),                           // wrong type for the switch
+		"ProxyServer":   raw(TypeSZ, 'a', 0, ':', 0, '1', 0),           // no terminator
+		"ProxyOverride": raw(TypeSZ, 'x', 0, 0, 0, 0, 0, 'y', 0, 0, 0), // several NULs, text after one
+		"AutoConfigURL": raw(TypeSZ),                                   // present, zero bytes
+	}
+	st, p := newStore(odd), receiptPath(t)
+	if err := Set(st, "127.0.0.1:7897", "", p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Restore(st, p); err != nil {
+		t.Fatal(err)
+	}
+	mustEqual(t, st.vals, odd)
+	if got := Decode(odd).Bypass; got != "x" {
+		t.Fatalf("decoding stops at the first NUL, got %q", got)
+	}
+}
