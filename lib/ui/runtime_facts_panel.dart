@@ -2,10 +2,23 @@ import 'package:material_ui/material_ui.dart';
 
 import '../app/app_state.dart';
 import '../app/runtime_facts.dart';
-import '../core_bridge/core_controller.dart' show SysProxyOwner;
+import '../core_bridge/core_controller.dart' show SysProxyOwner, SysProxyRelease;
 import '../l10n/l10n.dart';
+import 'common.dart' show confirm;
 import 'theme.dart';
 import 'widgets.dart';
+
+/// What restoring the original system proxy may overwrite, for each state
+/// that needs the user's decision (nothing was written automatically).
+String sysProxyRestoreRisk(SysProxyRelease c) {
+  if (c.unknownOwner) {
+    return tr('旧版备份无法确认现在的系统代理是谁设置的，恢复备份里的设置可能覆盖其他程序的设置');
+  }
+  if (c.unresolved) {
+    return tr('上次设置系统代理没有完成，恢复原来的设置可能覆盖这期间其他程序做的修改');
+  }
+  return tr('恢复原来的设置可能覆盖其他程序修改过的系统代理配置（{0}）', [c.external.join('、')]);
+}
 
 /// What is really in effect when not everything the user asked for is
 /// (runtime contract §3 "Degraded" / "Recovering"): the core, the system
@@ -77,17 +90,16 @@ class RuntimeFactsPanel extends StatelessWidget {
                   o.on == null ? m.bad : m.fair,
                   o.on == null ? o.error : o.target,
                 ),
-              if (s.sysProxyConflict?.unresolved ?? false)
+              if (s.sysProxyConflict case final c?) ...[
                 Text(
-                  tr('恢复原来的设置会覆盖现在的系统代理，包括其他程序可能做的修改'),
+                  sysProxyRestoreRisk(c),
                   style: TextStyle(color: m.fair, fontSize: 12),
                 ),
-              if (s.sysProxyConflict != null)
                 Wrap(
                   spacing: 8,
                   children: [
                     TextButton(
-                      onPressed: s.busy ? null : () => s.repairSystemProxy(restoreOriginal: true),
+                      onPressed: s.busy ? null : () => _restoreOriginal(context, c),
                       child: Text(legacy ? tr('恢复备份里的设置') : tr('恢复原来的设置')),
                     ),
                     TextButton(
@@ -96,6 +108,7 @@ class RuntimeFactsPanel extends StatelessWidget {
                     ),
                   ],
                 ),
+              ],
               if (f.capture.requested ||
                   f.capture.observed != ResourceState.off)
                 _resource(m, tr('TUN / 进程代理'), f.capture),
@@ -104,6 +117,20 @@ class RuntimeFactsPanel extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// Restoring overwrites the system proxy as it is now, possibly another
+  /// program's settings: only after the user confirms it.
+  Future<void> _restoreOriginal(BuildContext context, SysProxyRelease c) async {
+    final ok = await confirm(
+      context,
+      c.unknownOwner ? tr('恢复备份里的设置？') : tr('恢复原来的设置？'),
+      '${sysProxyRestoreRisk(c)}。${tr('其他程序现在的系统代理设置会被替换。')}',
+      ok: tr('恢复'),
+      danger: true,
+    );
+    if (!ok) return;
+    await s.repairSystemProxy(restoreOriginal: true);
   }
 
   Widget _resource(Mimo m, String name, ResourceFact r) {

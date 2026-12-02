@@ -257,6 +257,30 @@ class ScriptedCore extends CoreController {
   /// What the startup check of a receipt left by a crash reports.
   SysProxyRelease stale = SysProxyRelease.nothing;
 
+  /// Repairs asked of the core (true: restore original, false: keep).
+  final repairs = <bool>[];
+
+  /// The next repair fails with this.
+  Object? repairError;
+
+  /// What a repair reports; by default restored / kept_external.
+  SysProxyRelease? repairResult;
+
+  @override
+  Future<SysProxyRelease> repairSystemProxy({required bool restoreOriginal}) async {
+    repairs.add(restoreOriginal);
+    targets.add(restoreOriginal ? 'proxy:repair:original' : 'proxy:repair:keep');
+    if (repairError case final e?) {
+      repairError = null;
+      throw e;
+    }
+    final r = repairResult ?? SysProxyRelease(restoreOriginal ? 'restored' : 'kept_external');
+    if (!r.needsDecision) receipt = false;
+    // Only "restore original" writes; "keep" leaves the OS as it is.
+    if (restoreOriginal && r.outcome == 'restored') osServer = _osBefore;
+    return r;
+  }
+
   @override
   Future<SysProxyRelease> restoreStaleSystemProxy() async => stale;
 
