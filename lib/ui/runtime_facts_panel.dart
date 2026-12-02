@@ -56,6 +56,20 @@ class RuntimeFactsPanel extends StatelessWidget {
               if (f.systemProxy.requested ||
                   f.systemProxy.observed != ResourceState.off)
                 _resource(m, tr('系统代理'), f.systemProxy),
+              if (s.sysProxyConflict != null)
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    TextButton(
+                      onPressed: s.busy ? null : () => s.repairSystemProxy(restoreOriginal: true),
+                      child: Text(tr('恢复原来的设置')),
+                    ),
+                    TextButton(
+                      onPressed: s.busy ? null : () => s.repairSystemProxy(restoreOriginal: false),
+                      child: Text(tr('保留现在的设置')),
+                    ),
+                  ],
+                ),
               if (f.capture.requested ||
                   f.capture.observed != ResourceState.off)
                 _resource(m, tr('TUN / 进程代理'), f.capture),

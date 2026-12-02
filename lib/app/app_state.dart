@@ -140,7 +140,7 @@ class AppState extends ChangeNotifier {
   Future<void> _init({bool checkUpdateNotice = true}) async {
     // A backup left behind means the last run crashed with the proxy set.
     try {
-      await core.restoreStaleSystemProxy();
+      _onProxyRelease(await core.restoreStaleSystemProxy());
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
     }
@@ -287,9 +287,11 @@ class AppState extends ChangeNotifier {
     if (want == _sysProxyPort) return;
     try {
       if (want == null) {
-        await core.setSystemProxy(false);
+        _onProxyRelease(await core.releaseSystemProxy());
       } else {
         await core.setSystemProxy(true, port: want);
+        // Setting adopts another program's values as the ones to restore.
+        sysProxyConflict = null;
       }
       _sysProxyPort = want;
       _sysProxyProblem = null;
@@ -304,6 +306,26 @@ class AppState extends ChangeNotifier {
   /// Why the last system proxy change did not go through (runtime facts).
   String? _sysProxyProblem;
 
+  /// MimoX values and another program's values are mixed in the system
+  /// proxy settings: nothing was written; the user decides (R3).
+  SysProxyRelease? sysProxyConflict;
+
+  void _onProxyRelease(SysProxyRelease r) {
+    sysProxyConflict = r.conflict ? r : null;
+    if (r.conflict) {
+      _notices.add(tr('系统代理有一部分被其他程序改过，MimoX 没有改动它。请在首页选择恢复原来的设置，或保留现在的设置'));
+    } else if (r.keptExternal) {
+      _notices.add(tr('系统代理已被其他程序修改，MimoX 保留了它的设置'));
+    }
+  }
+
+  /// Settles [sysProxyConflict] (the user's explicit choice).
+  Future<void> repairSystemProxy({required bool restoreOriginal}) => _guard(() async {
+        final r = await core.repairSystemProxy(restoreOriginal: restoreOriginal);
+        sysProxyConflict = r.conflict ? r : null;
+        if (r.conflict) lastError = tr('系统代理在恢复时又被其他程序修改了，请再试一次');
+      });
+
   Future<void> setSystemProxy(bool on) async {
     settings.systemProxy = on;
     await _syncSystemProxy();
@@ -314,7 +336,7 @@ class AppState extends ChangeNotifier {
     await _stopTun();
     if (_sysProxyPort != null) {
       try {
-        await core.setSystemProxy(false);
+        _onProxyRelease(await core.releaseSystemProxy());
         _sysProxyPort = null;
       } catch (_) {}
     }
@@ -587,7 +609,7 @@ class AppState extends ChangeNotifier {
   Future<void> disconnect() => _guard(() async {
         // Restore first, so no app is left pointing at a port about to close.
         if (_sysProxyPort != null) {
-          await core.setSystemProxy(false);
+          _onProxyRelease(await core.releaseSystemProxy());
           _sysProxyPort = null;
         }
         // The TUN first too: without the core it would cut every program off.
@@ -1409,11 +1431,19 @@ class AppState extends ChangeNotifier {
       _ => core.isRunning ? ResourceState.unknown : ResourceState.off,
     };
     final proxyWanted = core.supportsSystemProxy && settings.systemProxy && core.isRunning;
-    final systemProxy = ResourceFact(
-      requested: proxyWanted,
-      observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
-      reason: proxyWanted && _sysProxyPort == null ? _sysProxyProblem : null,
-    );
+    final conflict = sysProxyConflict;
+    final systemProxy = conflict != null
+        ? ResourceFact(
+            requested: proxyWanted,
+            observed: ResourceState.unknown,
+            reason: tr('MimoX 的设置（{0}）和其他程序的修改（{1}）混在一起，没有自动恢复',
+                [conflict.ours.join('、'), conflict.external.join('、')]),
+          )
+        : ResourceFact(
+            requested: proxyWanted,
+            observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
+            reason: proxyWanted && _sysProxyPort == null ? _sysProxyProblem : null,
+          );
     final captureWanted = _tunWanted && core.isRunning;
     final cp = _captureProblem;
     final captureOn = settings.desktopProxify && !settings.desktopTun
@@ -1812,7 +1842,7 @@ class AppState extends ChangeNotifier {
         repo.invalidateInFlight();
         if (_sysProxyPort != null) {
           try {
-            await core.setSystemProxy(false);
+            _onProxyRelease(await core.releaseSystemProxy());
             _sysProxyPort = null;
           } catch (_) {}
         }

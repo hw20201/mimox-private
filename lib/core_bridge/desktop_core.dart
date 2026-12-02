@@ -220,10 +220,32 @@ class DesktopCore extends CoreController {
     }
   }
 
-  /// Crash recovery (SPEC §6.2): a backup left behind means the last run did
-  /// not restore the system proxy.
   @override
-  Future<void> restoreStaleSystemProxy() => setSystemProxy(false);
+  Future<SysProxyRelease> releaseSystemProxy() => _sysproxyResult(['restore']);
+
+  @override
+  Future<SysProxyRelease> repairSystemProxy({required bool restoreOriginal}) =>
+      _sysproxyResult(['repair', '-mode', restoreOriginal ? 'original' : 'keep']);
+
+  /// Crash recovery (SPEC §6.2): a receipt left behind means the last run
+  /// did not give the system proxy back.
+  @override
+  Future<SysProxyRelease> restoreStaleSystemProxy() => releaseSystemProxy();
+
+  Future<SysProxyRelease> _sysproxyResult(List<String> cmd) async {
+    if (demoMode) return SysProxyRelease.nothing;
+    final dir = await _dataDir();
+    final backup = '${dir.path}${Platform.pathSeparator}sysproxy.backup.json';
+    final r = await Process.run(_coreExe(), ['sysproxy', ...cmd, '-backup', backup]);
+    if (r.exitCode != 0) {
+      throw Exception('sysproxy failed: ${r.stdout}${r.stderr}'.trim());
+    }
+    for (final line in const LineSplitter().convert('${r.stdout}')) {
+      final t = line.trim();
+      if (t.startsWith('{')) return SysProxyRelease.fromJson(Map<String, Object?>.from(jsonDecode(t) as Map));
+    }
+    return SysProxyRelease.restored;
+  }
 
   @override
   void dispose() {

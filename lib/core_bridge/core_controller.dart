@@ -88,10 +88,50 @@ abstract class CoreController {
 
   Future<void> setSystemProxy(bool enabled, {int port = 7890}) async {}
 
-  /// Puts back a system proxy a crashed run left behind (SPEC §6.2).
-  Future<void> restoreStaleSystemProxy() async {}
+  /// Gives the system proxy back (runtime contract R3): only values that
+  /// still hold MimoX's own settings are restored; another program's
+  /// changes are kept, and a mix is reported as a conflict without writing.
+  Future<SysProxyRelease> releaseSystemProxy() async {
+    await setSystemProxy(false);
+    return SysProxyRelease.restored;
+  }
+
+  /// Settles a [SysProxyRelease.conflict] at the user's explicit request:
+  /// [restoreOriginal] puts every value back to what it was before MimoX,
+  /// otherwise the current settings stay and MimoX forgets its takeover.
+  Future<SysProxyRelease> repairSystemProxy({required bool restoreOriginal}) async => SysProxyRelease.nothing;
+
+  /// Puts back a system proxy a crashed run left behind (SPEC §6.2), from
+  /// the persistent receipt.
+  Future<SysProxyRelease> restoreStaleSystemProxy() async => SysProxyRelease.nothing;
 
   void dispose() {}
+}
+
+/// Outcome of giving the system proxy back (`mimox-core sysproxy restore`).
+class SysProxyRelease {
+  const SysProxyRelease(this.outcome, {this.ours = const [], this.external = const []});
+
+  static const nothing = SysProxyRelease('nothing');
+  static const restored = SysProxyRelease('restored');
+
+  /// nothing | restored | original | kept_external | conflict
+  final String outcome;
+
+  /// Registry values still holding MimoX's settings.
+  final List<String> ours;
+
+  /// Registry values another program (or the user) changed.
+  final List<String> external;
+
+  bool get conflict => outcome == 'conflict';
+  bool get keptExternal => outcome == 'kept_external';
+
+  factory SysProxyRelease.fromJson(Map<String, Object?> j) => SysProxyRelease(
+        '${j['outcome'] ?? 'nothing'}',
+        ours: [for (final f in (j['ours'] as List? ?? const [])) '$f'],
+        external: [for (final f in (j['external'] as List? ?? const [])) '$f'],
+      );
 }
 
 /// Script override through the core sandbox (SPEC §3.11).

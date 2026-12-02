@@ -5,7 +5,9 @@
 //	mimox-core version
 //	mimox-core call     -in REQUEST.json -out RESPONSE.json   (script override, backup seal/open)
 //	mimox-core sysproxy set     -server 127.0.0.1:7890 -backup FILE [-bypass LIST]
-//	mimox-core sysproxy restore -backup FILE
+//	mimox-core sysproxy restore -backup FILE    (prints {"outcome":...} then OK)
+//	mimox-core sysproxy status  -backup FILE    (prints ownership JSON or null)
+//	mimox-core sysproxy repair  -backup FILE -mode original|keep
 //	mimox-core sysproxy get
 //	mimox-core svc '<json>'   one command to mimox-svc (TUN service, M5)
 //	mimox-core procs [-icons] running programs as JSON (process picker)
@@ -232,31 +234,56 @@ func cmdSysproxy(args []string) error {
 	fs := flag.NewFlagSet("sysproxy", flag.ExitOnError)
 	server := fs.String("server", "", "host:port")
 	bypass := fs.String("bypass", "", "bypass list")
-	backup := fs.String("backup", "", "backup file")
+	backup := fs.String("backup", "", "receipt file (formerly: backup)")
+	mode := fs.String("mode", "", "repair: original | keep")
 	_ = fs.Parse(args[1:])
 
+	st := sysproxy.OS
+	if st == nil {
+		return sysproxy.ErrUnsupported
+	}
+	if args[0] != "get" && *backup == "" {
+		return fmt.Errorf("-backup is required")
+	}
+	printJSON := func(v any) {
+		out, _ := json.Marshal(v)
+		fmt.Println(string(out))
+	}
 	switch args[0] {
 	case "set":
-		if *server == "" || *backup == "" {
-			return fmt.Errorf("-server and -backup are required")
+		if *server == "" {
+			return fmt.Errorf("-server is required")
 		}
-		if err := sysproxy.Set(*server, *bypass, *backup); err != nil {
+		if err := sysproxy.Set(st, *server, *bypass, *backup); err != nil {
 			return err
 		}
 	case "restore":
-		if *backup == "" {
-			return fmt.Errorf("-backup is required")
-		}
-		if err := sysproxy.Restore(*backup); err != nil {
+		res, err := sysproxy.Restore(st, *backup)
+		if err != nil {
 			return err
 		}
+		printJSON(res)
+	case "repair":
+		if *mode != "original" && *mode != "keep" {
+			return fmt.Errorf("-mode must be original or keep")
+		}
+		res, err := sysproxy.Repair(st, *backup, *mode == "original")
+		if err != nil {
+			return err
+		}
+		printJSON(res)
+	case "status":
+		own, err := sysproxy.Status(st, *backup)
+		if err != nil {
+			return err
+		}
+		printJSON(own)
 	case "get":
 		s, err := sysproxy.Get()
 		if err != nil {
 			return err
 		}
-		out, _ := json.Marshal(s)
-		fmt.Println(string(out))
+		printJSON(s)
 		return nil
 	default:
 		usage()

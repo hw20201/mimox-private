@@ -27,9 +27,9 @@ jobs:
           go-version-file: core/go.mod
           cache-dependency-path: core/go.sum
       - name: Go vet
-        run: go vet ./engine ./tools ./xrayplug ./svc ./procmatch ./cmd/mimox-core
+        run: go vet ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy ./cmd/mimox-core
       - name: Go test
-        run: go test -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch
+        run: go test -count=1 ./engine ./tools ./xrayplug ./svc ./procmatch ./sysproxy
 
   flutter:
     name: Flutter Analyze & Test

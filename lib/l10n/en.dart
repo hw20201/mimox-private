@@ -1194,6 +1194,15 @@ const en = <String, String>{
   '没有生效': 'Not in effect',
   '未开启': 'Off',
   '仍在生效，等待关闭': 'Still in effect, waiting to be turned off',
+  // ---- system proxy ownership (M1 R3)
+  '系统代理有一部分被其他程序改过，MimoX 没有改动它。请在首页选择恢复原来的设置，或保留现在的设置':
+      'Another program changed part of the system proxy settings, so MimoX left them alone. On the home page, choose to restore the original settings or keep the current ones',
+  '系统代理已被其他程序修改，MimoX 保留了它的设置': 'Another program changed the system proxy; MimoX kept its settings',
+  '系统代理在恢复时又被其他程序修改了，请再试一次': 'Another program changed the system proxy during the restore; please try again',
+  'MimoX 的设置（{0}）和其他程序的修改（{1}）混在一起，没有自动恢复':
+      "MimoX's values ({0}) and another program's changes ({1}) are mixed, so nothing was restored automatically",
+  '恢复原来的设置': 'Restore the original settings',
+  '保留现在的设置': 'Keep the current settings',
   '备份不完整：数据库里缺少配置或节点表，没有恢复': 'Incomplete backup: the database lacks the profiles or nodes table; nothing was restored',
   '备份不完整：缺少数据库（db.json），没有恢复': 'Incomplete backup: the database (db.json) is missing; nothing was restored',
   '备份不完整：缺少文件 {0}，没有恢复': 'Incomplete backup: {0} is missing; nothing was restored',

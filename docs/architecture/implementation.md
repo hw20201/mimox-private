@@ -56,4 +56,5 @@
 | 切片 | 状态 | 证据与未覆盖项 |
 | --- | --- | --- |
 | M1-WIN-01 | 已实现，待真机/VM 验证 | 切换前记录正在服务的部署（内核实际接受的配置原文），失败时只恢复它并做健康检查；无前态证据时不猜测回滚。新增只读 `runtimeFacts`（内核／系统代理／TUN 或进程代理分项，Active／Degraded／Recovering／Idle），首页显示「部分生效」面板。回归样例 `test/app/switch_rollback_test.dart`（R1 五条、R2 驱动缺失、断开回 Idle）；改动前 R1 实测重载了更新的 C。用可编排的假内核和假服务验证，真实驱动缺失、服务模式和 Windows 系统代理仍须用户在本机／VM 验证。执行写入者未变：仍是 AppState／ConfigApplier。 |
-| M1 其余 | 待实施 | Windows 系统代理所有权与外部修改对账（R3）。 |
+| M1-R3 | 已实现，待用户本机验证 | `core/sysproxy` 在首次写注册表前持久化回执（四个值的原始存在性、类型与字节，MimoX 写入值，阶段 pending/applied/restoring）；跨端口重设保留最早原值，期间被外部改过的值作为新的原值。恢复只写回仍是 MimoX 值的字段，每个字段写前再读一次，写后整组回读；`ProxyServer` 被其他程序改走视为外部接管，保留并删除回执；MimoX 值与外部值混合时不写任何值、保留回执，首页「部分生效」面板提供「恢复原来的设置／保留现在的设置」。读取被拒绝时不写入、保留回执；旧版备份格式按旧语义推断后恢复；未来版本回执拒绝解释。Go 用例 `core/sysproxy/sysproxy_test.go` 15 条（假注册表），Dart 用例 `test/app/sysproxy_ownership_test.dart` 4 条。已加入 CI 包清单。真实注册表读写（含 RegSetValueExW 原样写回）未在本机运行，按约定由用户验证。 |
+| M1 | 两项完成 | 下一阶段 M2：资料和计划快照（D1—D3）。 |
