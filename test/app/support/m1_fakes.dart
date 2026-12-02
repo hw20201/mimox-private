@@ -61,6 +61,26 @@ class FakeMihomo {
 
   /// Groups whose PUT is refused.
   final rejectSelect = <String>{};
+
+  /// GET /proxies fails (the controller times out or errors).
+  bool failGroups = false;
+
+  /// Runs after each load: lets a test change what the core reports
+  /// (a group missing, another type, a member gone).
+  void Function(FakeMihomo m)? afterLoad;
+
+  void removeGroup(String name) {
+    _groups.remove(name);
+    _order.remove(name);
+  }
+
+  void retype(String name, String type) => _groups[name]!['type'] = type;
+
+  void removeMember(String group, String member) {
+    final g = _groups[group]!;
+    g['all'] = [for (final x in g['all'] as List) if (x != member) x];
+    if (g['now'] == member) g['now'] = (g['all'] as List).firstOrNull;
+  }
   final _order = <String>[];
 
   static Future<FakeMihomo> start() async {
@@ -96,6 +116,7 @@ class FakeMihomo {
       };
       _order.add(name);
     }
+    afterLoad?.call(this);
   }
 
   /// Selects inside the core without the app (another controller client).
@@ -112,6 +133,9 @@ class FakeMihomo {
     req.response.headers.contentType = ContentType.json;
     if (path == '/version') {
       req.response.write(jsonEncode({'version': 'fake'}));
+    } else if (path == '/proxies' && req.method == 'GET' && failGroups) {
+      req.response.statusCode = 500;
+      req.response.write(jsonEncode({'message': 'injected: controller failed to list groups'}));
     } else if (path == '/proxies' && req.method == 'GET') {
       req.response.write(jsonEncode({
         'proxies': {

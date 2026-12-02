@@ -1433,4 +1433,6 @@ const en = <String, String>{
   '记录恢复结果失败：{0}': 'Could not record the restore: {0}',
   '切换没有生效：{0}。内核已恢复原来的配置，但记录没有更新：{1}': 'The switch did not take effect: {0}. The core is back on the previous profile, but the record was not updated: {1}',
   '重新记录': 'Record again',
+  '无法读取正在运行的策略组选择，切换已取消，内核没有改动：{0}': 'Could not read the running group selections, so the switch was cancelled and the core was not changed: {0}',
+  '切换前的策略组选择没有读到，无法确认恢复的是当时的选择：{0}': 'The group selections before the switch could not be read, so the restored selections cannot be confirmed: {0}',
 };

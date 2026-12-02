@@ -131,6 +131,19 @@ class ConfigApplier {
       await _setStatus(rowId, 'validated');
       return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
     }
+    // Fail closed (P1-03): a deployment is serving but its selections
+    // cannot be read, so a failed switch could not be rolled back exactly.
+    // Stop before the core is touched.
+    final capture = attempt.previousLive;
+    if (capture is LiveUnavailable) {
+      final why = tr('无法读取正在运行的策略组选择，切换已取消，内核没有改动：{0}', [capture.reason]);
+      try {
+        await _setStatus(rowId, 'failed', error: why);
+      } catch (_) {
+        // The row stays 'candidate' (never served); the outcome reports it.
+      }
+      return ApplyOutcome.fail(tr('应用'), why, gen: gen, warnings: warnings, scriptLogs: logs);
+    }
     final hash = sha256.convert(utf8.encode(yaml)).toString();
     String? err;
     MihomoApi? api;
@@ -446,6 +459,11 @@ class ConfigApplier {
   Future<List<String>> _restoreLiveSelections(MihomoApi api, Deployment target, LiveCapture live) async {
     final stored = await _storedNames(target);
     final captured = live is LiveCaptured ? live.selections : null;
+    // Without a capture the stored choices are put back; when a capture
+    // was needed but failed that is never a verified restore.
+    final unavailable = live is LiveUnavailable
+        ? tr('切换前的策略组选择没有读到，无法确认恢复的是当时的选择：{0}', [live.reason])
+        : null;
     final wantNow = captured?.now ?? stored;
     final wantFixed = captured?.fixed;
     var groups = {for (final g in await api.groups()) g.name: g};
@@ -474,7 +492,7 @@ class ConfigApplier {
       }
     }
     groups = {for (final g in await api.groups()) g.name: g};
-    final issues = <String>[];
+    final issues = <String>[?unavailable];
     for (final e in wantNow.entries) {
       final g = groups[e.key];
       if (g != null && g.isSelect && g.now != e.value) issues.add(e.key);
