@@ -306,8 +306,11 @@ func saveReceipt(path string, r *Receipt) error {
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, buf)
+	return writeReceipt(path, buf)
 }
+
+// writeReceipt persists a receipt; replaced in tests to fail a write.
+var writeReceipt = writeAtomic
 
 func writeAtomic(path string, data []byte) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".sysproxy-*.tmp")
@@ -408,10 +411,15 @@ func Set(st Store, server, bypass, receiptPath string) error {
 		if err != nil {
 			return abortSet(st, r, receiptPath, written, nil, fmt.Errorf("system proxy: re-read before writing %s: %w", f, err))
 		}
-		if !now[f].Equal(cur[f]) && !now[f].Equal(desired[f]) {
-			return abortSet(st, r, receiptPath, written, []string{f}, fmt.Errorf("%w (%s)", ErrExternalChange, f))
+		// Any change since the first read is another program's, even one
+		// that equals MimoX's value: skipping it would let a later restore
+		// take that program's value for MimoX's and write over it.
+		if !now[f].Equal(cur[f]) {
+			return abortSet(st, r, receiptPath, written, Snapshot{f: now[f]}, fmt.Errorf("%w (%s)", ErrExternalChange, f))
 		}
 		if now[f].Equal(desired[f]) {
+			// Already MimoX's value before this Set touched it (its own
+			// earlier takeover, or the original): nothing to write.
 			continue
 		}
 		if err := st.Write(f, desired[f]); err != nil {
@@ -425,43 +433,54 @@ func Set(st Store, server, bypass, receiptPath string) error {
 		return fmt.Errorf("system proxy: read back: %w", err)
 	}
 	if diff := differing(back, desired); len(diff) > 0 {
-		return abortSet(st, r, receiptPath, written, diff, fmt.Errorf("%w (%s)", ErrExternalChange, strings.Join(diff, ", ")))
+		foreign := Snapshot{}
+		for _, f := range diff {
+			foreign[f] = back[f]
+		}
+		return abortSet(st, r, receiptPath, written, foreign, fmt.Errorf("%w (%s)", ErrExternalChange, strings.Join(diff, ", ")))
 	}
 	r.Stage = StageApplied
 	return saveReceipt(receiptPath, r)
 }
 
-// abortSet stops a takeover that cannot finish. Values another program
-// wrote become the original (persisted first), the values MimoX already
-// wrote are put back where they still hold MimoX's value, and the receipt
-// is removed only when nothing of MimoX's is left; otherwise it stays as
-// the evidence a later restore uses.
-func abortSet(st Store, r *Receipt, receiptPath string, written, external []string, cause error) error {
-	if len(external) > 0 {
-		if now, err := st.Read(); err == nil {
-			for _, f := range external {
-				if !now[f].Equal(r.Desired[f]) {
-					r.Original[f] = now[f]
-				}
-			}
+// abortSet stops a takeover that cannot finish. foreign holds the values
+// Set saw another program write (field → value as observed); each becomes
+// the original as is, also when it equals MimoX's value, and the receipt
+// is persisted before anything is put back. The values MimoX already wrote
+// are put back where they still hold MimoX's value, and the receipt is
+// removed only when the read-back shows nothing of MimoX's left; otherwise
+// it stays as the evidence a later restore uses.
+func abortSet(st Store, r *Receipt, receiptPath string, written []string, foreign Snapshot, cause error) error {
+	var saveErr error
+	if len(foreign) > 0 {
+		for f, v := range foreign {
+			r.Original[f] = v
 		}
-		if err := saveReceipt(receiptPath, r); err != nil {
-			return errors.Join(cause, err)
-		}
+		saveErr = saveReceipt(receiptPath, r)
 	}
-	if err := writeBack(st, r.Original, r.Desired, written); err != nil {
-		return errors.Join(cause, err)
-	}
+	// Even when that save failed, MimoX's own writes are taken back (from
+	// the evidence in memory): the receipt on disk would otherwise count a
+	// foreign value equal to MimoX's as MimoX's.
+	backErr := writeBack(st, r.Original, r.Desired, written)
 	back, err := st.Read()
-	if err != nil {
-		return errors.Join(cause, fmt.Errorf("system proxy: read back after stopping: %w", err))
+	if err == nil {
+		if own := Classify(back, r); len(own.Ours) == 0 {
+			// Nothing of MimoX's is left: the receipt (stale or not) goes.
+			if err := os.Remove(receiptPath); err != nil {
+				return errors.Join(cause, backErr, err)
+			}
+			return errors.Join(cause, backErr)
+		}
+	} else {
+		err = fmt.Errorf("system proxy: read back after stopping: %w", err)
 	}
-	if own := Classify(back, r); len(own.Ours) == 0 {
-		if err := os.Remove(receiptPath); err != nil {
-			return errors.Join(cause, err)
+	if saveErr != nil {
+		// MimoX values may remain: the receipt must say what is foreign.
+		if err2 := saveReceipt(receiptPath, r); err2 != nil {
+			return errors.Join(cause, backErr, err, saveErr, err2)
 		}
 	}
-	return cause
+	return errors.Join(cause, backErr, err)
 }
 
 // Restore outcomes.

@@ -411,3 +411,176 @@ func TestRaceDuringLegacyRepairKeepsBackup(t *testing.T) {
 		t.Fatal("overwritten")
 	}
 }
+
+// Third M1 audit, P2-01: another program writes, before MimoX gets to that
+// field, exactly the value MimoX was about to write. It is still that
+// program's value: Set stops, records it as the original, takes back its
+// own writes, and a later restore never puts the old value over it.
+func TestRaceDuringSetPreservesForeignChangeEqualToDesired(t *testing.T) {
+	const target = "127.0.0.1:7890"
+	race := func(st *fakeStore) {
+		st.afterWrite = func(f *fakeStore) { // right after MimoX's first write (ProxyEnable)
+			f.afterWrite = nil
+			f.vals["ProxyServer"] = SZ(target)
+		}
+	}
+
+	// Given the user's corp:8080 (with PAC) and the race
+	st, p := newStore(pacUser), receiptPath(t)
+	race(st)
+
+	// When MimoX sets 127.0.0.1:7890
+	err := Set(st, target, "", p)
+
+	// Then it notices the change although it equals its own value
+	if !errors.Is(err, ErrExternalChange) {
+		t.Fatalf("err %v", err)
+	}
+	if !reflect.DeepEqual(st.writes, []string{"ProxyEnable", "ProxyEnable"}) {
+		t.Fatalf("writes %v: only ProxyEnable written and taken back", st.writes)
+	}
+	if !st.vals["ProxyServer"].Equal(SZ(target)) {
+		t.Fatal("the other program's server was changed")
+	}
+	want := Snapshot{}
+	for k, v := range pacUser {
+		want[k] = v
+	}
+	want["ProxyServer"] = SZ(target)
+	mustEqual(t, st.vals, want)
+	// Nothing of MimoX's is left, so no receipt (never marked applied).
+	if exists(p) {
+		r, _ := LoadReceipt(p)
+		t.Fatalf("receipt kept: %+v", r)
+	}
+	st.writes = nil
+	if res, err := Restore(st, p); err != nil || res.Outcome != OutcomeNothing || len(st.writes) != 0 {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+	mustEqual(t, st.vals, want)
+
+	t.Run("taking back fails: the receipt records the foreign value as the original", func(t *testing.T) {
+		st, p := newStore(pacUser), receiptPath(t)
+		st.afterWrite = func(f *fakeStore) {
+			f.afterWrite = nil
+			f.vals["ProxyServer"] = SZ(target)
+			f.failWrite = 2 // putting ProxyEnable back fails
+		}
+		if err := Set(st, target, "", p); !errors.Is(err, ErrExternalChange) {
+			t.Fatalf("err %v", err)
+		}
+		r, err := LoadReceipt(p)
+		if err != nil || r == nil {
+			t.Fatalf("receipt %v %v", r, err)
+		}
+		if r.Stage == StageApplied {
+			t.Fatal("marked applied")
+		}
+		if !r.Original["ProxyServer"].Equal(SZ(target)) {
+			t.Fatalf("original ProxyServer %+v: the observed foreign value must be recorded", r.Original["ProxyServer"])
+		}
+		for _, f := range []string{"ProxyOverride", "AutoConfigURL"} {
+			if !r.Original[f].Equal(pacUser[f]) {
+				t.Fatalf("original %s lost", f)
+			}
+		}
+		// Ownership: only ProxyEnable is MimoX's; ProxyServer is nobody's.
+		cur, _ := st.Read()
+		if own := Classify(cur, r); !reflect.DeepEqual(own.Ours, []string{"ProxyEnable"}) || len(own.External) != 0 {
+			t.Fatalf("ownership %+v", own)
+		}
+		// A later restore puts back only ProxyEnable, never corp:8080.
+		st.failWrite, st.writes = 0, nil
+		res, err := Restore(st, p)
+		if err != nil || res.Outcome != OutcomeRestored || !reflect.DeepEqual(st.writes, []string{"ProxyEnable"}) {
+			t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+		}
+		if !st.vals["ProxyServer"].Equal(SZ(target)) {
+			t.Fatal("restore wrote the old server over the other program's")
+		}
+		if exists(p) {
+			t.Fatal("receipt kept after a confirmed restore")
+		}
+	})
+}
+
+// The receipt cannot be updated when Set stops on a foreign value equal to
+// MimoX's: MimoX still takes back its own writes, and with nothing of its
+// own left the stale receipt (which would count that value as MimoX's) is
+// removed, so no restore can write the old value over it.
+func TestRaceDuringSetWhenReceiptUpdateFailsTakesBackAndDropsStaleReceipt(t *testing.T) {
+	const target = "127.0.0.1:7890"
+	st, p := newStore(pacUser), receiptPath(t)
+	failing := false
+	t.Cleanup(func() { writeReceipt = writeAtomic })
+	writeReceipt = func(path string, data []byte) error {
+		if failing {
+			return errors.New("injected: disk full")
+		}
+		return writeAtomic(path, data)
+	}
+	st.afterWrite = func(f *fakeStore) {
+		f.afterWrite = nil
+		f.vals["ProxyServer"] = SZ(target)
+		failing = true
+	}
+
+	err := Set(st, target, "", p)
+
+	if !errors.Is(err, ErrExternalChange) {
+		t.Fatalf("err %v", err)
+	}
+	if !reflect.DeepEqual(st.writes, []string{"ProxyEnable", "ProxyEnable"}) {
+		t.Fatalf("writes %v", st.writes)
+	}
+	if exists(p) {
+		t.Fatal("stale receipt kept: it would count the foreign server as MimoX's")
+	}
+	failing = false
+	st.writes = nil
+	if res, err := Restore(st, p); err != nil || res.Outcome != OutcomeNothing || len(st.writes) != 0 {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+	if !st.vals["ProxyServer"].Equal(SZ(target)) {
+		t.Fatal("foreign server overwritten")
+	}
+}
+
+// Same, but MimoX's ProxyEnable cannot be taken back either: its value
+// stays, so the receipt is saved again with the foreign value as the
+// original, and a restore later puts back ProxyEnable only.
+func TestRaceDuringSetWhenReceiptUpdateFailsOnceKeepsEvidence(t *testing.T) {
+	const target = "127.0.0.1:7890"
+	st, p := newStore(pacUser), receiptPath(t)
+	failures := 0
+	t.Cleanup(func() { writeReceipt = writeAtomic })
+	writeReceipt = func(path string, data []byte) error {
+		if failures > 0 {
+			failures--
+			return errors.New("injected: disk full")
+		}
+		return writeAtomic(path, data)
+	}
+	st.afterWrite = func(f *fakeStore) {
+		f.afterWrite = nil
+		f.vals["ProxyServer"] = SZ(target)
+		f.failWrite = 2 // taking back ProxyEnable fails
+		failures = 1    // the first receipt update fails
+	}
+
+	if err := Set(st, target, "", p); !errors.Is(err, ErrExternalChange) {
+		t.Fatalf("err %v", err)
+	}
+	r, err := LoadReceipt(p)
+	if err != nil || r == nil || !r.Original["ProxyServer"].Equal(SZ(target)) {
+		t.Fatalf("receipt %+v %v", r, err)
+	}
+	st.failWrite, st.writes = 0, nil
+	res, err := Restore(st, p)
+	if err != nil || res.Outcome != OutcomeRestored || !reflect.DeepEqual(st.writes, []string{"ProxyEnable"}) {
+		t.Fatalf("%+v %v writes=%v", res, err, st.writes)
+	}
+	if !st.vals["ProxyServer"].Equal(SZ(target)) {
+		t.Fatal("foreign server overwritten")
+	}
+}
