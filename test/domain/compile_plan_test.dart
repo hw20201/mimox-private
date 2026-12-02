@@ -3,6 +3,7 @@
 // keeps every order that matters, and replays a script's recorded output
 // instead of running it again. Pure functions only.
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/domain/compile_plan.dart';
@@ -76,12 +77,13 @@ OverrideItem merge(int id, String yaml, {int priority = 0}) =>
 OverrideItem script(int id, String js) => OverrideItem(id: id, name: 's$id', kind: OverrideKind.script, content: js);
 
 Future<ShadowReport> shadow(FrozenCompile f, GenResult? oldGen, ScriptTape tape,
-        {Map<int, XrayEndpoint>? xray, String? oldLayer}) =>
+        {Map<int, XrayEndpoint>? xray, String? oldLayer, String? oldError}) =>
     shadowCompare(
         frozen: f,
         tape: tape,
         oldGen: oldGen,
         oldLayer: oldLayer,
+        oldError: oldError,
         xray: xray,
         staticLayer: _layers.s,
         overrideLayer: _layers.o,
@@ -265,8 +267,10 @@ x-mimox-xray: {inbounds: []}
       final tape = ScriptTape();
       final old = await compile(f, script: tape.record((js, cfg, n) async => const ScriptOutcome(error: 'boom')));
       expect(old.layer, _layers.o);
-      final report = await shadow(f, old.gen, tape, oldLayer: old.layer);
-      expect(report.agrees, isTrue, reason: '$report');
+      final report = await shadow(f, old.gen, tape, oldLayer: old.layer, oldError: old.error);
+      // Round 2, P1-01: two failures are compared as failures, never as a plan.
+      expect(report.failedAlike, isTrue, reason: '$report');
+      expect(report.agrees, isFalse);
       expect(report.newLayer, _layers.o);
     });
   });
@@ -507,6 +511,243 @@ x-mimox-xray: {inbounds: []}
       expect(report.agrees, isFalse);
     });
   });
+
+  group('round 2 P1-01: failed compiles are compared as failures', () {
+    // Each side's failure: the old one as the old path reported it, the
+    // shadow one from the frozen input.
+    Future<ShadowReport> failures(GenInput oldInput, GenInput newInput,
+        {List<OverrideItem> oldOverrides = const [], List<OverrideItem> newOverrides = const []}) async {
+      final old = await compile(freeze(oldInput, overrides: oldOverrides));
+      return shadow(freeze(newInput, overrides: newOverrides), old.gen, ScriptTape(),
+          oldLayer: old.layer, oldError: old.error);
+    }
+
+    test('static check fails on both sides with different errors: not consistent', () async {
+      final r = await failures(sample(rules: const ['MATCH,Missing-secret-a']), sample(rules: const ['MATCH,Missing-secret-b']));
+      expect(r.oldLayer, _layers.s);
+      expect(r.newLayer, _layers.s);
+      expect(r.oldPlanId, isNull);
+      expect(r.newPlanId, isNull);
+      expect(r.samePlan, isFalse, reason: 'two null plan ids are no plan');
+      expect(r.planConsistent, isFalse);
+      expect(r.failedAlike, isFalse);
+      expect(r.agrees, isFalse);
+      expect(r.oldFailure, isNot(r.newFailure));
+      expect('$r', contains('failure ${_layers.s}'));
+      expect('$r', isNot(contains('agrees')));
+      expect('$r', isNot(contains('secret')), reason: 'errors only as fingerprints');
+    });
+
+    test('overrides fail on both sides with different errors: not consistent', () async {
+      final r = await failures(sample(), sample(),
+          oldOverrides: [merge(1, 'rules: [unclosed-secret-a')], newOverrides: [merge(1, 'rules: {broken: secret-b')]);
+      expect(r.oldLayer, _layers.o);
+      expect(r.newLayer, _layers.o);
+      expect(r.failedAlike, isFalse);
+      expect(r.agrees, isFalse);
+      expect(r.oldFailure, isNot(r.newFailure));
+      expect('$r', isNot(contains('secret')));
+    });
+
+    test('the same error on both sides: failed alike, still not a pass', () async {
+      final r = await failures(sample(rules: const ['MATCH,Missing']), sample(rules: const ['MATCH,Missing']));
+      expect(r.failedAlike, isTrue);
+      expect(r.oldFailure, r.newFailure);
+      expect(r.samePlan, isFalse);
+      expect(r.agrees, isFalse);
+      expect('$r', startsWith('shadow failed alike: ${_layers.s}'));
+      expect('$r', isNot(contains('agrees (null)')));
+    });
+
+    test('one side compiles, the other fails: differs both ways', () async {
+      final a = await failures(sample(), sample(rules: const ['MATCH,Missing']));
+      expect(a.oldLayer, isNull);
+      expect(a.oldPlanId, isNotNull);
+      expect(a.newLayer, _layers.s);
+      expect(a.agrees, isFalse);
+      expect(a.failedAlike, isFalse);
+      expect('$a', contains('outcome compiled → ${_layers.s}'));
+
+      final b = await failures(sample(rules: const ['MATCH,Missing']), sample());
+      expect(b.newPlanId, isNotNull);
+      expect(b.agrees, isFalse);
+      expect(b.failedAlike, isFalse);
+      expect('$b', contains('outcome ${_layers.s} → compiled'));
+    });
+  });
+
+  group('round 2 P1-02: the tape is the ordered list of real calls', () {
+    // A real script runner: counts calls, returns what [answer] says for
+    // call n (1-based).
+    (ScriptRunner, List<int>) runner(Map<String, Object?> Function(int n, Map<String, Object?> cfg) answer) {
+      final calls = <int>[];
+      return (
+        (js, cfg, name) async {
+          calls.add(calls.length + 1);
+          return ScriptOutcome(config: answer(calls.length, cfg));
+        },
+        calls,
+      );
+    }
+
+    test('A + F: two calls with the same script and input are two records', () async {
+      final (real, calls) = runner((n, cfg) => cfg);
+      final f = freeze(sample(withXray: false), overrides: [script(1, 'same'), script(2, 'same')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record(real));
+      expect(old.ok, isTrue);
+      expect(calls, [1, 2]);
+      expect(tape.length, 2);
+      expect(tape.records[0].inputDigest, tape.records[1].inputDigest, reason: 'same script, same input');
+      final r = await shadow(f, old.gen, tape);
+      expect(calls, [1, 2], reason: 'the shadow ran nothing');
+      expect(r.scriptsRecorded, 2, reason: 'calls, not distinct inputs');
+      expect(r.scriptsReplayed, 2);
+      expect(r.agrees, isTrue, reason: '$r');
+    });
+
+    test('B: the first call leaves the config, the second changes it', () async {
+      final (real, calls) = runner((n, cfg) => n == 1 ? cfg : {...cfg, 'x-second': true});
+      final f = freeze(sample(withXray: false), overrides: [script(1, 'same'), script(2, 'same')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record(real));
+      expect(planOf(old.gen).body['x-second'], isTrue);
+      final r = await shadow(f, old.gen, tape);
+      expect(r.error, isNull, reason: 'call 1 replays call 1, call 2 replays call 2');
+      expect(r.agrees, isTrue, reason: '$r');
+    });
+
+    test('C: two real calls answer differently; each is replayed in its place', () async {
+      final (real, calls) = runner((n, cfg) => {...cfg, 'x-run-$n': DateTime.now().microsecondsSinceEpoch + n});
+      final f = freeze(sample(withXray: false), overrides: [script(1, 'a'), script(2, 'b')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record(real));
+      final r = await shadow(f, old.gen, tape);
+      expect(r.agrees, isTrue, reason: '$r');
+      expect(r.newPlanId, r.oldPlanId);
+      expect(calls, [1, 2]);
+    });
+
+    test('D: one tape, independent replays: each session starts at the first call', () async {
+      final (real, _) = runner((n, cfg) => {...cfg, 'x-run': n});
+      final f = freeze(sample(withXray: false), overrides: [script(1, 'same'), script(2, 'same')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record(real));
+      final first = await shadow(f, old.gen, tape);
+      final second = await shadow(f, old.gen, tape);
+      expect(first.agrees, isTrue, reason: '$first');
+      expect(second.agrees, isTrue, reason: '$second');
+      expect(second.oldPlanId, first.oldPlanId);
+
+      final (fresh, _) = runner((n, cfg) => {...cfg, 'x-run': n});
+      final direct = ScriptTape();
+      final rec = direct.record(fresh);
+      await rec('same', const {'k': 1}, 'P');
+      await rec('same', const {'k': 1}, 'P');
+      final s1 = direct.session(), s2 = direct.session();
+      expect((await s1.runner('same', const {'k': 1}, 'P')).config?['x-run'], 1);
+      expect((await s1.runner('same', const {'k': 1}, 'P')).config?['x-run'], 2);
+      expect(s1.consumed, 2);
+      expect(s2.consumed, 0, reason: 'a session has its own cursor');
+      expect((await s2.runner('same', const {'k': 1}, 'P')).config?['x-run'], 1);
+    });
+
+    test('a call out of order or with another input is a miss naming the call', () async {
+      final (real, _) = runner((n, cfg) => {...cfg, 'x-run': n});
+      final tape = ScriptTape();
+      final rec = tape.record(real);
+      await rec('a', const {'k': 1}, 'P');
+      await rec('b', const {'k': 2}, 'P');
+
+      final swapped = tape.session();
+      await expectLater(swapped.runner('b', const {'k': 2}, 'P'),
+          throwsA(isA<TapeMiss>().having((e) => e.message, 'message', contains('call #1'))));
+
+      final other = tape.session();
+      await other.runner('a', const {'k': 1}, 'P');
+      await expectLater(other.runner('b', const {'k': 3}, 'P'),
+          throwsA(isA<TapeMiss>().having((e) => e.message, 'message', contains('call #2: input differs'))));
+
+      final extra = tape.session();
+      await extra.runner('a', const {'k': 1}, 'P');
+      await extra.runner('b', const {'k': 2}, 'P');
+      await expectLater(extra.runner('c', const {}, 'P'),
+          throwsA(isA<TapeMiss>().having((e) => e.message, 'message', contains('only 2'))));
+    });
+
+    test('a replay that misses is reported, never passed', () async {
+      final (real, _) = runner((n, cfg) => cfg);
+      final f = freeze(sample(withXray: false), overrides: [script(1, 'a')]);
+      final tape = ScriptTape();
+      final old = await compile(f, script: tape.record(real));
+      final more = freeze(sample(withXray: false), overrides: [script(1, 'a'), script(2, 'b')]);
+      final r = await shadow(more, old.gen, tape);
+      expect(r.error, contains('TapeMiss'));
+      expect(r.agrees, isFalse);
+      expect(r.scriptsRecorded, 1);
+    });
+
+    test('E: bindings moved under a script that sees Xray endpoints: compatible path, managed proven', () async {
+      final (real, calls) = runner((n, cfg) => cfg);
+      final f = freeze(sample(managed: lan), overrides: [script(1, 'a'), script(2, 'a')]);
+      final tape = ScriptTape();
+      final old = await compile(f, xray: xrayA, script: tape.record(real));
+      final r = await shadow(f, old.gen, tape, xray: xrayA);
+      expect(calls, [1, 2]);
+      expect(r.compatReason, contains('Xray local endpoints'));
+      expect(r.checkedBindings, ['managed']);
+      expect(r.bindingIndependence, BindingIndependence.proven, reason: 'the perturbed replay started at call 1 again');
+      expect(r.agrees, isTrue, reason: '$r');
+    });
+
+    test('E: replaying under moved Xray endpoints is a miss (why such a config is never rebound)', () async {
+      final (real, calls) = runner((n, cfg) => cfg);
+      final f = freeze(sample(managed: lan), overrides: [script(1, 'a')]);
+      final tape = ScriptTape();
+      await compile(f, xray: xrayA, script: tape.record(real));
+      // The script's input holds the Xray proxy's local port: with other
+      // endpoints call 1 gets another input and the replay refuses it.
+      final session = tape.session();
+      await expectLater(compile(f, xray: xrayB, script: session.runner),
+          throwsA(isA<TapeMiss>().having((e) => e.message, 'message', contains('call #1: input differs'))));
+      expect(session.consumed, 0);
+      expect(calls, [1], reason: 'nothing ran again');
+      // Moving only the managed bindings, which no script sees, replays fine.
+      final managed = tape.session();
+      final out = await compile(f.withManaged(perturbManaged(f.managed)), xray: xrayA, script: managed.runner);
+      expect(out.ok, isTrue);
+      expect(managed.consumed, 1);
+    });
+  });
+
+  group('round 2 P2-01: backend compatibility version', () {
+    test('is part of the plan id and equals both pinned backends', () async {
+      String pin(String path, String module) {
+        final line = File(path).readAsLinesSync().firstWhere((l) => l.trim().startsWith('$module v'));
+        return line.trim().split(RegExp(r'\s+'))[1];
+      }
+
+      final mihomo = pin('core/go.mod', 'github.com/metacubex/mihomo');
+      final xray = pin('plugins/xray/go.mod', 'github.com/xtls/xray-core');
+      expect(backendCompatVersion, 'mihomo/$mihomo+xray-core/$xray',
+          reason: 'bump backendCompatVersion with the go.mod pins');
+
+      final p = await planFor(freeze(sample(withXray: false)));
+      expect(
+          p.planId,
+          digestOf({
+            'format': planFormatVersion,
+            'generator': generatorVersion,
+            'backend': backendCompatVersion,
+            'plan': p.body,
+          }));
+      expect(
+          p.planId,
+          isNot(digestOf(
+              {'format': planFormatVersion, 'generator': generatorVersion, 'backend': 'other', 'plan': p.body})));
+    });
+  });
 }
+
 
 Map<String, Object?> plainYaml(String yaml) => (jsonDecode(jsonEncode(loadYaml(yaml))) as Map).cast<String, Object?>();

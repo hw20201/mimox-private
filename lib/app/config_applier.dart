@@ -333,6 +333,7 @@ class ConfigApplier {
           tape: tape,
           oldGen: out.gen,
           oldLayer: oldLayer,
+          oldError: out.ok ? null : out.error,
           xray: xray,
           staticLayer: tr('静态检查'),
           overrideLayer: tr('覆写'),

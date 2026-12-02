@@ -19,11 +19,19 @@ import 'xray.dart';
 /// compared as plans. Nothing here changes what is deployed.
 
 /// Format of [SemanticPlan.body] and of what [planId] digests.
-const planFormatVersion = 1;
+/// 2: the backend compatibility version is part of the digest.
+const planFormatVersion = 2;
 
 /// Bumped whenever generation, the managed layer or the overrides change
 /// what one input compiles to. Part of every plan id.
 const generatorVersion = 'mimox-gen-1';
+
+/// The backends the generator writes for (data contract §3: part of every
+/// plan id): the mihomo pinned in core/go.mod and the Xray core pinned in
+/// plugins/xray/go.mod. A compile-time identifier, not a capability
+/// registry (that is D3) and not the version a running core reports (that
+/// belongs to materialization). A test keeps it equal to both pins.
+const backendCompatVersion = 'mihomo/v1.19.34+xray-core/v1.260327.0';
 
 // ---------------------------------------------------------------- canonical
 
@@ -252,7 +260,7 @@ class FrozenCompile {
 
 // ---------------------------------------------------------------- script tape
 
-/// A script's output for one input, as the core really returned it.
+/// A recorded script call did not match what the shadow asked for.
 class TapeMiss implements Exception {
   TapeMiss(this.message);
   final String message;
@@ -260,15 +268,35 @@ class TapeMiss implements Exception {
   String toString() => 'TapeMiss: $message';
 }
 
-/// Records what each script override really returned on the old path, so
-/// a shadow compile replays that output instead of running the script
-/// again (a script may have side effects or answer differently each time).
-class ScriptTape {
-  final _outcomes = <String, ScriptOutcome>{};
+/// One real script call on the old path, in call order.
+class ScriptRecord {
+  ScriptRecord(this.seq, this.inputDigest, this.outcome);
 
-  /// Script runs recorded (the real script ran once for each).
-  int get length => _outcomes.length;
-  bool get isEmpty => _outcomes.isEmpty;
+  /// 0-based position in the call order.
+  final int seq;
+
+  /// Digest of (script, config it got, profile name); null when the input
+  /// could not be digested (the call can then never be replayed).
+  final String? inputDigest;
+
+  /// What the real run returned (a copy); null when it could not be kept.
+  final ScriptOutcome? outcome;
+}
+
+/// Records every real script call of the old path, in order, so a shadow
+/// compile replays those outputs instead of running a script again (a
+/// script may have side effects or answer differently each time).
+///
+/// Each call is its own record: two calls with the same script and the same
+/// input are two records, never one overwriting the other. A replay is a
+/// [ReplaySession] with its own cursor from the first record.
+class ScriptTape {
+  final _records = <ScriptRecord>[];
+
+  /// Real script calls recorded (each one ran exactly once).
+  int get length => _records.length;
+  bool get isEmpty => _records.isEmpty;
+  List<ScriptRecord> get records => List.unmodifiable(_records);
 
   static String _key(String js, Map<String, Object?> config, String profileName) =>
       digestOf({'js': js, 'config': config, 'profile': profileName});
@@ -276,30 +304,50 @@ class ScriptTape {
   static ScriptOutcome _copy(ScriptOutcome o) => ScriptOutcome(
       config: o.config == null ? null : deepCopy(o.config!), logs: [...o.logs], error: o.error);
 
-  /// Runs [real] and records its outcome.
-  /// Recording never changes the real run: it runs exactly once and its
-  /// outcome is returned as is even when recording it fails (the replay
-  /// then misses).
+  /// Runs [real] and records the call. Recording never changes the real
+  /// run: it runs exactly once and its outcome is returned as is, even when
+  /// recording fails (that record then misses on replay).
   ScriptRunner record(ScriptRunner real) => (js, config, profileName) async {
         String? key;
         try {
           key = _key(js, config, profileName);
         } catch (_) {}
         final out = await real(js, config, profileName);
-        if (key != null) {
-          try {
-            _outcomes[key] = _copy(out);
-          } catch (_) {}
-        }
+        ScriptOutcome? kept;
+        try {
+          kept = _copy(out);
+        } catch (_) {}
+        // Override scripts run one after another; the order is the call order.
+        _records.add(ScriptRecord(_records.length, key, kept));
         return out;
       };
 
-  /// Answers from the recording; never runs anything. A script input that
-  /// was not recorded (the shadow handed it something else) is a [TapeMiss].
-  ScriptRunner get replay => (js, config, profileName) async {
-        final o = _outcomes[_key(js, config, profileName)];
-        if (o == null) throw TapeMiss('a script got an input the recorded run did not see');
-        return _copy(o);
+  /// A new replay from the first record.
+  ReplaySession session() => ReplaySession._(this);
+}
+
+/// One replay of a [ScriptTape]: call n gets record n, and only if its
+/// input is the recorded one. Never runs anything.
+class ReplaySession {
+  ReplaySession._(this._tape);
+  final ScriptTape _tape;
+  int _cursor = 0;
+
+  /// Records handed out so far.
+  int get consumed => _cursor;
+
+  ScriptRunner get runner => (js, config, profileName) async {
+        final n = _cursor;
+        if (n >= _tape._records.length) {
+          throw TapeMiss('script call #${n + 1}: the old path made only ${_tape._records.length}');
+        }
+        final r = _tape._records[n];
+        if (r.inputDigest == null || r.outcome == null) throw TapeMiss('script call #${n + 1}: not recorded');
+        if (r.inputDigest != ScriptTape._key(js, config, profileName)) {
+          throw TapeMiss('script call #${n + 1}: input differs from the recorded call');
+        }
+        _cursor++;
+        return ScriptTape._copy(r.outcome!);
       };
 }
 
@@ -380,8 +428,12 @@ List<(int, String)> xrayNodesOf(GenResult g) => [
 /// and for each Xray node its proxy's port, username and password and the
 /// matching plugin inbound's port and account. Everything else is the plan.
 class SemanticPlan {
-  SemanticPlan._(this.body, this.bindings, this.unbound) : planId = digestOf(
-            {'format': planFormatVersion, 'generator': generatorVersion, 'plan': body});
+  SemanticPlan._(this.body, this.bindings, this.unbound) : planId = digestOf({
+          'format': planFormatVersion,
+          'generator': generatorVersion,
+          'backend': backendCompatVersion,
+          'plan': body,
+        });
 
   factory SemanticPlan.extract(Map<String, Object?> config, List<(int, String)> xrayNodes) {
     final body = _escapeSlots(config) as Map<String, Object?>;
@@ -449,7 +501,8 @@ class SemanticPlan {
   /// stay in [body] (so [planId] then depends on them).
   final List<String> unbound;
 
-  /// Digest of the plan format, the generator version and [body].
+  /// Digest of the plan format, the generator and backend compatibility
+  /// versions and [body].
   final String planId;
 
   /// The config again, with [with_] (default: the extracted values) in
@@ -517,6 +570,12 @@ SemanticPlan planOf(GenResult g) =>
 
 // ---------------------------------------------------------------- shadow
 
+/// A failed compile without its text: the failing layer and a digest of
+/// the error (an error may quote a rule, a script message or a value).
+/// Two failures are the same failure when their fingerprints are equal.
+String failureFingerprint(String layer, String? error) =>
+    digestOf({'layer': layer, 'error': error ?? ''}).substring(0, 16);
+
 /// How the shadow compile compared with the old path for one build.
 class ShadowReport {
   ShadowReport({
@@ -525,6 +584,8 @@ class ShadowReport {
     this.newPlanId,
     this.oldLayer,
     this.newLayer,
+    this.oldFailure,
+    this.newFailure,
     this.differences = const [],
     this.bindingsEqual = true,
     this.roundTrip = true,
@@ -535,16 +596,23 @@ class ShadowReport {
     this.bindingIssues = const [],
     this.unperturbed = const [],
     this.scriptsRecorded = 0,
+    this.scriptsReplayed = 0,
     this.error,
   });
 
   final String inputDigest;
+
+  /// The plan of each side; null when that side did not compile.
   final String? oldPlanId;
   final String? newPlanId;
 
   /// The failing layer on each side (null: that side compiled).
   final String? oldLayer;
   final String? newLayer;
+
+  /// [failureFingerprint] of each side's failure (null: it compiled).
+  final String? oldFailure;
+  final String? newFailure;
 
   /// Paths where the two plans differ (no values).
   final List<String> differences;
@@ -561,6 +629,7 @@ class ShadowReport {
   /// Why the plan cannot be shown to be independent of the bindings, so the
   /// config stays on the compatible path (bound as it is, never rebound).
   final String? compatReason;
+
   /// Bindings that could not be located where they belong (their values
   /// stay in the plan). Never ignored: [bindingsValid] is false.
   final List<String> unbound;
@@ -572,53 +641,80 @@ class ShadowReport {
   /// the same: the check did not happen for them, so nothing is proven.
   final List<String> unperturbed;
 
-  /// Script runs recorded on the old path (each ran exactly once).
+  /// Script calls recorded on the old path (each one a real run, in order).
   final int scriptsRecorded;
+
+  /// Recorded calls the shadow compile replayed.
+  final int scriptsReplayed;
 
   /// The shadow itself failed (a replay miss, an exception).
   final String? error;
 
-  bool get samePlan => oldPlanId == newPlanId && oldLayer == newLayer;
+  bool get bothCompiled => oldPlanId != null && newPlanId != null;
+
+  /// Both sides compiled to one plan. Two failures never make a same plan.
+  bool get samePlan => bothCompiled && oldPlanId == newPlanId;
+
+  /// Both sides failed, in the same layer with the same error (compared by
+  /// fingerprint). Not a pass: there is no plan to agree on.
+  bool get failedAlike =>
+      error == null &&
+      oldLayer != null &&
+      oldLayer == newLayer &&
+      oldFailure != null &&
+      oldFailure == newFailure;
 
   /// Plan consistency: both sides compiled the same plan with the same
-  /// bindings, and the old config comes back from them.
-  bool get planConsistent => error == null && samePlan && differences.isEmpty && bindingsEqual && roundTrip;
+  /// bindings, the old config comes back from them, and the shadow replayed
+  /// every recorded script call.
+  bool get planConsistent =>
+      error == null &&
+      samePlan &&
+      differences.isEmpty &&
+      bindingsEqual &&
+      roundTrip &&
+      scriptsReplayed == scriptsRecorded;
 
   /// Binding validity, apart from the plan: every binding found where it
   /// belongs, and each one valid on its own.
   bool get bindingsValid => unbound.isEmpty && bindingIssues.isEmpty;
 
   /// Binding independence was proven, or there is a stated reason it could
-  /// not be (a compatible-path config, or a config that failed on both
-  /// sides alike).
+  /// not be (a compatible-path config).
   bool get independenceSettled =>
       unperturbed.isEmpty &&
       switch (bindingIndependence) {
         BindingIndependence.proven => true,
         BindingIndependence.dependent => false,
-        BindingIndependence.notChecked => compatReason != null || oldLayer != null,
+        BindingIndependence.notChecked => compatReason != null,
       };
 
-  /// The full pass: plan consistent, bindings valid, independence settled.
+  /// The full pass: a compiled plan, consistent, with valid bindings and
+  /// settled independence. Never true when either side failed.
   bool get agrees => planConsistent && bindingsValid && independenceSettled;
 
   @override
-  String toString() => agrees
-      ? 'shadow plan agrees ($oldPlanId)'
-      : 'shadow plan differs: ${[
-          if (error != null) error,
-          if (oldLayer != newLayer) 'outcome $oldLayer → $newLayer',
-          if (oldPlanId != newPlanId) 'plan $oldPlanId → $newPlanId',
-          ...differences,
-          if (!bindingsEqual) 'bindings',
-          if (!roundTrip) 'round trip',
-          if (bindingIndependence == BindingIndependence.dependent) 'plan depends on bindings',
-          for (final u in unbound) 'unbound $u',
-          for (final i in bindingIssues) 'invalid binding $i',
-          for (final u in unperturbed) 'not perturbed $u',
-          if (bindingIndependence == BindingIndependence.notChecked && compatReason == null && oldLayer == null)
-            'binding independence not checked',
-        ].join('; ')}';
+  String toString() {
+    if (agrees) return 'shadow plan agrees ($oldPlanId)';
+    if (failedAlike) return 'shadow failed alike: $oldLayer (failure $oldFailure)';
+    return 'shadow plan differs: ${[
+      if (error != null) error,
+      if (oldLayer != newLayer) 'outcome ${oldLayer ?? 'compiled'} → ${newLayer ?? 'compiled'}',
+      if (oldLayer != null && oldLayer == newLayer && oldFailure != newFailure)
+        'failure $oldLayer: $oldFailure → $newFailure',
+      if (bothCompiled && oldPlanId != newPlanId) 'plan $oldPlanId → $newPlanId',
+      ...differences,
+      if (!bindingsEqual) 'bindings',
+      if (!roundTrip) 'round trip',
+      if (scriptsReplayed != scriptsRecorded) 'replayed $scriptsReplayed of $scriptsRecorded script calls',
+      if (bindingIndependence == BindingIndependence.dependent) 'plan depends on bindings',
+      for (final u in unbound) 'unbound $u',
+      for (final i in bindingIssues) 'invalid binding $i',
+      for (final u in unperturbed) 'not perturbed $u',
+      if (bothCompiled && bindingIndependence == BindingIndependence.notChecked && compatReason == null)
+        'binding independence not checked',
+    ].join('; ')}';
+  }
 }
 
 enum BindingIndependence {
@@ -663,14 +759,16 @@ Map<int, XrayEndpoint> perturbXray(Iterable<int> nodeIds, Map<int, XrayEndpoint>
     };
 
 /// One shadow comparison as plain data, so it can run on another isolate:
-/// the UI isolate only freezes the input; compiling, parsing and comparing
-/// happen elsewhere and never delay a deployment.
+/// the UI isolate only freezes the input and records the scripts;
+/// compiling, parsing and comparing happen elsewhere and never delay a
+/// deployment.
 class ShadowJob {
   ShadowJob({
     required this.frozen,
     required this.tape,
     required this.oldGen,
     required this.oldLayer,
+    this.oldError,
     required this.xray,
     required this.staticLayer,
     required this.overrideLayer,
@@ -680,6 +778,9 @@ class ShadowJob {
   final ScriptTape tape;
   final GenResult? oldGen;
   final String? oldLayer;
+
+  /// The old path's error text (fingerprinted, never reported).
+  final String? oldError;
   final Map<int, XrayEndpoint>? xray;
   final String staticLayer, overrideLayer, finalLayer;
 
@@ -688,6 +789,7 @@ class ShadowJob {
         tape: tape,
         oldGen: oldGen,
         oldLayer: oldLayer,
+        oldError: oldError,
         xray: xray,
         staticLayer: staticLayer,
         overrideLayer: overrideLayer,
@@ -700,37 +802,53 @@ class ShadowJob {
 }
 
 /// Compares the old path's result with a compile of [frozen] that replays
-/// [tape]. [oldGen] and [oldLayer] are what the old path produced (null
-/// layer: it compiled). Never throws: a failure is [ShadowReport.error].
+/// [tape] from its first call. [oldGen], [oldLayer] and [oldError] are what
+/// the old path produced (null layer: it compiled). The independence check
+/// replays the tape again from its first call, in a session of its own.
+/// Never throws: a failure is [ShadowReport.error].
 Future<ShadowReport> shadowCompare({
   required FrozenCompile frozen,
   required ScriptTape tape,
   required GenResult? oldGen,
   required String? oldLayer,
+  String? oldError,
   required Map<int, XrayEndpoint>? xray,
   required String staticLayer,
   required String overrideLayer,
   required String finalLayer,
   ManagedSettings Function(ManagedSettings) perturb = perturbManaged,
 }) async {
+  var replayed = 0;
   try {
-    Future<FrozenOutcome> compile(FrozenCompile f, Map<int, XrayEndpoint>? x) => compileFrozen(f,
-        xray: x, script: tape.replay, staticLayer: staticLayer, overrideLayer: overrideLayer, finalLayer: finalLayer);
+    Future<(FrozenOutcome, ReplaySession)> compile(FrozenCompile f, Map<int, XrayEndpoint>? x) async {
+      final session = tape.session();
+      final out = await compileFrozen(f,
+          xray: x, script: session.runner, staticLayer: staticLayer, overrideLayer: overrideLayer, finalLayer: finalLayer);
+      return (out, session);
+    }
 
     final FrozenOutcome shadow;
     try {
-      shadow = await compile(frozen, xray);
+      final (out, session) = await compile(frozen, xray);
+      shadow = out;
+      replayed = session.consumed;
     } on TapeMiss catch (e) {
       return ShadowReport(
-          inputDigest: frozen.digest, oldLayer: oldLayer, error: '$e', scriptsRecorded: tape.length);
+          inputDigest: frozen.digest, oldLayer: oldLayer, error: '$e', scriptsRecorded: tape.length, scriptsReplayed: replayed);
     }
     final oldOk = oldLayer == null && oldGen?.yaml != null;
     if (!oldOk || !shadow.ok) {
+      final oldL = oldOk ? null : (oldLayer ?? 'unknown');
       return ShadowReport(
         inputDigest: frozen.digest,
-        oldLayer: oldOk ? null : (oldLayer ?? 'unknown'),
+        oldPlanId: oldOk ? planOf(oldGen!).planId : null,
+        newPlanId: shadow.ok ? planOf(shadow.gen).planId : null,
+        oldLayer: oldL,
         newLayer: shadow.layer,
+        oldFailure: oldL == null ? null : failureFingerprint(oldL, oldError),
+        newFailure: shadow.layer == null ? null : failureFingerprint(shadow.layer!, shadow.error),
         scriptsRecorded: tape.length,
+        scriptsReplayed: replayed,
       );
     }
     final oldConfig = plain(loadYaml(oldGen!.yaml!)) as Map<String, Object?>;
@@ -752,7 +870,7 @@ Future<ShadowReport> shadowCompare({
     var independence = BindingIndependence.notChecked;
     var unperturbed = const <String>[];
     try {
-      final perturbed = await compile(
+      final (perturbed, _) = await compile(
           frozen.withManaged(perturb(frozen.managed)), compat == null ? perturbXray(xrayIds, xray) : xray);
       if (!perturbed.ok) {
         independence = BindingIndependence.dependent;
@@ -777,7 +895,8 @@ Future<ShadowReport> shadowCompare({
         }
       }
     } on TapeMiss {
-      // A script got a different input when only the bindings moved.
+      // A script got another input (or call order) when only the bindings
+      // moved: it sees a runtime binding.
       compat ??= 'a script override sees a runtime binding';
     }
     return ShadowReport(
@@ -794,8 +913,10 @@ Future<ShadowReport> shadowCompare({
       bindingIssues: verifyBindings(oldPlan.bindings),
       unperturbed: unperturbed,
       scriptsRecorded: tape.length,
+      scriptsReplayed: replayed,
     );
   } catch (e) {
-    return ShadowReport(inputDigest: frozen.digest, oldLayer: oldLayer, error: '$e', scriptsRecorded: tape.length);
+    return ShadowReport(
+        inputDigest: frozen.digest, oldLayer: oldLayer, error: '$e', scriptsRecorded: tape.length, scriptsReplayed: replayed);
   }
 }
