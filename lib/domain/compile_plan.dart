@@ -43,17 +43,22 @@ Object? canonical(Object? v) {
   if (v is Map) {
     final entries = [for (final e in v.entries) MapEntry('${e.key}', e.value)]
       ..sort((a, b) => a.key.compareTo(b.key));
-    return <String, Object?>{for (final e in entries) e.key: canonical(e.value)};
+    return <String, Object?>{
+      for (final e in entries) e.key: canonical(e.value),
+    };
   }
   if (v is List) return [for (final x in v) canonical(x)];
   return v;
 }
 
-String canonicalJson(Object? v) => jsonEncode(canonical(v), toEncodable: (o) => '$o');
+String canonicalJson(Object? v) =>
+    jsonEncode(canonical(v), toEncodable: (o) => '$o');
 
-String digestOf(Object? v) => sha256.convert(utf8.encode(canonicalJson(v))).toString();
+String digestOf(Object? v) =>
+    sha256.convert(utf8.encode(canonicalJson(v))).toString();
 
-bool canonicalEquals(Object? a, Object? b) => canonicalJson(a) == canonicalJson(b);
+bool canonicalEquals(Object? a, Object? b) =>
+    canonicalJson(a) == canonicalJson(b);
 
 /// Paths (no values: a value may be a credential) where [a] and [b] differ,
 /// at most [limit].
@@ -62,14 +67,22 @@ List<String> diffPaths(Object? a, Object? b, {int limit = 20}) {
   void walk(Object? x, Object? y, String path) {
     if (out.length >= limit) return;
     if (x is Map && y is Map) {
-      final keys = {...x.keys.map((k) => '$k'), ...y.keys.map((k) => '$k')}.toList()..sort();
+      final keys = {
+        ...x.keys.map((k) => '$k'),
+        ...y.keys.map((k) => '$k'),
+      }.toList()..sort();
       for (final k in keys) {
-        final inX = x.keys.any((e) => '$e' == k), inY = y.keys.any((e) => '$e' == k);
+        final inX = x.keys.any((e) => '$e' == k),
+            inY = y.keys.any((e) => '$e' == k);
         final p = path.isEmpty ? k : '$path.$k';
         if (inX != inY) {
           out.add(inX ? '$p (only before)' : '$p (only after)');
         } else {
-          walk(x[x.keys.firstWhere((e) => '$e' == k)], y[y.keys.firstWhere((e) => '$e' == k)], p);
+          walk(
+            x[x.keys.firstWhere((e) => '$e' == k)],
+            y[y.keys.firstWhere((e) => '$e' == k)],
+            p,
+          );
         }
         if (out.length >= limit) return;
       }
@@ -86,7 +99,9 @@ List<String> diffPaths(Object? a, Object? b, {int limit = 20}) {
       }
       return;
     }
-    if (canonicalJson(x) != canonicalJson(y)) out.add(path.isEmpty ? '(root)' : path);
+    if (canonicalJson(x) != canonicalJson(y)) {
+      out.add(path.isEmpty ? '(root)' : path);
+    }
   }
 
   walk(canonical(a), canonical(b), '');
@@ -96,70 +111,84 @@ List<String> diffPaths(Object? a, Object? b, {int limit = 20}) {
 // ---------------------------------------------------------------- frozen input
 
 Map<String, Object?> managedToJson(ManagedSettings m) => {
-      'mixedPort': m.mixedPort,
-      'allowLan': m.allowLan,
-      'lanUser': m.lanUser,
-      'lanPassword': m.lanPassword,
-      'ipv6': m.ipv6,
-      'mode': m.mode,
-      'tunStack': m.tunStack,
-      'tunMtu': m.tunMtu,
-      'dns': m.dns,
-      'dnsForce': m.dnsForce,
-      'sniffer': m.sniffer,
-      'advanced': m.advanced,
-    };
+  'mixedPort': m.mixedPort,
+  'allowLan': m.allowLan,
+  'lanUser': m.lanUser,
+  'lanPassword': m.lanPassword,
+  'ipv6': m.ipv6,
+  'mode': m.mode,
+  'tunStack': m.tunStack,
+  'tunMtu': m.tunMtu,
+  'dns': m.dns,
+  'dnsForce': m.dnsForce,
+  'sniffer': m.sniffer,
+  'advanced': m.advanced,
+};
 
 ManagedSettings managedFromJson(Map<String, Object?> j) => ManagedSettings(
-      mixedPort: j['mixedPort'] as int,
-      allowLan: j['allowLan'] as bool,
-      lanUser: j['lanUser'] as String?,
-      lanPassword: j['lanPassword'] as String?,
-      ipv6: j['ipv6'] as bool,
-      mode: j['mode'] as String,
-      tunStack: j['tunStack'] as String,
-      tunMtu: j['tunMtu'] as int,
-      dns: (j['dns'] as Map?)?.cast<String, Object?>(),
-      dnsForce: j['dnsForce'] as bool,
-      sniffer: j['sniffer'] as bool,
-      advanced: (j['advanced'] as Map).cast<String, Object?>(),
-    );
+  mixedPort: j['mixedPort'] as int,
+  allowLan: j['allowLan'] as bool,
+  lanUser: j['lanUser'] as String?,
+  lanPassword: j['lanPassword'] as String?,
+  ipv6: j['ipv6'] as bool,
+  mode: j['mode'] as String,
+  tunStack: j['tunStack'] as String,
+  tunMtu: j['tunMtu'] as int,
+  dns: (j['dns'] as Map?)?.cast<String, Object?>(),
+  dnsForce: j['dnsForce'] as bool,
+  sniffer: j['sniffer'] as bool,
+  advanced: (j['advanced'] as Map).cast<String, Object?>(),
+);
 
 Map<String, Object?> genInputToJson(GenInput i) => {
-      'baseExtra': i.baseExtra,
-      'notes': [
-        for (final n in i.notes) {'layer': n.layer, 'message': n.message},
-      ],
-      'nodes': [
-        for (final n in i.nodes)
-          {'id': n.id, 'spec': n.spec, 'displayName': n.displayName, 'stale': n.stale, 'xray': n.xray},
-      ],
-      'groups': [
-        for (final g in i.groups)
-          {
-            'name': g.name,
-            'spec': g.spec,
-            'members': [for (final m in g.members) m.toJson()],
-          },
-      ],
-      'rules': i.rules,
-      'prependRules': i.prependRules,
-      'appendRules': i.appendRules,
-      'proxyProviders': i.proxyProviders,
-      'ruleProviders': i.ruleProviders,
-      'additions': [
-        for (final a in i.additions) {'id': a.id, 'groupName': a.groupName, 'member': a.member.toJson(), 'head': a.head},
-      ],
-      'managed': managedToJson(i.managed),
-    };
+  'baseExtra': i.baseExtra,
+  'notes': [
+    for (final n in i.notes) {'layer': n.layer, 'message': n.message},
+  ],
+  'nodes': [
+    for (final n in i.nodes)
+      {
+        'id': n.id,
+        'spec': n.spec,
+        'displayName': n.displayName,
+        'stale': n.stale,
+        'xray': n.xray,
+      },
+  ],
+  'groups': [
+    for (final g in i.groups)
+      {
+        'name': g.name,
+        'spec': g.spec,
+        'members': [for (final m in g.members) m.toJson()],
+      },
+  ],
+  'rules': i.rules,
+  'prependRules': i.prependRules,
+  'appendRules': i.appendRules,
+  'proxyProviders': i.proxyProviders,
+  'ruleProviders': i.ruleProviders,
+  'additions': [
+    for (final a in i.additions)
+      {
+        'id': a.id,
+        'groupName': a.groupName,
+        'member': a.member.toJson(),
+        'head': a.head,
+      },
+  ],
+  'managed': managedToJson(i.managed),
+};
 
 Map<String, Object?> _map(Object? v) => (v as Map).cast<String, Object?>();
 List<String> _strings(Object? v) => [for (final x in v as List) x as String];
 
-GenInput genInputFromJson(Map<String, Object?> j, {ManagedSettings? managed}) => GenInput(
+GenInput genInputFromJson(Map<String, Object?> j, {ManagedSettings? managed}) =>
+    GenInput(
       baseExtra: _map(j['baseExtra']),
       notes: [
-        for (final n in j['notes'] as List) GenIssue(_map(n)['layer'] as String, _map(n)['message'] as String),
+        for (final n in j['notes'] as List)
+          GenIssue(_map(n)['layer'] as String, _map(n)['message'] as String),
       ],
       nodes: [
         for (final n in (j['nodes'] as List).map(_map))
@@ -176,14 +205,20 @@ GenInput genInputFromJson(Map<String, Object?> j, {ManagedSettings? managed}) =>
           GenGroup(
             name: g['name'] as String,
             spec: _map(g['spec']),
-            members: [for (final m in g['members'] as List) MemberRef.fromJson(_map(m))],
+            members: [
+              for (final m in g['members'] as List) MemberRef.fromJson(_map(m)),
+            ],
           ),
       ],
       rules: _strings(j['rules']),
       prependRules: _strings(j['prependRules']),
       appendRules: _strings(j['appendRules']),
-      proxyProviders: {for (final e in _map(j['proxyProviders']).entries) e.key: _map(e.value)},
-      ruleProviders: {for (final e in _map(j['ruleProviders']).entries) e.key: _map(e.value)},
+      proxyProviders: {
+        for (final e in _map(j['proxyProviders']).entries) e.key: _map(e.value),
+      },
+      ruleProviders: {
+        for (final e in _map(j['ruleProviders']).entries) e.key: _map(e.value),
+      },
       additions: [
         for (final a in (j['additions'] as List).map(_map))
           GroupAddition(
@@ -205,20 +240,33 @@ GenInput genInputFromJson(Map<String, Object?> j, {ManagedSettings? managed}) =>
 /// them, so [withManaged] changes every later compile, with or without
 /// overrides.
 class FrozenCompile {
-  FrozenCompile._(this._input, this._managed, this._overrides, this.profileName);
+  FrozenCompile._(
+    this._input,
+    this._managed,
+    this._overrides,
+    this.profileName,
+  );
 
   /// Freezes [input] and [managed] now; the overrides and the profile name
   /// are known later on the old path ([withOverrides]).
-  factory FrozenCompile.freeze(GenInput input, ManagedSettings managed,
-      {List<OverrideItem> overrides = const [], String profileName = ''}) {
-    final i = plain(genInputToJson(input)) as Map<String, Object?>..remove('managed');
+  factory FrozenCompile.freeze(
+    GenInput input,
+    ManagedSettings managed, {
+    List<OverrideItem> overrides = const [],
+    String profileName = '',
+  }) {
+    final i = plain(genInputToJson(input)) as Map<String, Object?>
+      ..remove('managed');
     final m = plain(managedToJson(managed)) as Map<String, Object?>;
     return FrozenCompile._build(i, m, _overridesToJson(overrides), profileName);
   }
 
   factory FrozenCompile._build(
-          Map<String, Object?> i, Map<String, Object?> m, List<Map<String, Object?>> o, String profileName) =>
-      FrozenCompile._(i, m, o, profileName);
+    Map<String, Object?> i,
+    Map<String, Object?> m,
+    List<Map<String, Object?>> o,
+    String profileName,
+  ) => FrozenCompile._(i, m, o, profileName);
 
   final Map<String, Object?> _input;
   final Map<String, Object?> _managed;
@@ -227,36 +275,64 @@ class FrozenCompile {
 
   /// Digest of everything frozen (credentials included only as a digest).
   /// Computed when first read (off the UI isolate in the shadow).
-  late final String digest =
-      digestOf({'format': planFormatVersion, 'input': _input, 'managed': _managed, 'overrides': _overrides, 'profile': profileName});
+  late final String digest = digestOf({
+    'format': planFormatVersion,
+    'input': _input,
+    'managed': _managed,
+    'overrides': _overrides,
+    'profile': profileName,
+  });
 
-  FrozenCompile withOverrides(List<OverrideItem> overrides, String profileName) =>
-      FrozenCompile._build(_input, _managed, _overridesToJson(overrides), profileName);
+  FrozenCompile withOverrides(
+    List<OverrideItem> overrides,
+    String profileName,
+  ) => FrozenCompile._build(
+    _input,
+    _managed,
+    _overridesToJson(overrides),
+    profileName,
+  );
 
   /// The same input with other managed settings (other runtime bindings).
-  FrozenCompile withManaged(ManagedSettings managed) =>
-      FrozenCompile._build(_input, plain(managedToJson(managed)) as Map<String, Object?>, _overrides, profileName);
+  FrozenCompile withManaged(ManagedSettings managed) => FrozenCompile._build(
+    _input,
+    plain(managedToJson(managed)) as Map<String, Object?>,
+    _overrides,
+    profileName,
+  );
 
-  ManagedSettings get managed => managedFromJson(plain(_managed) as Map<String, Object?>);
+  ManagedSettings get managed =>
+      managedFromJson(plain(_managed) as Map<String, Object?>);
 
-  GenInput get input => genInputFromJson(plain(_input) as Map<String, Object?>, managed: managed);
+  GenInput get input =>
+      genInputFromJson(plain(_input) as Map<String, Object?>, managed: managed);
 
   List<OverrideItem> get overrides => [
-        for (final o in _overrides)
-          OverrideItem(
-            id: o['id'] as int,
-            name: o['name'] as String,
-            kind: OverrideKind.byId(o['kind'] as String),
-            content: o['content'] as String,
-            priority: o['priority'] as int,
-          ),
-      ];
+    for (final o in _overrides)
+      OverrideItem(
+        id: o['id'] as int,
+        name: o['name'] as String,
+        kind: OverrideKind.byId(o['kind'] as String),
+        content: o['content'] as String,
+        priority: o['priority'] as int,
+      ),
+  ];
 
-  bool get hasScripts => _overrides.any((o) => o['kind'] == OverrideKind.script.id);
+  bool get hasScripts =>
+      _overrides.any((o) => o['kind'] == OverrideKind.script.id);
 
-  static List<Map<String, Object?>> _overridesToJson(List<OverrideItem> items) => [
-        for (final o in items) {'id': o.id, 'name': o.name, 'kind': o.kind.id, 'content': o.content, 'priority': o.priority},
-      ];
+  static List<Map<String, Object?>> _overridesToJson(
+    List<OverrideItem> items,
+  ) => [
+    for (final o in items)
+      {
+        'id': o.id,
+        'name': o.name,
+        'kind': o.kind.id,
+        'content': o.content,
+        'priority': o.priority,
+      },
+  ];
 }
 
 // ---------------------------------------------------------------- script tape
@@ -299,29 +375,35 @@ class ScriptTape {
   bool get isEmpty => _records.isEmpty;
   List<ScriptRecord> get records => List.unmodifiable(_records);
 
-  static String _key(String js, Map<String, Object?> config, String profileName) =>
-      digestOf({'js': js, 'config': config, 'profile': profileName});
+  static String _key(
+    String js,
+    Map<String, Object?> config,
+    String profileName,
+  ) => digestOf({'js': js, 'config': config, 'profile': profileName});
 
   static ScriptOutcome _copy(ScriptOutcome o) => ScriptOutcome(
-      config: o.config == null ? null : deepCopy(o.config!), logs: [...o.logs], error: o.error);
+    config: o.config == null ? null : deepCopy(o.config!),
+    logs: [...o.logs],
+    error: o.error,
+  );
 
   /// Runs [real] and records the call. Recording never changes the real
   /// run: it runs exactly once and its outcome is returned as is, even when
   /// recording fails (that record then misses on replay).
   ScriptRunner record(ScriptRunner real) => (js, config, profileName) async {
-        String? key;
-        try {
-          key = _key(js, config, profileName);
-        } catch (_) {}
-        final out = await real(js, config, profileName);
-        ScriptOutcome? kept;
-        try {
-          kept = _copy(out);
-        } catch (_) {}
-        // Override scripts run one after another; the order is the call order.
-        _records.add(ScriptRecord(_records.length, key, kept));
-        return out;
-      };
+    String? key;
+    try {
+      key = _key(js, config, profileName);
+    } catch (_) {}
+    final out = await real(js, config, profileName);
+    ScriptOutcome? kept;
+    try {
+      kept = _copy(out);
+    } catch (_) {}
+    // Override scripts run one after another; the order is the call order.
+    _records.add(ScriptRecord(_records.length, key, kept));
+    return out;
+  };
 
   /// A new replay from the first record.
   ReplaySession session() => ReplaySession._(this);
@@ -338,18 +420,24 @@ class ReplaySession {
   int get consumed => _cursor;
 
   ScriptRunner get runner => (js, config, profileName) async {
-        final n = _cursor;
-        if (n >= _tape._records.length) {
-          throw TapeMiss('script call #${n + 1}: the old path made only ${_tape._records.length}');
-        }
-        final r = _tape._records[n];
-        if (r.inputDigest == null || r.outcome == null) throw TapeMiss('script call #${n + 1}: not recorded');
-        if (r.inputDigest != ScriptTape._key(js, config, profileName)) {
-          throw TapeMiss('script call #${n + 1}: input differs from the recorded call');
-        }
-        _cursor++;
-        return ScriptTape._copy(r.outcome!);
-      };
+    final n = _cursor;
+    if (n >= _tape._records.length) {
+      throw TapeMiss(
+        'script call #${n + 1}: the old path made only ${_tape._records.length}',
+      );
+    }
+    final r = _tape._records[n];
+    if (r.inputDigest == null || r.outcome == null) {
+      throw TapeMiss('script call #${n + 1}: not recorded');
+    }
+    if (r.inputDigest != ScriptTape._key(js, config, profileName)) {
+      throw TapeMiss(
+        'script call #${n + 1}: input differs from the recorded call',
+      );
+    }
+    _cursor++;
+    return ScriptTape._copy(r.outcome!);
+  };
 }
 
 // ---------------------------------------------------------------- compile
@@ -357,9 +445,7 @@ class ReplaySession {
 /// Result of [compileFrozen]: mirrors ConfigApplier.build without the
 /// database (no orphan marks) and without running scripts itself.
 class FrozenOutcome {
-  FrozenOutcome.ok(this.gen)
-      : layer = null,
-        error = null;
+  FrozenOutcome.ok(this.gen) : layer = null, error = null;
   FrozenOutcome.fail(this.layer, this.error, this.gen);
   final GenResult gen;
   final String? layer;
@@ -373,26 +459,45 @@ class FrozenOutcome {
 /// [afterGenerate] runs right after generation, before the override layer
 /// (the shadow switches to the language the old path's outcome was
 /// settled in there).
-Future<FrozenOutcome> compileFrozen(FrozenCompile f,
-    {Map<int, XrayEndpoint>? xray,
-    ScriptRunner? script,
-    required String staticLayer,
-    required String overrideLayer,
-    required String finalLayer,
-    void Function()? afterGenerate}) async {
+Future<FrozenOutcome> compileFrozen(
+  FrozenCompile f, {
+  Map<int, XrayEndpoint>? xray,
+  ScriptRunner? script,
+  required String staticLayer,
+  required String overrideLayer,
+  required String finalLayer,
+  void Function()? afterGenerate,
+}) async {
   final gen = generateConfig(f.input, xrayEndpoints: xray);
   afterGenerate?.call();
-  if (!gen.ok) return FrozenOutcome.fail(staticLayer, gen.errors.map((e) => e.message).join('\n'), gen);
+  if (!gen.ok) {
+    return FrozenOutcome.fail(
+      staticLayer,
+      gen.errors.map((e) => e.message).join('\n'),
+      gen,
+    );
+  }
   final items = f.overrides;
   if (items.isEmpty) return FrozenOutcome.ok(gen);
   final OverrideResult res;
   try {
-    res = await applyOverrides(gen.config, items, profileName: f.profileName, script: script);
+    res = await applyOverrides(
+      gen.config,
+      items,
+      profileName: f.profileName,
+      script: script,
+    );
   } on OverrideError catch (e) {
     return FrozenOutcome.fail(overrideLayer, '$e', gen);
   }
   finalizeConfig(gen, res.config, f.managed);
-  if (!gen.ok) return FrozenOutcome.fail(finalLayer, gen.errors.map((e) => e.message).join('\n'), gen);
+  if (!gen.ok) {
+    return FrozenOutcome.fail(
+      finalLayer,
+      gen.errors.map((e) => e.message).join('\n'),
+      gen,
+    );
+  }
   return FrozenOutcome.ok(gen);
 }
 
@@ -405,31 +510,42 @@ Future<FrozenOutcome> compileFrozen(FrozenCompile f,
 /// off again.
 const slotKey = 'x-mimox-slot';
 
-bool _slotLike(String k) => k.startsWith(slotKey) && k.substring(slotKey.length).split('').every((c) => c == '~');
+bool _slotLike(String k) =>
+    k.startsWith(slotKey) &&
+    k.substring(slotKey.length).split('').every((c) => c == '~');
 
 Object? _escapeSlots(Object? v) {
   if (v is Map) {
     return <String, Object?>{
-      for (final e in v.entries) (_slotLike('${e.key}') ? '${e.key}~' : '${e.key}'): _escapeSlots(e.value),
+      for (final e in v.entries)
+        (_slotLike('${e.key}') ? '${e.key}~' : '${e.key}'): _escapeSlots(
+          e.value,
+        ),
     };
   }
   if (v is List) return [for (final x in v) _escapeSlots(x)];
   return v;
 }
 
-String _unescapeKey(String k) => k != slotKey && _slotLike(k) ? k.substring(0, k.length - 1) : k;
+String _unescapeKey(String k) =>
+    k != slotKey && _slotLike(k) ? k.substring(0, k.length - 1) : k;
 
 Object? _unescapeSlots(Object? v) {
-  if (v is Map) return <String, Object?>{for (final e in v.entries) _unescapeKey('${e.key}'): _unescapeSlots(e.value)};
+  if (v is Map) {
+    return <String, Object?>{
+      for (final e in v.entries)
+        _unescapeKey('${e.key}'): _unescapeSlots(e.value),
+    };
+  }
   if (v is List) return [for (final x in v) _unescapeSlots(x)];
   return v;
 }
 
 /// The Xray nodes of a result in plugin order: (node id, proxy name).
 List<(int, String)> xrayNodesOf(GenResult g) => [
-      for (final id in g.xrayNodeIds)
-        if (g.nameByNodeId[id] case final name?) (id, name),
-    ];
+  for (final id in g.xrayNodeIds)
+    if (g.nameByNodeId[id] case final name?) (id, name),
+];
 
 /// A deployed config split into its meaning and its runtime bindings.
 ///
@@ -438,14 +554,18 @@ List<(int, String)> xrayNodesOf(GenResult g) => [
 /// and for each Xray node its proxy's port, username and password and the
 /// matching plugin inbound's port and account. Everything else is the plan.
 class SemanticPlan {
-  SemanticPlan._(this.body, this.bindings, this.unbound) : planId = digestOf({
-          'format': planFormatVersion,
-          'generator': generatorVersion,
-          'backend': backendCompatVersion,
-          'plan': body,
-        });
+  SemanticPlan._(this.body, this.bindings, this.unbound)
+    : planId = digestOf({
+        'format': planFormatVersion,
+        'generator': generatorVersion,
+        'backend': backendCompatVersion,
+        'plan': body,
+      });
 
-  factory SemanticPlan.extract(Map<String, Object?> config, List<(int, String)> xrayNodes) {
+  factory SemanticPlan.extract(
+    Map<String, Object?> config,
+    List<(int, String)> xrayNodes,
+  ) {
     final body = _escapeSlots(config) as Map<String, Object?>;
     final bindings = <String, Object?>{};
     final unbound = <String>[];
@@ -469,12 +589,22 @@ class SemanticPlan {
       if (body.containsKey(key)) body[key] = bind(slot, body[key]);
     }
 
-    final proxies = body['proxies'] is List ? body['proxies'] as List : const [];
-    final plugin = body[xrayPluginKey] is Map ? body[xrayPluginKey] as Map : null;
-    final inbounds = plugin?['inbounds'] is List ? plugin!['inbounds'] as List : const [];
+    final proxies = body['proxies'] is List
+        ? body['proxies'] as List
+        : const [];
+    final plugin = body[xrayPluginKey] is Map
+        ? body[xrayPluginKey] as Map
+        : null;
+    final inbounds = plugin?['inbounds'] is List
+        ? plugin!['inbounds'] as List
+        : const [];
     for (final (i, (id, name)) in xrayNodes.indexed) {
-      final p = proxies.whereType<Map>().where((p) =>
-          p['name'] == name && '${p['type']}' == 'socks5' && p['server'] == '127.0.0.1');
+      final p = proxies.whereType<Map>().where(
+        (p) =>
+            p['name'] == name &&
+            '${p['type']}' == 'socks5' &&
+            p['server'] == '127.0.0.1',
+      );
       if (p.length != 1) {
         unbound.add('xray.$id (proxy "$name" not found once)');
         continue;
@@ -483,7 +613,9 @@ class SemanticPlan {
       proxy['port'] = bind('xray.$id.port', proxy['port']);
       proxy['username'] = bind('xray.$id.user', proxy['username']);
       proxy['password'] = bind('xray.$id.pass', proxy['password']);
-      final inbound = i < inbounds.length && inbounds[i] is Map ? inbounds[i] as Map : null;
+      final inbound = i < inbounds.length && inbounds[i] is Map
+          ? inbounds[i] as Map
+          : null;
       if (inbound == null || inbound['tag'] != 'in-${i + 1}') {
         unbound.add('xray.$id (plugin inbound in-${i + 1} not found)');
         continue;
@@ -498,7 +630,11 @@ class SemanticPlan {
         unbound.add('xray.$id (plugin account not found)');
       }
     }
-    return SemanticPlan._(canonical(body) as Map<String, Object?>, bindings, unbound);
+    return SemanticPlan._(
+      canonical(body) as Map<String, Object?>,
+      bindings,
+      unbound,
+    );
   }
 
   /// The config without its bindings: slots where they go.
@@ -523,10 +659,14 @@ class SemanticPlan {
       if (v is Map) {
         if (v.length == 1 && v.containsKey(slotKey)) {
           final id = v[slotKey] as String;
-          if (!values.containsKey(id)) throw StateError('no value for binding $id');
+          if (!values.containsKey(id)) {
+            throw StateError('no value for binding $id');
+          }
           return plain(values[id]);
         }
-        return <String, Object?>{for (final e in v.entries) _unescapeKey('${e.key}'): fill(e.value)};
+        return <String, Object?>{
+          for (final e in v.entries) _unescapeKey('${e.key}'): fill(e.value),
+        };
       }
       if (v is List) return [for (final x in v) fill(x)];
       return v;
@@ -565,18 +705,24 @@ List<String> verifyBindings(Map<String, Object?> b) {
         issues.add('${e.key}: not a port');
         continue;
       }
-      if (ports[v] case final other?) issues.add('${e.key}: same port as $other');
+      if (ports[v] case final other?) {
+        issues.add('${e.key}: same port as $other');
+      }
       ports[v] = e.key;
     } else if (e.key.endsWith('.user') || e.key.endsWith('.pass')) {
-      if (e.value is! String || (e.value as String).isEmpty) issues.add('${e.key}: empty');
+      if (e.value is! String || (e.value as String).isEmpty) {
+        issues.add('${e.key}: empty');
+      }
     }
   }
   return issues;
 }
 
 /// The plan of a generated result (its YAML is what the old path deploys).
-SemanticPlan planOf(GenResult g) =>
-    SemanticPlan.extract(plain(loadYaml(g.yaml!)) as Map<String, Object?>, xrayNodesOf(g));
+SemanticPlan planOf(GenResult g) => SemanticPlan.extract(
+  plain(loadYaml(g.yaml!)) as Map<String, Object?>,
+  xrayNodesOf(g),
+);
 
 // ---------------------------------------------------------------- shadow
 
@@ -706,24 +852,10 @@ class ShadowReport {
   @override
   String toString() {
     if (agrees) return 'shadow plan agrees ($oldPlanId)';
-    if (failedAlike) return 'shadow failed alike: $oldLayer (failure $oldFailure)';
-    return 'shadow plan differs: ${[
-      if (error != null) error,
-      if (oldLayer != newLayer) 'outcome ${oldLayer ?? 'compiled'} → ${newLayer ?? 'compiled'}',
-      if (oldLayer != null && oldLayer == newLayer && oldFailure != newFailure)
-        'failure $oldLayer: $oldFailure → $newFailure',
-      if (bothCompiled && oldPlanId != newPlanId) 'plan $oldPlanId → $newPlanId',
-      ...differences,
-      if (!bindingsEqual) 'bindings',
-      if (!roundTrip) 'round trip',
-      if (scriptsReplayed != scriptsRecorded) 'replayed $scriptsReplayed of $scriptsRecorded script calls',
-      if (bindingIndependence == BindingIndependence.dependent) 'plan depends on bindings',
-      for (final u in unbound) 'unbound $u',
-      for (final i in bindingIssues) 'invalid binding $i',
-      for (final u in unperturbed) 'not perturbed $u',
-      if (bothCompiled && bindingIndependence == BindingIndependence.notChecked && compatReason == null)
-        'binding independence not checked',
-    ].join('; ')}';
+    if (failedAlike) {
+      return 'shadow failed alike: $oldLayer (failure $oldFailure)';
+    }
+    return 'shadow plan differs: ${[if (error != null) error, if (oldLayer != newLayer) 'outcome ${oldLayer ?? 'compiled'} → ${newLayer ?? 'compiled'}', if (oldLayer != null && oldLayer == newLayer && oldFailure != newFailure) 'failure $oldLayer: $oldFailure → $newFailure', if (bothCompiled && oldPlanId != newPlanId) 'plan $oldPlanId → $newPlanId', ...differences, if (!bindingsEqual) 'bindings', if (!roundTrip) 'round trip', if (scriptsReplayed != scriptsRecorded) 'replayed $scriptsReplayed of $scriptsRecorded script calls', if (bindingIndependence == BindingIndependence.dependent) 'plan depends on bindings', for (final u in unbound) 'unbound $u', for (final i in bindingIssues) 'invalid binding $i', for (final u in unperturbed) 'not perturbed $u', if (bothCompiled && bindingIndependence == BindingIndependence.notChecked && compatReason == null) 'binding independence not checked'].join('; ')}';
   }
 }
 
@@ -741,32 +873,37 @@ enum BindingIndependence {
 
 /// Other values for every binding (ports moved, credentials changed).
 ManagedSettings perturbManaged(ManagedSettings m) => ManagedSettings(
-      mixedPort: m.mixedPort == 65535 ? 1024 : m.mixedPort + 1,
-      allowLan: m.allowLan,
-      lanUser: m.lanUser,
-      lanPassword: m.lanUser == null ? m.lanPassword : '${m.lanPassword ?? ''}-other',
-      ipv6: m.ipv6,
-      mode: m.mode,
-      tunStack: m.tunStack,
-      tunMtu: m.tunMtu,
-      dns: m.dns,
-      dnsForce: m.dnsForce,
-      sniffer: m.sniffer,
-      advanced: {
-        ...m.advanced,
-        for (final k in const ['port', 'socks-port'])
-          if (m.advanced[k] case final int p) k: p == 65535 ? 1025 : p + 1,
-      },
-    );
+  mixedPort: m.mixedPort == 65535 ? 1024 : m.mixedPort + 1,
+  allowLan: m.allowLan,
+  lanUser: m.lanUser,
+  lanPassword: m.lanUser == null
+      ? m.lanPassword
+      : '${m.lanPassword ?? ''}-other',
+  ipv6: m.ipv6,
+  mode: m.mode,
+  tunStack: m.tunStack,
+  tunMtu: m.tunMtu,
+  dns: m.dns,
+  dnsForce: m.dnsForce,
+  sniffer: m.sniffer,
+  advanced: {
+    ...m.advanced,
+    for (final k in const ['port', 'socks-port'])
+      if (m.advanced[k] case final int p) k: p == 65535 ? 1025 : p + 1,
+  },
+);
 
-Map<int, XrayEndpoint> perturbXray(Iterable<int> nodeIds, Map<int, XrayEndpoint>? xray) => {
-      for (final (i, id) in nodeIds.indexed)
-        id: XrayEndpoint(
-          xray?[id] == null ? 30000 + i : (xray![id]!.port + 1000) % 64511 + 1024,
-          '${xray?[id]?.user ?? 'check'}-other',
-          '${xray?[id]?.pass ?? 'check'}-other',
-        ),
-    };
+Map<int, XrayEndpoint> perturbXray(
+  Iterable<int> nodeIds,
+  Map<int, XrayEndpoint>? xray,
+) => {
+  for (final (i, id) in nodeIds.indexed)
+    id: XrayEndpoint(
+      xray?[id] == null ? 30000 + i : (xray![id]!.port + 1000) % 64511 + 1024,
+      '${xray?[id]?.user ?? 'check'}-other',
+      '${xray?[id]?.pass ?? 'check'}-other',
+    ),
+};
 
 /// One shadow comparison as plain data, so it can run on another isolate:
 /// the UI isolate only freezes the input and records the scripts;
@@ -809,22 +946,27 @@ class ShadowJob {
   /// Compares in the frozen languages. On the calling isolate L10n.english
   /// is set only while the comparison runs and is put back afterwards.
   Future<ShadowReport> run() => shadowCompare(
-        frozen: frozen,
-        tape: tape,
-        oldGen: oldGen,
-        oldLayer: oldLayer,
-        oldError: oldError,
-        xray: xray,
-        staticLayer: staticLayer,
-        overrideLayer: overrideLayer,
-        finalLayer: finalLayer,
-        english: english,
-        outcomeEnglish: outcomeEnglish,
-      );
+    frozen: frozen,
+    tape: tape,
+    oldGen: oldGen,
+    oldLayer: oldLayer,
+    oldError: oldError,
+    xray: xray,
+    staticLayer: staticLayer,
+    overrideLayer: overrideLayer,
+    finalLayer: finalLayer,
+    english: english,
+    outcomeEnglish: outcomeEnglish,
+  );
 
   /// [run] on another isolate. Never throws: a failure is the report's error.
   Future<ShadowReport> runIsolated() => Isolate.run(run).catchError(
-      (Object e) => ShadowReport(inputDigest: '', oldLayer: oldLayer, error: 'shadow isolate: $e'));
+    (Object e) => ShadowReport(
+      inputDigest: '',
+      oldLayer: oldLayer,
+      error: 'shadow isolate: $e',
+    ),
+  );
 }
 
 /// Compares the old path's result with a compile of [frozen] that replays
@@ -855,17 +997,22 @@ Future<ShadowReport> shadowCompare({
   final settleIn = outcomeEnglish ?? generateIn;
   var replayed = 0;
   try {
-    Future<(FrozenOutcome, ReplaySession)> compile(FrozenCompile f, Map<int, XrayEndpoint>? x) async {
+    Future<(FrozenOutcome, ReplaySession)> compile(
+      FrozenCompile f,
+      Map<int, XrayEndpoint>? x,
+    ) async {
       final session = tape.session();
       L10n.english = generateIn;
       try {
-        final out = await compileFrozen(f,
-            xray: x,
-            script: session.runner,
-            staticLayer: staticLayer,
-            overrideLayer: overrideLayer,
-            finalLayer: finalLayer,
-            afterGenerate: () => L10n.english = settleIn);
+        final out = await compileFrozen(
+          f,
+          xray: x,
+          script: session.runner,
+          staticLayer: staticLayer,
+          overrideLayer: overrideLayer,
+          finalLayer: finalLayer,
+          afterGenerate: () => L10n.english = settleIn,
+        );
         return (out, session);
       } finally {
         L10n.english = callerEnglish;
@@ -879,7 +1026,12 @@ Future<ShadowReport> shadowCompare({
       replayed = session.consumed;
     } on TapeMiss catch (e) {
       return ShadowReport(
-          inputDigest: frozen.digest, oldLayer: oldLayer, error: '$e', scriptsRecorded: tape.length, scriptsReplayed: replayed);
+        inputDigest: frozen.digest,
+        oldLayer: oldLayer,
+        error: '$e',
+        scriptsRecorded: tape.length,
+        scriptsReplayed: replayed,
+      );
     }
     final oldOk = oldLayer == null && oldGen?.yaml != null;
     if (!oldOk || !shadow.ok) {
@@ -891,7 +1043,9 @@ Future<ShadowReport> shadowCompare({
         oldLayer: oldL,
         newLayer: shadow.layer,
         oldFailure: oldL == null ? null : failureFingerprint(oldL, oldError),
-        newFailure: shadow.layer == null ? null : failureFingerprint(shadow.layer!, shadow.error),
+        newFailure: shadow.layer == null
+            ? null
+            : failureFingerprint(shadow.layer!, shadow.error),
         scriptsRecorded: tape.length,
         scriptsReplayed: replayed,
       );
@@ -906,8 +1060,9 @@ Future<ShadowReport> shadowCompare({
     // not rebound; it keeps the compatible path (bound as it is), and only
     // the managed bindings (which no script sees) are checked.
     final xrayIds = [for (final (id, _) in xrayNodesOf(oldGen)) id];
-    String? compat =
-        frozen.hasScripts && xrayIds.isNotEmpty ? 'a script override can read the Xray local endpoints' : null;
+    String? compat = frozen.hasScripts && xrayIds.isNotEmpty
+        ? 'a script override can read the Xray local endpoints'
+        : null;
     final checked = [
       'managed',
       if (compat == null && xrayIds.isNotEmpty) 'xray',
@@ -916,7 +1071,9 @@ Future<ShadowReport> shadowCompare({
     var unperturbed = const <String>[];
     try {
       final (perturbed, _) = await compile(
-          frozen.withManaged(perturb(frozen.managed)), compat == null ? perturbXray(xrayIds, xray) : xray);
+        frozen.withManaged(perturb(frozen.managed)),
+        compat == null ? perturbXray(xrayIds, xray) : xray,
+      );
       if (!perturbed.ok) {
         independence = BindingIndependence.dependent;
       } else {
@@ -931,10 +1088,12 @@ Future<ShadowReport> shadowCompare({
           unperturbed = [
             for (final e in newPlan.bindings.entries)
               if (covered(e.key) &&
-                  (!moved.bindings.containsKey(e.key) || canonicalEquals(moved.bindings[e.key], e.value)))
+                  (!moved.bindings.containsKey(e.key) ||
+                      canonicalEquals(moved.bindings[e.key], e.value)))
                 e.key,
           ];
-          independence = unperturbed.isEmpty && newPlan.bindings.keys.any(covered)
+          independence =
+              unperturbed.isEmpty && newPlan.bindings.keys.any(covered)
               ? BindingIndependence.proven
               : BindingIndependence.notChecked;
         }
@@ -952,7 +1111,9 @@ Future<ShadowReport> shadowCompare({
       bindingsEqual: canonicalEquals(oldPlan.bindings, newPlan.bindings),
       roundTrip: roundTrip,
       bindingIndependence: independence,
-      checkedBindings: independence == BindingIndependence.notChecked ? const [] : checked,
+      checkedBindings: independence == BindingIndependence.notChecked
+          ? const []
+          : checked,
       compatReason: compat,
       unbound: oldPlan.unbound,
       bindingIssues: verifyBindings(oldPlan.bindings),
@@ -962,6 +1123,11 @@ Future<ShadowReport> shadowCompare({
     );
   } catch (e) {
     return ShadowReport(
-        inputDigest: frozen.digest, oldLayer: oldLayer, error: '$e', scriptsRecorded: tape.length, scriptsReplayed: replayed);
+      inputDigest: frozen.digest,
+      oldLayer: oldLayer,
+      error: '$e',
+      scriptsRecorded: tape.length,
+      scriptsReplayed: replayed,
+    );
   }
 }
