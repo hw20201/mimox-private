@@ -116,7 +116,7 @@ void main() {
     test('a mihomo native node runs on mihomo, an Xray-only node on the plugin', () async {
       final [m, k] = await library([mihomoOnly(), xrayOnly(vlessKcp)]);
       await serveA();
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isTrue, reason: '${out.error}');
       final yaml = core.loaded!;
       expect(proxyNamed(yaml, 'M-socks')['type'], 'socks5');
@@ -133,7 +133,7 @@ void main() {
       expect(engineRun((await repo.node(x))!), isA<OnXray>());
       expect(engineRun((await repo.node(r))!), isA<OnMihomo>());
       await serveA();
-      expect((await applier.apply(lib)).ok, isTrue);
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
       expect(proxyNamed(core.loaded!, 'X-xhttp')['server'], '127.0.0.1');
       expect(proxyNamed(core.loaded!, 'R-reality')['type'], 'vless');
     });
@@ -159,7 +159,7 @@ void main() {
 
       await serveA();
       final before = await catalogSnapshot(f.state.db);
-      final out = await applier.apply(sub);
+      final out = await applier.apply(sub, managed: f.state.settings.managed);
       expect(out.ok, isFalse);
       expect(out.layer, isNot('应用'), reason: 'refused before the core is touched');
       expect(out.issues.single.field, 'dialer-proxy');
@@ -177,7 +177,7 @@ void main() {
       expect(run.issue.code, EngineIssueCode.engineUnsupported);
 
       await serveA();
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isFalse);
       expect(out.issues.single.nodeId, k);
       expect(core.checked, isEmpty, reason: 'refused before the core check');
@@ -207,7 +207,7 @@ void main() {
       ]);
       expect(engineRun((await repo.node(w))!), isA<OnMihomo>());
       await serveA();
-      expect((await applier.apply(lib)).ok, isTrue);
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
       expect(proxyNamed(core.loaded!, 'W-wg')['type'], 'wireguard', reason: 'mihomo\'s own WireGuard');
     });
   });
@@ -217,7 +217,7 @@ void main() {
       await library([mihomoOnly()]);
       core.plugin = false;
       await serveA();
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isTrue, reason: '${out.error}');
       expect(applier.xrayPluginMissing, isFalse, reason: 'nothing asked for it');
     });
@@ -229,7 +229,7 @@ void main() {
       await serveA();
       final before = await catalogSnapshot(f.state.db);
 
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isFalse);
       final issue = out.issues.single;
       expect(issue.code, EngineIssueCode.pluginMissing);
@@ -250,7 +250,7 @@ void main() {
       final [x] = await library([dual(vlessXhttp)]);
       core.plugin = false;
       await serveA();
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isTrue, reason: '${out.error}');
       expect(configOf(core.loaded!)[xrayPluginKey], isNull);
       expect(proxyNamed(core.loaded!, 'X-xhttp')['type'], 'vless', reason: 'mihomo runs it');
@@ -262,7 +262,7 @@ void main() {
       final [x] = await library([dual(vlessXhttp, engine: 'xray')]);
       core.plugin = false;
       await serveA();
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isFalse);
       expect(out.issues.single.code, EngineIssueCode.pluginMissing);
       expect(out.issues.single.nodeId, x);
@@ -284,7 +284,7 @@ void main() {
       final (k, port) = await xrayNodeWithPort();
       await serveA();
       final before = await catalogSnapshot(f.state.db);
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isFalse);
       final issue = out.issues.single;
       expect(issue.code, EngineIssueCode.localPortUnavailable);
@@ -303,7 +303,7 @@ void main() {
       await xrayNodeWithPort();
       await serveA();
       core.reloadErrors['A'] = 'restore failed: core refused A';
-      final out = await applier.apply(lib);
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
       expect(out.ok, isFalse);
       expect(out.issues.single.code, EngineIssueCode.localPortUnavailable);
       expect(out.error, startsWith('[local_port_unavailable '));
