@@ -83,7 +83,8 @@ void main() {
     await f.state.connect();
     final a = f.state.applier.serving!;
 
-    final r = await f.state.applier.restore(a, live: const LiveCaptured(LiveSelections(now: {}, fixed: {})));
+    final r = await f.state.applier
+        .restore(a, live: const LiveCaptured(LiveSelections(now: {}, fixed: {})), managed: f.state.settings.managed);
 
     expect(r.complete, isTrue, reason: 'nothing was selected and nothing is missing');
   });
@@ -101,7 +102,8 @@ void main() {
     final (f, a1, _) = await serveAWithExternalPick();
     final a = f.state.applier.serving!;
 
-    final r = await f.state.applier.restore(a, live: const LiveUnavailable('injected: timeout'));
+    final r = await f.state.applier
+        .restore(a, live: const LiveUnavailable('injected: timeout'), managed: f.state.settings.managed);
 
     expect(r.restored, isTrue);
     expect(f.mihomo.state['Proxy']!.$1, a1, reason: 'the stored choice is put back');
