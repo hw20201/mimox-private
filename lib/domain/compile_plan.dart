@@ -191,6 +191,10 @@ GenInput genInputFromJson(Map<String, Object?> j, {ManagedSettings? managed}) =>
 /// managed settings, the overrides in their stored order and the profile
 /// name scripts see. Later edits to the objects the old path holds cannot
 /// reach it; every [input] is a fresh copy.
+///
+/// The managed settings are kept once ([managed]); [input] always carries
+/// them, so [withManaged] changes every later compile, with or without
+/// overrides.
 class FrozenCompile {
   FrozenCompile._(this._input, this._managed, this._overrides, this.profileName);
 
@@ -198,7 +202,7 @@ class FrozenCompile {
   /// are known later on the old path ([withOverrides]).
   factory FrozenCompile.freeze(GenInput input, ManagedSettings managed,
       {List<OverrideItem> overrides = const [], String profileName = ''}) {
-    final i = plain(genInputToJson(input)) as Map<String, Object?>;
+    final i = plain(genInputToJson(input)) as Map<String, Object?>..remove('managed');
     final m = plain(managedToJson(managed)) as Map<String, Object?>;
     return FrozenCompile._build(i, m, _overridesToJson(overrides), profileName);
   }
@@ -226,8 +230,7 @@ class FrozenCompile {
 
   ManagedSettings get managed => managedFromJson(plain(_managed) as Map<String, Object?>);
 
-  GenInput get input => genInputFromJson(plain(_input) as Map<String, Object?>, managed: managedFromJson(
-      plain(_input['managed']) as Map<String, Object?>));
+  GenInput get input => genInputFromJson(plain(_input) as Map<String, Object?>, managed: managed);
 
   List<OverrideItem> get overrides => [
         for (final o in _overrides)
@@ -274,10 +277,20 @@ class ScriptTape {
       config: o.config == null ? null : deepCopy(o.config!), logs: [...o.logs], error: o.error);
 
   /// Runs [real] and records its outcome.
+  /// Recording never changes the real run: it runs exactly once and its
+  /// outcome is returned as is even when recording it fails (the replay
+  /// then misses).
   ScriptRunner record(ScriptRunner real) => (js, config, profileName) async {
-        final key = _key(js, config, profileName);
+        String? key;
+        try {
+          key = _key(js, config, profileName);
+        } catch (_) {}
         final out = await real(js, config, profileName);
-        _outcomes[key] = _copy(out);
+        if (key != null) {
+          try {
+            _outcomes[key] = _copy(out);
+          } catch (_) {}
+        }
         return out;
       };
 
@@ -327,8 +340,32 @@ Future<FrozenOutcome> compileFrozen(FrozenCompile f,
 
 // ---------------------------------------------------------------- semantic plan
 
-/// Marks where a runtime binding goes in [SemanticPlan.body].
+/// Marks where a runtime binding goes in [SemanticPlan.body]: a map whose
+/// only key is [slotKey]. The config's own keys named [slotKey] (or
+/// [slotKey] followed by `~`) get one more `~` in the body, so no map from
+/// the config is ever taken for a slot; [SemanticPlan.materialize] takes it
+/// off again.
 const slotKey = 'x-mimox-slot';
+
+bool _slotLike(String k) => k.startsWith(slotKey) && k.substring(slotKey.length).split('').every((c) => c == '~');
+
+Object? _escapeSlots(Object? v) {
+  if (v is Map) {
+    return <String, Object?>{
+      for (final e in v.entries) (_slotLike('${e.key}') ? '${e.key}~' : '${e.key}'): _escapeSlots(e.value),
+    };
+  }
+  if (v is List) return [for (final x in v) _escapeSlots(x)];
+  return v;
+}
+
+String _unescapeKey(String k) => k != slotKey && _slotLike(k) ? k.substring(0, k.length - 1) : k;
+
+Object? _unescapeSlots(Object? v) {
+  if (v is Map) return <String, Object?>{for (final e in v.entries) _unescapeKey('${e.key}'): _unescapeSlots(e.value)};
+  if (v is List) return [for (final x in v) _unescapeSlots(x)];
+  return v;
+}
 
 /// The Xray nodes of a result in plugin order: (node id, proxy name).
 List<(int, String)> xrayNodesOf(GenResult g) => [
@@ -347,16 +384,17 @@ class SemanticPlan {
             {'format': planFormatVersion, 'generator': generatorVersion, 'plan': body});
 
   factory SemanticPlan.extract(Map<String, Object?> config, List<(int, String)> xrayNodes) {
-    final body = deepCopy(config);
+    final body = _escapeSlots(config) as Map<String, Object?>;
     final bindings = <String, Object?>{};
     final unbound = <String>[];
 
     Object? bind(String id, Object? value) {
-      if (bindings.containsKey(id) && !canonicalEquals(bindings[id], value)) {
+      final raw = _unescapeSlots(value);
+      if (bindings.containsKey(id) && !canonicalEquals(bindings[id], raw)) {
         unbound.add('$id (two different values)');
         return value;
       }
-      bindings[id] = value;
+      bindings[id] = raw;
       return {slotKey: id};
     }
 
@@ -425,7 +463,7 @@ class SemanticPlan {
           if (!values.containsKey(id)) throw StateError('no value for binding $id');
           return plain(values[id]);
         }
-        return <String, Object?>{for (final e in v.entries) '${e.key}': fill(e.value)};
+        return <String, Object?>{for (final e in v.entries) _unescapeKey('${e.key}'): fill(e.value)};
       }
       if (v is List) return [for (final x in v) fill(x)];
       return v;
@@ -435,13 +473,30 @@ class SemanticPlan {
   }
 }
 
-/// Checks runtime bindings on their own: ports in range and not shared,
-/// Xray accounts present.
+/// Checks runtime bindings on their own (no values in the result): ports
+/// in range and not shared, Xray accounts present, LAN authentication a
+/// list of `user:password` with both parts set.
 List<String> verifyBindings(Map<String, Object?> b) {
   final issues = <String>[];
   final ports = <int, String>{};
   for (final e in b.entries) {
-    if (e.key.endsWith('port') || e.key.endsWith('.port')) {
+    if (e.key == 'managed.authentication') {
+      final v = e.value;
+      if (v is! List || v.isEmpty) {
+        issues.add('${e.key}: not a list of accounts');
+        continue;
+      }
+      for (final (i, a) in v.indexed) {
+        final colon = a is String ? a.indexOf(':') : -1;
+        if (colon < 0) {
+          issues.add('${e.key}[$i]: not user:password');
+        } else if (colon == 0) {
+          issues.add('${e.key}[$i]: empty user');
+        } else if (colon == (a as String).length - 1) {
+          issues.add('${e.key}[$i]: empty password');
+        }
+      }
+    } else if (e.key.endsWith('port')) {
       final v = e.value;
       if (v is! int || v < 1 || v > 65535) {
         issues.add('${e.key}: not a port');
@@ -478,6 +533,7 @@ class ShadowReport {
     this.compatReason,
     this.unbound = const [],
     this.bindingIssues = const [],
+    this.unperturbed = const [],
     this.scriptsRecorded = 0,
     this.error,
   });
@@ -505,8 +561,16 @@ class ShadowReport {
   /// Why the plan cannot be shown to be independent of the bindings, so the
   /// config stays on the compatible path (bound as it is, never rebound).
   final String? compatReason;
+  /// Bindings that could not be located where they belong (their values
+  /// stay in the plan). Never ignored: [bindingsValid] is false.
   final List<String> unbound;
+
+  /// What [verifyBindings] found in the old path's bindings.
   final List<String> bindingIssues;
+
+  /// Bindings the independence check was meant to move but which came out
+  /// the same: the check did not happen for them, so nothing is proven.
+  final List<String> unperturbed;
 
   /// Script runs recorded on the old path (each ran exactly once).
   final int scriptsRecorded;
@@ -516,14 +580,27 @@ class ShadowReport {
 
   bool get samePlan => oldPlanId == newPlanId && oldLayer == newLayer;
 
-  /// Everything that was compared agrees.
-  bool get agrees =>
-      error == null &&
-      samePlan &&
-      differences.isEmpty &&
-      bindingsEqual &&
-      roundTrip &&
-      bindingIndependence != BindingIndependence.dependent;
+  /// Plan consistency: both sides compiled the same plan with the same
+  /// bindings, and the old config comes back from them.
+  bool get planConsistent => error == null && samePlan && differences.isEmpty && bindingsEqual && roundTrip;
+
+  /// Binding validity, apart from the plan: every binding found where it
+  /// belongs, and each one valid on its own.
+  bool get bindingsValid => unbound.isEmpty && bindingIssues.isEmpty;
+
+  /// Binding independence was proven, or there is a stated reason it could
+  /// not be (a compatible-path config, or a config that failed on both
+  /// sides alike).
+  bool get independenceSettled =>
+      unperturbed.isEmpty &&
+      switch (bindingIndependence) {
+        BindingIndependence.proven => true,
+        BindingIndependence.dependent => false,
+        BindingIndependence.notChecked => compatReason != null || oldLayer != null,
+      };
+
+  /// The full pass: plan consistent, bindings valid, independence settled.
+  bool get agrees => planConsistent && bindingsValid && independenceSettled;
 
   @override
   String toString() => agrees
@@ -536,11 +613,17 @@ class ShadowReport {
           if (!bindingsEqual) 'bindings',
           if (!roundTrip) 'round trip',
           if (bindingIndependence == BindingIndependence.dependent) 'plan depends on bindings',
+          for (final u in unbound) 'unbound $u',
+          for (final i in bindingIssues) 'invalid binding $i',
+          for (final u in unperturbed) 'not perturbed $u',
+          if (bindingIndependence == BindingIndependence.notChecked && compatReason == null && oldLayer == null)
+            'binding independence not checked',
         ].join('; ')}';
 }
 
 enum BindingIndependence {
-  /// Compiled again with other bindings: the same plan.
+  /// Compiled again with every checked binding moved (each one seen to
+  /// change): the same plan.
   proven,
 
   /// The plan changed with the bindings.
@@ -628,6 +711,7 @@ Future<ShadowReport> shadowCompare({
   required String staticLayer,
   required String overrideLayer,
   required String finalLayer,
+  ManagedSettings Function(ManagedSettings) perturb = perturbManaged,
 }) async {
   try {
     Future<FrozenOutcome> compile(FrozenCompile f, Map<int, XrayEndpoint>? x) => compileFrozen(f,
@@ -666,12 +750,32 @@ Future<ShadowReport> shadowCompare({
       if (compat == null && xrayIds.isNotEmpty) 'xray',
     ];
     var independence = BindingIndependence.notChecked;
+    var unperturbed = const <String>[];
     try {
       final perturbed = await compile(
-          frozen.withManaged(perturbManaged(frozen.managed)), compat == null ? perturbXray(xrayIds, xray) : xray);
-      independence = perturbed.ok && planOf(perturbed.gen).planId == newPlan.planId
-          ? BindingIndependence.proven
-          : BindingIndependence.dependent;
+          frozen.withManaged(perturb(frozen.managed)), compat == null ? perturbXray(xrayIds, xray) : xray);
+      if (!perturbed.ok) {
+        independence = BindingIndependence.dependent;
+      } else {
+        final moved = planOf(perturbed.gen);
+        if (moved.planId != newPlan.planId) {
+          independence = BindingIndependence.dependent;
+        } else {
+          // A same plan proves nothing unless the bindings really moved.
+          bool covered(String id) =>
+              (id.startsWith('managed.') && checked.contains('managed')) ||
+              (id.startsWith('xray.') && checked.contains('xray'));
+          unperturbed = [
+            for (final e in newPlan.bindings.entries)
+              if (covered(e.key) &&
+                  (!moved.bindings.containsKey(e.key) || canonicalEquals(moved.bindings[e.key], e.value)))
+                e.key,
+          ];
+          independence = unperturbed.isEmpty && newPlan.bindings.keys.any(covered)
+              ? BindingIndependence.proven
+              : BindingIndependence.notChecked;
+        }
+      }
     } on TapeMiss {
       // A script got a different input when only the bindings moved.
       compat ??= 'a script override sees a runtime binding';
@@ -688,6 +792,7 @@ Future<ShadowReport> shadowCompare({
       compatReason: compat,
       unbound: oldPlan.unbound,
       bindingIssues: verifyBindings(oldPlan.bindings),
+      unperturbed: unperturbed,
       scriptsRecorded: tape.length,
     );
   } catch (e) {

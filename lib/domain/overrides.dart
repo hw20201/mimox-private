@@ -69,10 +69,15 @@ Future<OverrideResult> applyOverrides(
   required String profileName,
   ScriptRunner? script,
 }) async {
-  final sorted = [...items]..sort((a, b) {
-      final k = a.kind.index.compareTo(b.kind.index);
-      return k != 0 ? k : a.priority.compareTo(b.priority);
+  // Stable whatever List.sort does: same kind and priority keep the stored
+  // order (the index is the last key).
+  final indexed = [...items.indexed]..sort((a, b) {
+      final k = a.$2.kind.index.compareTo(b.$2.kind.index);
+      if (k != 0) return k;
+      final p = a.$2.priority.compareTo(b.$2.priority);
+      return p != 0 ? p : a.$1.compareTo(b.$1);
     });
+  final sorted = [for (final (_, it) in indexed) it];
   final r = OverrideResult(deepCopy(config));
   for (final it in sorted) {
     switch (it.kind) {

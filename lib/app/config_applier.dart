@@ -96,6 +96,14 @@ class ConfigApplier {
   /// Completes when the latest build's comparison has finished.
   Future<ShadowReport?> get shadowSettled => _shadowLatest ?? Future.value(lastShadow);
 
+  /// Test seam: runs a comparison (default: on another isolate). A throw
+  /// or a failed future becomes the report's error.
+  Future<ShadowReport> Function(ShadowJob job) runShadow = (job) => job.runIsolated();
+
+  /// Test seam (fault injection): called at each shadow stage ('freeze',
+  /// 'record', 'job'); a throw there must never reach the deployment.
+  void Function(String stage)? shadowFault;
+
   AppDb get db => repo.db;
 
   /// [startRequest] builds the platform start request when the core is idle;
@@ -291,27 +299,49 @@ class ConfigApplier {
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;
-    // M2-PLAN-01: the input as the old path is about to use it.
-    var frozen = shadowPlans && compare ? FrozenCompile.freeze(input, managed) : null;
+    // M2-PLAN-01: the input as the old path is about to use it. Nothing on
+    // the shadow side may change or stop the old path: every failure there
+    // ends up as the report's error.
+    final shadowing = shadowPlans && compare;
+    FrozenCompile? frozen;
+    Object? shadowBroken;
+    if (shadowing) {
+      try {
+        shadowFault?.call('freeze');
+        frozen = FrozenCompile.freeze(input, managed);
+      } catch (e) {
+        shadowBroken = e;
+      }
+    }
     final tape = ScriptTape();
     Future<ApplyOutcome> done(ApplyOutcome out) async {
       if (!compare) return out;
       final seq = ++_shadowSeq;
       lastShadow = null;
-      if (frozen == null) {
+      if (!shadowing) {
         _shadowLatest = null;
         return out;
       }
-      final report = ShadowJob(
-        frozen: frozen,
-        tape: tape,
-        oldGen: out.gen,
-        oldLayer: out.ok ? null : out.layer,
-        xray: xray,
-        staticLayer: tr('静态检查'),
-        overrideLayer: tr('覆写'),
-        finalLayer: tr('覆写后检查'),
-      ).runIsolated();
+      final oldLayer = out.ok ? null : out.layer;
+      ShadowReport failed(Object e) => ShadowReport(inputDigest: '', oldLayer: oldLayer, error: 'shadow: $e');
+      Future<ShadowReport> report;
+      try {
+        if (shadowBroken != null) throw shadowBroken!;
+        shadowFault?.call('job');
+        report = runShadow(ShadowJob(
+          frozen: frozen!,
+          tape: tape,
+          oldGen: out.gen,
+          oldLayer: oldLayer,
+          xray: xray,
+          staticLayer: tr('静态检查'),
+          overrideLayer: tr('覆写'),
+          finalLayer: tr('覆写后检查'),
+        ));
+      } catch (e) {
+        report = Future.value(failed(e));
+      }
+      report = report.catchError((Object e) => failed(e));
       out.shadow = report;
       _shadowLatest = report.then((r) {
         if (seq == _shadowSeq) lastShadow = r;
@@ -342,16 +372,34 @@ class ConfigApplier {
     if (items.isEmpty) return done(ApplyOutcome.ok(gen, warnings));
 
     final profile = await (db.select(db.profiles)..where((p) => p.id.equals(profileId))).getSingle();
-    frozen = frozen?.withOverrides(items, profile.name);
+    try {
+      frozen = frozen?.withOverrides(items, profile.name);
+    } catch (e) {
+      frozen = null;
+      shadowBroken ??= e;
+    }
     Future<ScriptOutcome> runScript(String js, Map<String, Object?> cfg, String name) async {
       final o = await core.runScript(js, cfg, name);
       return ScriptOutcome(config: o.config, logs: o.logs, error: o.error);
     }
 
+    // The script runs exactly once either way; a failure while recording
+    // only leaves the shadow without its output.
+    final recorded = tape.record(runScript);
+    Future<ScriptOutcome> recording(String js, Map<String, Object?> cfg, String name) {
+      try {
+        shadowFault?.call('record');
+      } catch (e) {
+        shadowBroken ??= e;
+        return runScript(js, cfg, name);
+      }
+      return recorded(js, cfg, name);
+    }
+
     OverrideResult res;
     try {
       res = await applyOverrides(gen.config, items,
-          profileName: profile.name, script: frozen == null ? runScript : tape.record(runScript));
+          profileName: profile.name, script: frozen == null ? runScript : recording);
     } on OverrideError catch (e) {
       return done(ApplyOutcome.fail(tr('覆写'), '$e', gen: gen, warnings: warnings));
     }

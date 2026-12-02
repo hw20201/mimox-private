@@ -10,6 +10,7 @@ import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/overrides.dart';
 import 'package:mimox/domain/xray.dart';
+import 'package:yaml/yaml.dart';
 
 GenNode node(int id, String name, {Map<String, Object?>? xray}) => GenNode(
       id: id,
@@ -335,4 +336,177 @@ x-mimox-xray: {inbounds: []}
       expect(f.input.nodes.single.spec['server'], 'a.example.com');
     });
   });
+
+  group('P1-01: the independence check really moves the bindings', () {
+    test('withManaged changes a compile without overrides', () async {
+      final f = freeze(sample(managed: lan, withXray: false));
+      expect(f.overrides, isEmpty);
+      final moved = f.withManaged(perturbManaged(f.managed));
+      expect(moved.input.managed.mixedPort, 7891, reason: 'one source for the managed settings');
+      final a = await planFor(f);
+      final b = await planFor(moved);
+      expect(a.bindings['managed.mixed-port'], 7890);
+      expect(b.bindings['managed.mixed-port'], 7891);
+      expect(a.bindings['managed.authentication'], ['u:secret-1']);
+      expect(b.bindings['managed.authentication'], ['u:secret-1-other']);
+      expect(b.planId, a.planId);
+      expect(b.bindings, isNot(a.bindings));
+    });
+
+    test('no overrides: mixed-port and LAN authentication moved, proven', () async {
+      final f = freeze(sample(managed: lan));
+      final old = await compile(f, xray: xrayA);
+      final report = await shadow(f, old.gen, ScriptTape(), xray: xrayA);
+      expect(report.bindingIndependence, BindingIndependence.proven);
+      expect(report.unperturbed, isEmpty);
+      expect(report.checkedBindings, ['managed', 'xray']);
+      expect(report.agrees, isTrue, reason: '$report');
+    });
+
+    test('a perturbation that moves nothing is not proven', () async {
+      final f = freeze(sample(managed: lan, withXray: false));
+      final old = await compile(f);
+      final report = await shadowCompare(
+          frozen: f,
+          tape: ScriptTape(),
+          oldGen: old.gen,
+          oldLayer: null,
+          xray: null,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          perturb: (m) => m);
+      expect(report.planConsistent, isTrue);
+      expect(report.bindingIndependence, BindingIndependence.notChecked);
+      expect(report.unperturbed, containsAll(['managed.mixed-port', 'managed.authentication']));
+      expect(report.agrees, isFalse);
+      expect('$report', contains('not perturbed managed.mixed-port'));
+    });
+
+    test('a perturbation that misses one binding names it and proves nothing', () async {
+      final f = freeze(sample(managed: lan, withXray: false));
+      final old = await compile(f);
+      final report = await shadowCompare(
+          frozen: f,
+          tape: ScriptTape(),
+          oldGen: old.gen,
+          oldLayer: null,
+          xray: null,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          perturb: (m) => ManagedSettings(
+              mixedPort: m.mixedPort + 1, allowLan: m.allowLan, lanUser: m.lanUser, lanPassword: m.lanPassword));
+      expect(report.unperturbed, ['managed.authentication']);
+      expect(report.bindingIndependence, BindingIndependence.notChecked);
+      expect(report.agrees, isFalse);
+    });
+  });
+
+  group('P2-01: same-priority overrides keep their stored order', () {
+    test('40 script overrides of one priority run in stored order, whatever the sort', () async {
+      final order = <String>[];
+      final items = [
+        for (var i = 1; i <= 40; i++)
+          OverrideItem(id: i, name: 's$i', kind: OverrideKind.script, content: '$i', priority: i % 3 == 0 ? 1 : 0),
+      ];
+      await applyOverrides(const {'rules': <Object?>[]}, items, profileName: 'P', script: (js, cfg, n) async {
+        order.add(js);
+        return ScriptOutcome(config: cfg);
+      });
+      expect(order, [
+        for (var i = 1; i <= 40; i++) if (i % 3 != 0) '$i',
+        for (var i = 1; i <= 40; i++) if (i % 3 == 0) '$i',
+      ]);
+      // Reversing the stored order reverses each priority's run order.
+      order.clear();
+      await applyOverrides(const {'rules': <Object?>[]}, items.reversed.toList(), profileName: 'P',
+          script: (js, cfg, n) async {
+        order.add(js);
+        return ScriptOutcome(config: cfg);
+      });
+      expect(order, [
+        for (var i = 40; i >= 1; i--) if (i % 3 != 0) '$i',
+        for (var i = 40; i >= 1; i--) if (i % 3 == 0) '$i',
+      ]);
+    });
+  });
+
+  group('P2-02: the config\'s own x-mimox-slot keys are never slots', () {
+    test('user extension fields with the marker round-trip and are not rebound', () async {
+      final extra = <String, Object?>{
+        'log-level': 'info',
+        'x-ext': {slotKey: 'managed.mixed-port'},
+        'x-list': [
+          {slotKey: 'xray.4.port'},
+          {'$slotKey~': 'already escaped-looking', slotKey: 'two keys'},
+        ],
+        slotKey: 'top',
+        '$slotKey~~': 3,
+      };
+      final f = freeze(sample(managed: lan, extra: extra));
+      final old = await compile(f, xray: xrayA);
+      expect(old.ok, isTrue, reason: '${old.error}');
+      final deployed = planOf(old.gen);
+      final config = plainYaml(old.gen.yaml!);
+      expect(config['x-ext'], {slotKey: 'managed.mixed-port'}, reason: 'the user map is in the deployed config');
+
+      expect(canonicalEquals(deployed.materialize(), config), isTrue, reason: 'exact round trip');
+      final rebound = deployed.materialize({...deployed.bindings, 'managed.mixed-port': 1234, 'xray.4.port': 4321});
+      expect(rebound['mixed-port'], 1234);
+      expect(rebound['x-ext'], {slotKey: 'managed.mixed-port'}, reason: 'not a slot');
+      expect((rebound['x-list'] as List).first, {slotKey: 'xray.4.port'});
+      expect(rebound[slotKey], 'top');
+      expect(rebound['$slotKey~~'], 3);
+      expect(deployed.unbound, isEmpty);
+
+      final report = await shadow(f, old.gen, ScriptTape(), xray: xrayA);
+      expect(report.roundTrip, isTrue);
+      expect(report.agrees, isTrue, reason: '$report');
+    });
+  });
+
+  group('P2-03: binding validity apart from plan consistency', () {
+    test('LAN authentication: structure and both parts checked', () {
+      expect(verifyBindings({'managed.authentication': ['u:p']}), isEmpty);
+      expect(verifyBindings({'managed.authentication': 'u:p'}), ['managed.authentication: not a list of accounts']);
+      expect(verifyBindings({'managed.authentication': <Object?>[]}), ['managed.authentication: not a list of accounts']);
+      expect(verifyBindings({'managed.authentication': ['nopass', 7, ':p', 'u:']}), [
+        'managed.authentication[0]: not user:password',
+        'managed.authentication[1]: not user:password',
+        'managed.authentication[2]: empty user',
+        'managed.authentication[3]: empty password',
+      ]);
+    });
+
+    test('an invalid binding: plan consistent, bindings not valid, no full pass', () async {
+      const empty = ManagedSettings(mixedPort: 7890, allowLan: true, lanUser: 'u', lanPassword: '');
+      final f = freeze(sample(managed: empty, withXray: false));
+      final old = await compile(f);
+      final report = await shadow(f, old.gen, ScriptTape());
+      expect(report.planConsistent, isTrue);
+      expect(report.bindingIndependence, BindingIndependence.proven);
+      expect(report.bindingsValid, isFalse);
+      expect(report.bindingIssues, ['managed.authentication[0]: empty password']);
+      expect(report.agrees, isFalse);
+      expect('$report', contains('invalid binding managed.authentication[0]: empty password'));
+      expect('$report', isNot(contains('u:')), reason: 'no binding values in the report');
+    });
+
+    test('an unbound binding is shown, never passed', () async {
+      final base = await compile(freeze(sample(managed: lan)), xray: xrayA);
+      final proxies = [
+        for (final p in (base.gen.config['proxies'] as List).cast<Map>())
+          p['name'] == 'XR' ? {...p, 'server': '127.0.0.2'} : p,
+      ];
+      final f = freeze(sample(managed: lan), overrides: [merge(3, jsonEncode({'proxies': proxies}))]);
+      final old = await compile(f, xray: xrayA);
+      final report = await shadow(f, old.gen, ScriptTape(), xray: xrayA);
+      expect(report.bindingsValid, isFalse);
+      expect('$report', contains('unbound xray.4'));
+      expect(report.agrees, isFalse);
+    });
+  });
 }
+
+Map<String, Object?> plainYaml(String yaml) => (jsonDecode(jsonEncode(loadYaml(yaml))) as Map).cast<String, Object?>();
