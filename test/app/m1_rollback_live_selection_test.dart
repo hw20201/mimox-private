@@ -88,7 +88,7 @@ void main() {
 
     final r = f.state.lastRecovery!;
     expect(r.restored, isTrue);
-    expect(r.selectionIssues, contains('Final'));
+    expect(r.selectionIssues, [allOf(startsWith('Final：'), contains('not a member'))]);
     expect(r.complete, isFalse);
     expect(f.state.runtimeFacts.outcome, SessionOutcome.degraded);
   });
@@ -105,7 +105,8 @@ void main() {
     expect(f.mihomo.state['Proxy']!.$1, a1, reason: 'what the core ran before the switch, not the stored choice');
     final r = f.state.lastRecovery!;
     expect(r.restored, isTrue);
-    expect(r.selectionIssues, ['Proxy'], reason: 'core and database disagree and that is said');
+    expect(r.selectionIssues, [allOf(startsWith('Proxy：'), contains('保存的是'))],
+        reason: 'core and database disagree and that is said');
     expect(f.state.runtimeFacts.outcome, SessionOutcome.degraded);
   });
 }

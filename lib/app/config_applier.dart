@@ -454,63 +454,109 @@ class ConfigApplier {
   }
 
   /// Selects [live] (or the stored choices) in the restored core, then
-  /// reads the groups back. Returns the groups whose selection differs from
-  /// the wanted one, or from the database.
+  /// reads the groups back. Returns one "group：reason" per selection that
+  /// is not verified (P2-01).
+  ///
+  /// Every captured group is checked: a captured group that is missing,
+  /// changed type, lost the member, refused the selection or reads back
+  /// differently is an issue. Stored choices are history: one that does
+  /// not fit the restored config (no such group or member) is skipped,
+  /// but a valid one that disagrees with the core is an issue.
   Future<List<String>> _restoreLiveSelections(MihomoApi api, Deployment target, LiveCapture live) async {
     final stored = await _storedNames(target);
     final captured = live is LiveCaptured ? live.selections : null;
+    final issues = <String, String>{};
     // Without a capture the stored choices are put back; when a capture
     // was needed but failed that is never a verified restore.
     final unavailable = live is LiveUnavailable
         ? tr('切换前的策略组选择没有读到，无法确认恢复的是当时的选择：{0}', [live.reason])
         : null;
+    final strict = captured != null;
     final wantNow = captured?.now ?? stored;
-    final wantFixed = captured?.fixed;
+    final wantFixed = captured?.fixed ?? const <String, String?>{};
+    final rejected = <String, String>{};
+
     var groups = {for (final g in await api.groups()) g.name: g};
+    // Whether group [name] can take [member] as a [select] / auto pin; the
+    // reason when it cannot (null: go ahead).
+    String? unfit(String name, String? member, {required bool select}) {
+      final g = groups[name];
+      if (g == null) return tr('策略组不存在');
+      if (select ? !g.isSelect : !g.isAuto) return tr('策略组类型已变为 {0}', [g.type]);
+      if (member != null && !g.members.contains(member)) return tr('成员 {0} 不存在', [member]);
+      return null;
+    }
+
     for (final e in wantNow.entries) {
-      final g = groups[e.key];
-      if (g == null || !g.isSelect || g.now == e.value || !g.members.contains(e.value)) continue;
+      final why = unfit(e.key, e.value, select: true);
+      if (why != null) {
+        if (strict) issues[e.key] = why;
+        continue;
+      }
+      if (groups[e.key]!.now == e.value) continue;
       try {
         await api.select(e.key, e.value);
-      } on MihomoApiException {
-        // Verified below.
+      } on MihomoApiException catch (err) {
+        rejected[e.key] = '$err';
       }
     }
-    if (wantFixed != null) {
-      for (final e in wantFixed.entries) {
-        final g = groups[e.key];
-        if (g == null || !g.isAuto || g.fixed == e.value) continue;
-        try {
-          if (e.value == null) {
-            await api.unfix(e.key);
-          } else {
-            await api.select(e.key, e.value!);
-          }
-        } on MihomoApiException {
-          // Verified below.
+    for (final e in wantFixed.entries) {
+      final why = unfit(e.key, e.value, select: false);
+      if (why != null) {
+        issues[e.key] = why;
+        continue;
+      }
+      if (groups[e.key]!.fixed == e.value) continue;
+      try {
+        if (e.value == null) {
+          await api.unfix(e.key);
+        } else {
+          await api.select(e.key, e.value!);
         }
+      } on MihomoApiException catch (err) {
+        rejected[e.key] = '$err';
       }
     }
+
+    // Read back what the core selects now.
     groups = {for (final g in await api.groups()) g.name: g};
-    final issues = <String>[?unavailable];
+    String shown(String? v) => v ?? tr('自动');
     for (final e in wantNow.entries) {
+      if (issues.containsKey(e.key)) continue;
       final g = groups[e.key];
-      if (g != null && g.isSelect && g.now != e.value) issues.add(e.key);
-    }
-    if (wantFixed != null) {
-      for (final e in wantFixed.entries) {
-        final g = groups[e.key];
-        if (g != null && g.isAuto && g.fixed != e.value) issues.add(e.key);
+      if (g == null || !g.isSelect) {
+        if (strict) issues[e.key] = g == null ? tr('策略组不存在') : tr('策略组类型已变为 {0}', [g.type]);
+        continue;
+      }
+      if (g.now != e.value) {
+        issues[e.key] = rejected[e.key] != null
+            ? tr('选择被拒绝：{0}', [rejected[e.key]])
+            : tr('选择后实际为 {0}，应为 {1}', [shown(g.now), e.value]);
       }
     }
-    // The stored choices must agree with what the core now selects.
+    for (final e in wantFixed.entries) {
+      if (issues.containsKey(e.key)) continue;
+      final g = groups[e.key];
+      if (g == null || !g.isAuto) {
+        issues[e.key] = g == null ? tr('策略组不存在') : tr('策略组类型已变为 {0}', [g.type]);
+        continue;
+      }
+      if (g.fixed != e.value) {
+        issues[e.key] = tr('固定节点没有恢复：实际为 {0}，应为 {1}', [shown(g.fixed), shown(e.value)]) +
+            (rejected[e.key] != null ? '（${rejected[e.key]}）' : '');
+      }
+    }
+    // Valid stored choices must agree with what the core now selects.
     for (final e in stored.entries) {
       final g = groups[e.key];
-      if (g == null || issues.contains(e.key)) continue;
+      if (g == null || issues.containsKey(e.key) || !g.members.contains(e.value)) continue;
+      if (!g.isSelect && !g.isAuto) continue;
       final actual = g.isAuto ? g.fixed : g.now;
-      if (actual != e.value) issues.add(e.key);
+      if (actual != e.value) {
+        issues[e.key] = tr('与保存的选择不一致：内核为 {0}，保存的是 {1}', [shown(actual), e.value]);
+      }
     }
-    return issues;
+    return [?unavailable, for (final e in issues.entries) '${e.key}：${e.value}'];
   }
 
   /// The stored choices of [target]'s profile as group → member name in

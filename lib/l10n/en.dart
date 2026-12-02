@@ -1435,4 +1435,11 @@ const en = <String, String>{
   '重新记录': 'Record again',
   '无法读取正在运行的策略组选择，切换已取消，内核没有改动：{0}': 'Could not read the running group selections, so the switch was cancelled and the core was not changed: {0}',
   '切换前的策略组选择没有读到，无法确认恢复的是当时的选择：{0}': 'The group selections before the switch could not be read, so the restored selections cannot be confirmed: {0}',
+  '策略组不存在': 'the group does not exist',
+  '策略组类型已变为 {0}': 'the group type is now {0}',
+  '成员 {0} 不存在': 'member {0} does not exist',
+  '选择被拒绝：{0}': 'selection refused: {0}',
+  '选择后实际为 {0}，应为 {1}': 'after selecting it is {0}, expected {1}',
+  '固定节点没有恢复：实际为 {0}，应为 {1}': 'the pinned node was not restored: it is {0}, expected {1}',
+  '与保存的选择不一致：内核为 {0}，保存的是 {1}': 'differs from the saved choice: the core has {0}, saved is {1}',
 };
