@@ -24,8 +24,10 @@ class RuntimeFactsPanel extends StatelessWidget {
     }
     final m = Mimo.of(context);
     final issues = f.recovery?.selectionIssues ?? const <String>[];
+    final recordError = f.recovery?.recordError;
     final legacy = s.sysProxyConflict?.unknownOwner ?? false;
     final core = switch (f.core) {
+      ResourceState.on when f.serving != null && recordError != null => (tr('运行中'), m.fair, recordError),
       ResourceState.on when f.serving != null && issues.isNotEmpty =>
         (tr('运行中'), m.fair, tr('策略组选择没有全部恢复：{0}', [issues.join('；')])),
       ResourceState.on when f.serving != null => (tr('运行中'), m.good, null),
@@ -57,6 +59,11 @@ class RuntimeFactsPanel extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               _Row(tr('内核'), core.$1, core.$2, core.$3),
+              if (recordError != null && f.serving != null)
+                TextButton(
+                  onPressed: s.busy ? null : s.retryRecoveryRecord,
+                  child: Text(tr('重新记录')),
+                ),
               if (f.systemProxy.requested ||
                   f.systemProxy.observed != ResourceState.off)
                 _resource(m, tr('系统代理'), f.systemProxy),

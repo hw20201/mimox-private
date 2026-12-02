@@ -1472,6 +1472,8 @@ class AppState extends ChangeNotifier {
           final r = lastRecovery;
           if (r == null || r.complete) {
             lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why]);
+          } else if (r.restored && r.recordError != null) {
+            lastError = tr('切换没有生效：{0}。内核已恢复原来的配置，但记录没有更新：{1}', [why, r.recordError]);
           } else if (r.restored) {
             lastError = tr('切换没有生效：{0}。原来的配置已恢复，但这些策略组的选择没有恢复：{1}',
                 [why, r.selectionIssues.join('；')]);
@@ -1486,6 +1488,17 @@ class AppState extends ChangeNotifier {
 
   /// A failed switch is putting the previous deployment back.
   bool _recovering = false;
+
+  /// The core is back on the previous deployment but the database could
+  /// not record it: try the record again (the core is not touched).
+  Future<void> retryRecoveryRecord() => _guard(() async {
+        final a = applier.lastAttempt;
+        final r = lastRecovery;
+        if (a == null || r == null || r.recordError == null || !identical(a.recovery, r)) return;
+        lastRecovery = await applier.retryRecord(a);
+        final err = lastRecovery?.recordError;
+        if (err != null) lastError = err;
+      });
 
   /// The last failed switch's restore attempt while it still describes the
   /// running core; null after a successful apply or a disconnect.

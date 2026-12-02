@@ -123,7 +123,7 @@ class ConfigApplier {
       rowId: rowId,
       profileId: profileId,
       previous: previous,
-      previousLive: previous == null ? null : await _captureLive(),
+      previousLive: previous == null ? const LiveNotApplicable() : await _captureLive(),
     );
     lastAttempt = attempt;
     if (!wasRunning && startRequest == null) {
@@ -188,17 +188,24 @@ class ConfigApplier {
     if (err != null) {
       api?.close();
       if (gen.xrayPlugin != null) xrayPorts.reset();
+      if (wasRunning && previous != null) {
+        // Whatever the core runs now is unproven until the restore is
+        // checked. The candidate's 'failed' is recorded in the same
+        // transaction as the restored deployment.
+        _serving = null;
+        attempt.recovery = await _restoreFor(attempt, previous, 'failed', err, managed: managed);
+        return ApplyOutcome.fail(tr('应用'), err,
+            gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery);
+      }
       try {
         await _setStatus(rowId, 'failed', error: err);
       } catch (_) {
-        // The history row stays 'candidate'; the outcome still reports the failure.
+        // The history row stays 'candidate' (never 'last_good'): nothing
+        // claims it served; the outcome reports the failure.
       }
       if (wasRunning) {
-        // Whatever the core runs now is unproven until the restore is checked.
         _serving = null;
-        attempt.recovery = previous == null
-            ? const RecoveryResult.noEvidence()
-            : await _restoreFor(attempt, previous, managed: managed);
+        attempt.recovery = const RecoveryResult.noEvidence();
       } else {
         // Cold start failed: never leave the new core running or load any
         // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态").
@@ -288,20 +295,21 @@ class ConfigApplier {
       (db.update(db.appliedConfigs)..where((c) => c.id.equals(id)))
           .write(AppliedConfigsCompanion(status: Value(status), error: Value(error)));
 
-  /// The core's selections right now, or null when they cannot be read.
-  Future<LiveSelections?> _captureLive() async {
+  /// The serving core's selections right now; why not when they cannot
+  /// be read.
+  Future<LiveCapture> _captureLive() async {
     MihomoApi? api;
     try {
       final ep = await core.endpoint();
-      if (ep == null) return null;
+      if (ep == null) return LiveUnavailable(tr('控制端点不可用'));
       api = MihomoApi(ep);
       final groups = await api.groups().timeout(const Duration(seconds: 3));
-      return LiveSelections(
+      return LiveCaptured(LiveSelections(
         now: {for (final g in groups) if (g.isSelect && g.now != null) g.name: g.now!},
         fixed: {for (final g in groups) if (g.isAuto) g.name: g.fixed},
-      );
-    } catch (_) {
-      return null;
+      ));
+    } catch (e) {
+      return LiveUnavailable('$e');
     } finally {
       api?.close();
     }
@@ -317,21 +325,63 @@ class ConfigApplier {
       return attempt.recovery!;
     }
     _serving = null;
-    attempt.recovery = await _restoreFor(attempt, previous, managed: managed);
-    if (attempt.recovery!.restored) {
-      try {
-        await _setStatus(attempt.rowId, 'rolled_back');
-      } catch (_) {}
-    }
+    attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null, managed: managed);
     return attempt.recovery!;
   }
 
-  Future<RecoveryResult> _restoreFor(DeployAttempt attempt, Deployment previous,
+  Future<RecoveryResult> _restoreFor(DeployAttempt attempt, Deployment previous, String failedStatus, String? failedError,
       {ManagedSettings managed = const ManagedSettings()}) async {
-    attempt.phase = DeployPhase.rollingBack;
-    final r = await restore(previous, live: attempt.previousLive, managed: managed);
+    attempt
+      ..phase = DeployPhase.rollingBack
+      ..failedRowStatus = failedStatus
+      ..failedRowError = failedError;
+    final r = await restore(previous,
+        live: attempt.previousLive,
+        managed: managed,
+        failedRowId: attempt.rowId,
+        failedStatus: failedStatus,
+        failedError: failedError);
     attempt.phase = r.restored ? DeployPhase.rolledBack : DeployPhase.rollbackFailed;
     return r;
+  }
+
+  /// Retries the history record of a restore whose core part succeeded
+  /// but whose database update failed ([RecoveryResult.recordError]).
+  /// Only while the restored deployment is still the one serving.
+  Future<RecoveryResult?> retryRecord(DeployAttempt attempt) async {
+    final r = attempt.recovery;
+    final target = r?.target;
+    if (r == null || target == null || !r.restored || r.recordError == null) return r;
+    if (_serving?.rowId != target.rowId) return r;
+    final err = await _recordRestore(target, attempt.rowId, attempt.failedRowStatus, attempt.failedRowError);
+    return attempt.recovery = r.withRecord(err);
+  }
+
+  /// Records [target] as serving again and the failed candidate's outcome
+  /// in one transaction: either every row changes or none does. Returns
+  /// why it failed; never throws.
+  Future<String?> _recordRestore(Deployment target, int? failedRowId, String? failedStatus, String? failedError) async {
+    try {
+      await db.transaction(() async {
+        if (failedRowId != null && failedStatus != null) {
+          await _setStatus(failedRowId, failedStatus, error: failedError);
+        }
+        // No other row of the target's profile may also claim to serve.
+        await (db.update(db.appliedConfigs)
+              ..where((c) =>
+                  c.profileId.equals(target.profileId) &
+                  c.id.equals(target.rowId).not() &
+                  c.status.isIn(['active', 'last_good'])))
+            .write(const AppliedConfigsCompanion(status: Value('superseded')));
+        // Only a row not already recording it is written.
+        await (db.update(db.appliedConfigs)
+              ..where((c) => c.id.equals(target.rowId) & c.status.isNotIn(['last_good'])))
+            .write(const AppliedConfigsCompanion(status: Value('last_good')));
+      });
+      return null;
+    } catch (e) {
+      return tr('记录恢复结果失败：{0}', ['$e']);
+    }
   }
 
   /// Puts [target] — a deployment that was serving — back into the running
@@ -340,8 +390,17 @@ class ConfigApplier {
   /// ones when null) and verifies them against the core and the database.
   /// Never substitutes another stored config (runtime contract §4: "用数据库
   /// 「最近一个成功配置」替代实际前态" is forbidden).
+  ///
+  /// The database is brought in line in one transaction ([failedRowId]
+  /// recorded as [failedStatus], [target] as last_good). When that fails
+  /// the core restore still stands and is reported as such, with
+  /// [RecoveryResult.recordError]: restored but not complete.
   Future<RecoveryResult> restore(Deployment target,
-      {LiveSelections? live, ManagedSettings managed = const ManagedSettings()}) async {
+      {LiveCapture live = const LiveNotApplicable(),
+      ManagedSettings managed = const ManagedSettings(),
+      int? failedRowId,
+      String? failedStatus,
+      String? failedError}) async {
     if (!core.isRunning) {
       _serving = null;
       return RecoveryResult.failed(target, tr('内核已经停止'));
@@ -377,23 +436,18 @@ class ConfigApplier {
     } finally {
       api!.close();
     }
-    // The target is the serving config again. Only a row not already
-    // marked as such is touched.
-    try {
-      await (db.update(db.appliedConfigs)
-            ..where((c) => c.id.equals(target.rowId) & c.status.isNotIn(['last_good'])))
-          .write(const AppliedConfigsCompanion(status: Value('last_good')));
-    } catch (_) {}
-    return RecoveryResult.restored(target, selectionIssues: issues);
+    final recordError = await _recordRestore(target, failedRowId, failedStatus, failedError);
+    return RecoveryResult.restored(target, selectionIssues: issues, recordError: recordError);
   }
 
   /// Selects [live] (or the stored choices) in the restored core, then
   /// reads the groups back. Returns the groups whose selection differs from
   /// the wanted one, or from the database.
-  Future<List<String>> _restoreLiveSelections(MihomoApi api, Deployment target, LiveSelections? live) async {
+  Future<List<String>> _restoreLiveSelections(MihomoApi api, Deployment target, LiveCapture live) async {
     final stored = await _storedNames(target);
-    final wantNow = live?.now ?? stored;
-    final wantFixed = live?.fixed;
+    final captured = live is LiveCaptured ? live.selections : null;
+    final wantNow = captured?.now ?? stored;
+    final wantFixed = captured?.fixed;
     var groups = {for (final g in await api.groups()) g.name: g};
     for (final e in wantNow.entries) {
       final g = groups[e.key];

@@ -57,6 +57,30 @@ class LiveSelections {
   final Map<String, String?> fixed;
 }
 
+/// The core's selections as captured before a switch. Three different
+/// facts, never folded into a nullable: there was nothing to capture, the
+/// capture succeeded (possibly with no groups at all), or a serving
+/// deployment existed but its selections could not be read.
+sealed class LiveCapture {
+  const LiveCapture();
+}
+
+/// No deployment was proven to be serving: no previous state to capture.
+class LiveNotApplicable extends LiveCapture {
+  const LiveNotApplicable();
+}
+
+class LiveCaptured extends LiveCapture {
+  const LiveCaptured(this.selections);
+  final LiveSelections selections;
+}
+
+/// A deployment was serving but its selections could not be read.
+class LiveUnavailable extends LiveCapture {
+  const LiveUnavailable(this.reason);
+  final String reason;
+}
+
 /// Steps of one deployment attempt, recorded as they happen so a caller
 /// can tell after an exception whether the core was touched
 /// (runtime contract §4: never infer a side effect from object identity).
@@ -91,7 +115,13 @@ enum DeployPhase {
 
 /// One deployment attempt and the evidence it collected.
 class DeployAttempt {
-  DeployAttempt({required this.seq, required this.rowId, required this.profileId, this.previous, this.previousLive});
+  DeployAttempt({
+    required this.seq,
+    required this.rowId,
+    required this.profileId,
+    this.previous,
+    this.previousLive = const LiveNotApplicable(),
+  });
 
   /// Increases with every attempt of one ConfigApplier.
   final int seq;
@@ -104,7 +134,7 @@ class DeployAttempt {
   final Deployment? previous;
 
   /// The core's selections when the attempt began.
-  final LiveSelections? previousLive;
+  final LiveCapture previousLive;
 
   DeployPhase phase = DeployPhase.prepared;
 
@@ -113,19 +143,29 @@ class DeployAttempt {
 
   RecoveryResult? recovery;
 
+  /// What the failed candidate row is recorded as together with the
+  /// restored deployment ('failed' or 'rolled_back'), and the error text:
+  /// kept so the record can be retried.
+  String? failedRowStatus;
+  String? failedRowError;
+
   /// The core was (possibly) changed by this attempt.
   bool get coreTouched => phase != DeployPhase.prepared;
 }
 
 /// What happened when a failed switch tried to put the previous deployment back.
 class RecoveryResult {
-  const RecoveryResult._(this.target, this.restored, this.error, this.selectionIssues);
+  const RecoveryResult._(this.target, this.restored, this.error, this.selectionIssues, this.recordError);
 
   /// No deployment was known to be serving: nothing was loaded.
-  const RecoveryResult.noEvidence() : this._(null, false, null, const []);
-  const RecoveryResult.restored(Deployment target, {List<String> selectionIssues = const []})
-    : this._(target, true, null, selectionIssues);
-  const RecoveryResult.failed(Deployment target, String error) : this._(target, false, error, const []);
+  const RecoveryResult.noEvidence() : this._(null, false, null, const [], null);
+  const RecoveryResult.restored(Deployment target, {List<String> selectionIssues = const [], String? recordError})
+    : this._(target, true, null, selectionIssues, recordError);
+  const RecoveryResult.failed(Deployment target, String error) : this._(target, false, error, const [], null);
+
+  /// The same core restore with the history record settled (or not).
+  RecoveryResult withRecord(String? recordError) =>
+      RecoveryResult._(target, restored, error, selectionIssues, recordError);
 
   /// The deployment that was being restored; null without evidence.
   final Deployment? target;
@@ -138,10 +178,19 @@ class RecoveryResult {
   /// latest choice or from the stored one (empty: all verified).
   final List<String> selectionIssues;
 
+  /// The core serves [target] but the database could not be brought in
+  /// line with it (the failed row and [target]'s row): why. The core
+  /// restore itself stands; the record is retried.
+  final String? recordError;
+
   bool get attempted => target != null;
 
-  /// The core serves [target] with every selection verified.
-  bool get complete => restored && selectionIssues.isEmpty;
+  /// The database records [target] as serving again.
+  bool get recorded => restored && recordError == null;
+
+  /// The core serves [target] with every selection verified and the
+  /// database agrees.
+  bool get complete => restored && selectionIssues.isEmpty && recordError == null;
 }
 
 /// One resource as requested by the user and as last observed.

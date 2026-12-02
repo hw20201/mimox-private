@@ -269,6 +269,7 @@ class ScriptedCore extends CoreController {
     final tag = tagOf(loaded ?? '');
     if (unhealthy.contains(tag)) return null;
     if (tag != null && tag == unhealthyAfterCommit && ++_endpointCalls >= 2) {
+      unhealthyAfterCommit = null; // once: a restored deployment of the same tag answers
       throw StateError('controller of $tag went away after the commit');
     }
     return TcpEndpoint('127.0.0.1', mihomo.port, 'test-secret');

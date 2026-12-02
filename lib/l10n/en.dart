@@ -1430,4 +1430,7 @@ const en = <String, String>{
   '旧版备份无法证明 {0} 是 MimoX 写的，没有自动恢复': 'The old backup cannot prove MimoX wrote {0}; nothing was restored automatically',
   '恢复备份里的设置': 'Restore the backed-up settings',
   'TUN 没有确认停止：{0}': 'Stopping the TUN was not confirmed: {0}',
+  '记录恢复结果失败：{0}': 'Could not record the restore: {0}',
+  '切换没有生效：{0}。内核已恢复原来的配置，但记录没有更新：{1}': 'The switch did not take effect: {0}. The core is back on the previous profile, but the record was not updated: {1}',
+  '重新记录': 'Record again',
 };
