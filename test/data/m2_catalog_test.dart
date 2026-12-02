@@ -2,7 +2,9 @@
 // through the real entries (ProfileRepo.refreshSubscription against a
 // local HTTP server, AppState.updateSubscription / runAutoUpdate); the new
 // commit rule is judged next to the existing transaction, which still
-// decides what is written. Identity fixtures assert ids, patches, order,
+// decides what is written. Concurrency is ordered with completers (the
+// server answers when the test says; the snapshot stage waits when the test
+// says), never with sleeps. Identity fixtures assert ids, patches, order,
 // fixed selections and the user's engine. Synthetic data only.
 import 'dart:async';
 import 'dart:convert';
@@ -26,7 +28,10 @@ class SubServer {
   final HttpServer server;
   final _waiting = StreamController<(HttpRequest, Completer<String>)>();
   late final _queue = StreamIterator(_waiting.stream);
+
+  /// What each request carried, in arrival order.
   final userAgents = <String>[];
+  final urls = <String>[];
 
   static Future<SubServer> start() async {
     final s = SubServer._(
@@ -34,6 +39,7 @@ class SubServer {
     );
     s.server.listen((req) async {
       s.userAgents.add(req.headers.value(HttpHeaders.userAgentHeader) ?? '');
+      s.urls.add('${s.origin}${req.uri}');
       final answer = Completer<String>();
       s._waiting.add((req, answer));
       final body = await answer.future;
@@ -44,7 +50,8 @@ class SubServer {
     return s;
   }
 
-  String get url => 'http://127.0.0.1:${server.port}/sub';
+  String get origin => 'http://127.0.0.1:${server.port}';
+  String get url => '$origin/sub';
 
   /// The next request that arrives; answer it with its completer.
   Future<Completer<String>> next() async {
@@ -89,6 +96,10 @@ RefreshShadow shadowOf(ProfileRepo repo, int source, int seq) => repo
     .refreshShadows
     .singleWhere((s) => s.ticket.source == source && s.ticket.seq == seq);
 
+/// The revision of one snapshot, as the shadow reads it.
+Future<String> revisionOf(AppDb db) =>
+    db.transaction(() => catalogRevision(db));
+
 final a1 = trojan('A1', 'a1.example.com');
 final a2 = trojan('A2', 'a2.example.com');
 final b1 = trojan('B1', 'b1.example.com');
@@ -118,7 +129,7 @@ void main() {
         reason: 'A had not committed yet: nothing moved under B',
       );
       expect(b.old, OldRefreshOutcome.committed);
-      expect(b.agrees, isTrue, reason: '$b');
+      expect(b.status, ShadowStatus.agreed, reason: '$b');
 
       final a = shadowOf(repo, id, 1);
       expect(a.verdict, RefreshVerdict.superseded);
@@ -128,15 +139,10 @@ void main() {
         reason: 'what the existing transaction does today',
       );
       expect(a.staleCommitted, isTrue);
-      expect(a.agrees, isFalse);
+      expect(a.status, ShadowStatus.differed);
       expect(
         '$a',
         contains('the old path committed a refresh the rule refuses'),
-      );
-      expect(
-        '$a',
-        isNot(contains('127.0.0.1')),
-        reason: 'no source URL in the record',
       );
 
       // The raw file pointer follows the commit: the nodes and the raw text
@@ -149,6 +155,113 @@ void main() {
       );
       expect(await File('${repo.dataDir.path}/$rawB').exists(), isFalse);
       expect(await Directory('${repo.dataDir.path}/raw').list().length, 1);
+    });
+
+    test('A accepted first but its snapshot finishes after B\'s: A keeps the lower number and is superseded', () async {
+      final (_, repo) = await openRepo();
+      final server = await SubServer.start();
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      final holdA = Completer<void>();
+      var snapshots = 0;
+      repo.debugShadowStage = (stage) async {
+        if (stage == 'snapshot' && snapshots++ == 0) await holdA.future;
+      };
+
+      final refreshA = repo.refreshSubscription(id);
+      final refreshB = repo.refreshSubscription(id);
+      final answerB = await server.next();
+      expect(
+        repo.catalogLedger.latest(id),
+        2,
+        reason: 'B activated while A still waits for its snapshot',
+      );
+      holdA.complete();
+      final answerA = await server.next();
+      expect(
+        repo.catalogLedger.latest(id),
+        2,
+        reason: 'A activating later never lowers it',
+      );
+
+      answerB.complete(sub([b1], group: ['B1']));
+      await refreshB;
+      answerA.complete(sub([a1], group: ['A1']));
+      await refreshA;
+
+      expect(shadowOf(repo, id, 2).status, ShadowStatus.agreed);
+      final a = shadowOf(repo, id, 1);
+      expect(a.verdict, RefreshVerdict.superseded);
+      expect(a.staleCommitted, isTrue);
+    });
+
+    test(
+      'a refresh whose ticket failed never supersedes the one already running',
+      () async {
+        final (_, repo) = await openRepo();
+        final server = await SubServer.start();
+        final id = await repo.createSubscription(url: server.url, name: 'S');
+        final refreshA = repo.refreshSubscription(id);
+        final answerA = await server.next();
+
+        repo.debugShadowStage = (stage) {
+          if (stage == 'ticket') throw StateError('injected: ticket');
+        };
+        final refreshB = repo.refreshSubscription(id);
+        (await server.next()).complete(sub([b1], group: ['B1']));
+        expect(
+          (await refreshB).inserted,
+          1,
+          reason: 'the refresh itself is unaffected',
+        );
+        expect(repo.unobservedRefreshes, 1);
+        expect(repo.catalogLedger.latest(id), 1);
+
+        answerA.complete(sub([a1], group: ['A1']));
+        await refreshA;
+        final a = repo.refreshShadows.single;
+        expect(a.ticket.seq, 1);
+        expect(
+          a.verdict,
+          RefreshVerdict.revalidate,
+          reason: 'B is unknown to the ledger; its commit moved the catalog',
+        );
+      },
+    );
+
+    test('the ticket and the HTTP request come from one read: a later user-agent edit reaches neither', () async {
+      final (_, repo) = await openRepo();
+      final server = await SubServer.start();
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      Future<void>? edit;
+      repo.debugShadowStage = (stage) {
+        // Right after the profile was read for the snapshot. Outside the
+        // snapshot transaction, so the edit lands once it has ended.
+        if (stage == 'ticket') {
+          edit = Zone.root.run(
+            () => repo.updateProfileSettings(id, userAgent: 'changed/2.0'),
+          );
+        }
+      };
+      final refresh = repo.refreshSubscription(id);
+      final answer = await server.next();
+      await edit;
+      answer.complete(sub([a1], group: ['A1']));
+      await refresh;
+
+      expect(server.userAgents.single, uaClashMeta);
+      final s = shadowOf(repo, id, 1);
+      expect(
+        s.ticket.sourceKey,
+        repo.catalogLedger.sourceKey(
+          kind: 'subscription',
+          url: server.urls.single,
+          userAgent: server.userAgents.single,
+          useProxyUpdate: false,
+        ),
+        reason: 'the ticket describes exactly the request that was sent',
+      );
+      expect(s.verdict, RefreshVerdict.sourceChanged);
+      expect(s.staleCommitted, isTrue);
     });
 
     test(
@@ -171,32 +284,47 @@ void main() {
         final s = shadowOf(repo, id, 2);
         expect(s.verdict, RefreshVerdict.sourceChanged);
         expect(s.old, OldRefreshOutcome.stale);
-        expect(s.agrees, isTrue, reason: '$s');
+        expect(s.status, ShadowStatus.agreed, reason: '$s');
         expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A1']);
         expect((await profile(db, id)).rawRelPath, before);
       },
     );
 
-    test('the request options change during the download: the old path commits, the rule refuses', () async {
-      final (_, repo) = await openRepo();
-      final server = await SubServer.start();
-      final id = await repo.createSubscription(url: server.url, name: 'S');
-      final refresh = repo.refreshSubscription(id);
-      final answer = await server.next();
-      await repo.updateProfileSettings(id, userAgent: 'other-agent/1.0');
-      answer.complete(sub([a1], group: ['A1']));
-      await refresh;
-      final s = shadowOf(repo, id, 1);
-      expect(s.verdict, RefreshVerdict.sourceChanged);
-      expect(
-        s.staleCommitted,
-        isTrue,
-        reason: 'fetched with the old user agent',
+    for (final (option, edit) in [
+      (
+        'user agent',
+        (ProfileRepo r, int id) =>
+            r.updateProfileSettings(id, userAgent: 'other-agent/1.0'),
+      ),
+      (
+        'update through the proxy',
+        (ProfileRepo r, int id) => r.updateProfileSettings(id, useProxy: true),
+      ),
+    ]) {
+      test(
+        'the $option changes during the download: the old path commits, the rule refuses',
+        () async {
+          final (_, repo) = await openRepo();
+          final server = await SubServer.start();
+          final id = await repo.createSubscription(url: server.url, name: 'S');
+          final refresh = repo.refreshSubscription(id);
+          final answer = await server.next();
+          await edit(repo, id);
+          answer.complete(sub([a1], group: ['A1']));
+          await refresh;
+          final s = shadowOf(repo, id, 1);
+          expect(s.verdict, RefreshVerdict.sourceChanged);
+          expect(
+            s.staleCommitted,
+            isTrue,
+            reason: 'fetched with the old $option',
+          );
+        },
       );
-    });
+    }
 
-    test('a backup restore during the download: both refuse', () async {
-      final (_, repo) = await openRepo();
+    test('a backup restore during the download: both refuse; the old ticket is of the old epoch', () async {
+      final (db, repo) = await openRepo();
       final server = await SubServer.start();
       final id = await repo.createSubscription(url: server.url, name: 'S');
       final refresh = repo.refreshSubscription(id);
@@ -206,12 +334,46 @@ void main() {
       await expectLater(refresh, throwsA(isA<StaleRefreshException>()));
       final s = shadowOf(repo, id, 1);
       expect(s.old, OldRefreshOutcome.stale);
-      expect(s.agrees, isTrue);
+      expect(
+        s.status,
+        ShadowStatus.notReached,
+        reason: 'refused before the apply',
+      );
+      final p = await profile(db, id);
+      expect(
+        repo.catalogLedger.judge(
+          s.ticket,
+          epoch: repo.generation,
+          sourceKey: repo.catalogLedger.sourceKey(
+            kind: p.kind,
+            url: p.url,
+            userAgent: uaClashMeta,
+            useProxyUpdate: p.useProxyUpdate,
+          ),
+          revision: await revisionOf(db),
+        ),
+        RefreshVerdict.staleEpoch,
+      );
       expect(await repo.nodesOf(id), isEmpty);
     });
 
+    test('a backup restore between accepting a refresh and reading its snapshot: the ticket keeps the accepted epoch', () async {
+      final (_, repo) = await openRepo();
+      final server = await SubServer.start();
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      final refresh = repo.refreshSubscription(id);
+      // The refresh is accepted synchronously; its snapshot read has not run.
+      repo.invalidateInFlight();
+      (await server.next()).complete(sub([a1], group: ['A1']));
+      await expectLater(refresh, throwsA(isA<StaleRefreshException>()));
+      final s = repo.refreshShadows.single;
+      expect(s.ticket.epoch, 0);
+      expect(repo.generation, 1);
+      expect(s.old, OldRefreshOutcome.stale);
+    });
+
     test('a user edit during the download: revalidated from the new snapshot; the edit survives', () async {
-      final (db, repo) = await openRepo();
+      final (_, repo) = await openRepo();
       final server = await SubServer.start();
       final id = await repo.createSubscription(url: server.url, name: 'S');
       final first = repo.refreshSubscription(id);
@@ -237,7 +399,7 @@ void main() {
       final s = shadowOf(repo, id, 2);
       expect(s.verdict, RefreshVerdict.revalidate);
       expect(s.old, OldRefreshOutcome.committed);
-      expect(s.agrees, isTrue, reason: '$s');
+      expect(s.status, ShadowStatus.agreed, reason: '$s');
       final after = {for (final n in await repo.nodesOf(id)) n.upstreamName: n};
       expect(after['A1']!.id, ids['A1']);
       expect(after['A1']!.remark, 'mine');
@@ -249,6 +411,84 @@ void main() {
       );
       expect(after.keys, containsAll(['A1', 'A2', 'B1']));
     });
+
+    group(
+      'what the node matching reads moves the revision; telemetry does not',
+      () {
+        for (final (what, expected) in const [
+          ('a fixed selection', RefreshVerdict.revalidate),
+          ('a group addition', RefreshVerdict.revalidate),
+          ('a library pick', RefreshVerdict.revalidate),
+          ('a dialer-proxy reference', RefreshVerdict.revalidate),
+          ('a speed test', RefreshVerdict.commit),
+        ]) {
+          test('$what during the download: ${expected.name}', () async {
+            final (db, repo) = await openRepo();
+            final server = await SubServer.start();
+            final id = await repo.createSubscription(
+              url: server.url,
+              name: 'S',
+            );
+            final first = repo.refreshSubscription(id);
+            (await server.next()).complete(sub([a1, a2], group: ['A1', 'A2']));
+            await first;
+            final ids = {
+              for (final n in await repo.nodesOf(id)) n.upstreamName: n.id,
+            };
+
+            final refresh = repo.refreshSubscription(id);
+            final answer = await server.next();
+            final r0 = await revisionOf(db);
+            switch (what) {
+              case 'a fixed selection':
+                await repo.saveSelection(
+                  id,
+                  'Proxy',
+                  NodeRef(ids['A1']!),
+                  fixed: true,
+                );
+              case 'a group addition':
+                await repo.addToGroup(id, 'Proxy', ids['A1']!);
+              case 'a library pick':
+                await repo.addLibraryPick(ids['A1']!);
+              case 'a dialer-proxy reference':
+                await repo.saveNodeSpec(ids['A1']!, {
+                  'name': 'A1',
+                  'type': 'trojan',
+                  'server': 'a1.example.com',
+                  'port': 443,
+                  'password': 'p',
+                  'dialer-proxy': 'A2',
+                });
+              case 'a speed test':
+                await (db.update(
+                  db.nodes,
+                )..where((n) => n.id.equals(ids['A1']!))).write(
+                  const NodesCompanion(
+                    lastDelayMs: Value(42),
+                    lastTestedAt: Value(1),
+                  ),
+                );
+                await (db.update(
+                  db.profiles,
+                )..where((p) => p.id.equals(id))).write(
+                  const ProfilesCompanion(
+                    lastError: Value('x'),
+                    lastUpdatedAt: Value(5),
+                  ),
+                );
+            }
+            expect(
+              await revisionOf(db) != r0,
+              expected == RefreshVerdict.revalidate,
+            );
+            answer.complete(sub([a1, a2], group: ['A1', 'A2']));
+            await refresh;
+            expect(shadowOf(repo, id, 2).verdict, expected);
+          });
+        }
+      },
+    );
 
     test('nothing moved: commit, and the identities predicted outside the transaction are the ones assigned', () async {
       final (_, repo) = await openRepo();
@@ -276,35 +516,55 @@ void main() {
         reason: 'the real ids, from the allocator',
       );
       expect(s2.preflight!.matched, s2.actual!.matched);
-      expect(s2.agrees, isTrue, reason: '$s2');
+      expect(s2.status, ShadowStatus.agreed, reason: '$s2');
     });
 
     test(
-      'telemetry does not move the revision; a business edit does',
+      'a subscription URL with a token never reaches the shadow records',
       () async {
-        final (db, repo) = await openRepo();
-        final id = await repo.createSubscription(
-          url: 'https://sub.example.com/x',
-          name: 'S',
+        final (_, repo) = await openRepo();
+        final server = await SubServer.start();
+        final url = '${server.origin}/s/PATH-SECRET-7q?token=QUERY-SECRET-9f';
+        final id = await repo.createSubscription(url: url, name: 'S');
+        repo.debugShadowStage = (stage) {
+          if (stage == 'judge') throw StateError('failed at $url');
+        };
+        final refresh = repo.refreshSubscription(id);
+        (await server.next()).complete(sub([a1], group: ['A1']));
+        await refresh;
+        expect(
+          server.urls.single,
+          url,
+          reason: 'the request itself carries it',
         );
-        await repo.applySubscriptionContent(
-          id,
-          FetchResult(body: sub([a1], group: ['A1'])),
-        );
-        final r0 = await catalogRevision(db);
-        final nodeId = (await repo.nodesOf(id)).single.id;
-        await (db.update(db.nodes)..where((n) => n.id.equals(nodeId))).write(
-          const NodesCompanion(lastDelayMs: Value(42), lastTestedAt: Value(1)),
-        );
-        await (db.update(db.profiles)..where((p) => p.id.equals(id))).write(
-          const ProfilesCompanion(
-            lastError: Value('x'),
-            lastUpdatedAt: Value(5),
+
+        final s = repo.refreshShadows.single;
+        final t = s.ticket;
+        expect(s.error, 'judge: StateError');
+        for (final v in [
+          t.source,
+          t.seq,
+          t.epoch,
+          t.sourceKey,
+          t.revision,
+          s.error,
+          '$s',
+        ]) {
+          expect('$v', isNot(contains('SECRET')));
+          expect('$v', isNot(contains('127.0.0.1')));
+        }
+        expect(
+          t.sourceKey,
+          isNot(
+            CatalogLedger().sourceKey(
+              kind: 'subscription',
+              url: url,
+              userAgent: uaClashMeta,
+              useProxyUpdate: false,
+            ),
           ),
+          reason: 'keyed per process: not recomputable from a guessed URL',
         );
-        expect(await catalogRevision(db), r0);
-        await repo.setRemark(nodeId, 'r');
-        expect(await catalogRevision(db), isNot(r0));
       },
     );
 
@@ -316,33 +576,41 @@ void main() {
       final r = repo.refreshSubscription(id);
       (await server.next()).complete(sub([a1], group: ['A1']));
       await r;
+      await repo.applySubscriptionContent(
+        id,
+        FetchResult(body: sub([a2], group: ['A2'])),
+      );
       expect(repo.refreshShadows, isEmpty);
       expect(repo.catalogLedger.latest(id), 0);
-      expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A1']);
+      expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A2']);
     });
 
-    test(
-      'a failed download is recorded as such, not as rejected content',
-      () async {
-        final (_, repo) = await openRepo();
-        final server = await SubServer.start();
-        final id = await repo.createSubscription(url: server.url, name: 'S');
-        final r = repo.refreshSubscription(id);
-        (await server.next()).complete('');
-        await expectLater(r, throwsA(isA<FetchException>()));
-        final s = repo.refreshShadows.single;
-        expect(s.old, OldRefreshOutcome.fetchFailed);
-        expect(s.verdict, isNull, reason: 'ended before the apply');
-        expect(s.agrees, isTrue);
-      },
-    );
+    test('a failed download and refused content are told apart; neither was compared', () async {
+      final (_, repo) = await openRepo();
+      final server = await SubServer.start();
+      final id = await repo.createSubscription(url: server.url, name: 'S');
+      final failed = repo.refreshSubscription(id);
+      (await server.next()).complete('');
+      await expectLater(failed, throwsA(isA<FetchException>()));
+      final refused = repo.refreshSubscription(id);
+      (await server.next()).complete('<html>502 Bad Gateway</html>');
+      await expectLater(refused, throwsA(isA<ProfileRejected>()));
+
+      final f = shadowOf(repo, id, 1), r = shadowOf(repo, id, 2);
+      expect(f.old, OldRefreshOutcome.fetchFailed);
+      expect(r.old, OldRefreshOutcome.rejected);
+      for (final s in [f, r]) {
+        expect(s.verdict, isNull);
+        expect(s.status, ShadowStatus.notReached, reason: 'not a pass');
+      }
+    });
 
     for (final stage in const ['ticket', 'preflight', 'judge']) {
       test('a failing shadow ($stage) never fails the refresh', () async {
         final (_, repo) = await openRepo();
         final server = await SubServer.start();
         final id = await repo.createSubscription(url: server.url, name: 'S');
-        repo.debugShadowFault = (s) {
+        repo.debugShadowStage = (s) {
           if (s == stage) throw StateError('injected: $stage');
         };
         final r = repo.refreshSubscription(id);
@@ -357,20 +625,21 @@ void main() {
               isEmpty,
               reason: 'no ticket, no record',
             );
+            expect(repo.unobservedRefreshes, 1);
           case 'preflight':
             final s = repo.refreshShadows.single;
             expect(s.preflight, isNull);
             expect(s.verdict, RefreshVerdict.commit);
-            expect(s.error, contains('injected: preflight'));
+            expect(s.error, 'preflight: StateError');
             expect(
-              s.agrees,
-              isFalse,
+              s.status,
+              ShadowStatus.failed,
               reason: 'a shadow that could not predict is not a pass',
             );
           case 'judge':
             final s = repo.refreshShadows.single;
-            expect(s.error, contains('injected: judge'));
-            expect(s.agrees, isFalse);
+            expect(s.error, 'judge: StateError');
+            expect(s.status, ShadowStatus.failed);
         }
       });
     }
@@ -398,11 +667,11 @@ void main() {
       isTrue,
       reason: 'the background result, older, lands last',
     );
-    expect(shadowOf(repo, id, 2).agrees, isTrue);
+    expect(shadowOf(repo, id, 2).status, ShadowStatus.agreed);
     expect((await repo.nodesOf(id)).map((n) => n.upstreamName), ['A1']);
   });
 
-  group('DATA-02: identities across refreshes', () {
+  group('DATA-02: identities across refreshes (direct apply)', () {
     Future<(AppDb, ProfileRepo, int)> seeded(String body) async {
       final (db, repo) = await openRepo();
       final id = await repo.createSubscription(
@@ -460,11 +729,9 @@ void main() {
         ),
         NodeRef(a2Id),
       );
-      expect(
-        repo.refreshShadows.last.agrees,
-        isTrue,
-        reason: '${repo.refreshShadows.last}',
-      );
+      final s = repo.refreshShadows.last;
+      expect(s.ticket.seq, 2, reason: 'a direct apply takes its own ticket');
+      expect(s.status, ShadowStatus.agreed, reason: '$s');
     });
 
     test('the subscription title: a name the user chose stays; an automatic one follows the server', () async {
@@ -521,7 +788,7 @@ void main() {
         before['X1']!.id,
         before['X2']!.id,
       });
-      expect(s.agrees, isTrue, reason: '$s');
+      expect(s.status, ShadowStatus.agreed, reason: '$s');
     });
 
     test('a node another profile borrows is delisted: kept stale, its references intact', () async {
@@ -551,7 +818,7 @@ void main() {
       )..where((a) => a.profileId.equals(other))).get();
       expect(additions.single.member, jsonEncode(NodeRef(b1Id).toJson()));
       expect(repo.refreshShadows.last.actual!.stale, [b1Id]);
-      expect(repo.refreshShadows.last.agrees, isTrue);
+      expect(repo.refreshShadows.last.status, ShadowStatus.agreed);
     });
 
     test('the same names in two sources: separate ids; a refresh of one never touches the other', () async {
@@ -577,110 +844,103 @@ void main() {
       expect(twoAfter['A1']!.remark, 'second source');
       expect(twoAfter['A1']!.stale, isFalse);
       expect((await byName(repo, first)).keys, ['A2']);
-      expect(repo.refreshShadows.last.agrees, isTrue);
+      expect(repo.refreshShadows.last.status, ShadowStatus.agreed);
     });
   });
 
   group('CatalogLedger: the rule on its own', () {
-    SourceNow at(
-      String url, {
-      String kind = 'subscription',
-      String options = 'o',
-    }) => SourceNow(exists: true, kind: kind, url: url, options: options);
-
     test('checked in order: epoch, source, sequence, revision', () {
       final l = CatalogLedger();
-      final t1 = l.request(
-        1,
+      String key({
+        String kind = 'subscription',
+        String url = 'u',
+        String ua = 'a',
+        bool proxy = false,
+      }) => l.sourceKey(
+        kind: kind,
+        url: url,
+        userAgent: ua,
+        useProxyUpdate: proxy,
+      );
+      RefreshTicket take(int source) => l.activate(
+        source,
+        l.reserve(source),
         epoch: 0,
-        kind: 'subscription',
-        url: 'u',
-        options: 'o',
+        sourceKey: key(),
         revision: 'r',
       );
+
+      final t1 = take(1);
       expect(
-        l.judge(t1, epoch: 0, source: at('u'), revision: 'r'),
+        l.judge(t1, epoch: 0, sourceKey: key(), revision: 'r'),
         RefreshVerdict.commit,
       );
       expect(
-        l.judge(t1, epoch: 0, source: at('u'), revision: 'r2'),
+        l.judge(t1, epoch: 0, sourceKey: key(), revision: 'r2'),
         RefreshVerdict.revalidate,
       );
-      final t2 = l.request(
-        1,
-        epoch: 0,
-        kind: 'subscription',
-        url: 'u',
-        options: 'o',
-        revision: 'r',
-      );
+      final t2 = take(1);
       expect(
-        l.judge(t1, epoch: 0, source: at('u'), revision: 'r'),
+        l.judge(t1, epoch: 0, sourceKey: key(), revision: 'r'),
         RefreshVerdict.superseded,
       );
       expect(
-        l.judge(t2, epoch: 0, source: at('u'), revision: 'r'),
+        l.judge(t2, epoch: 0, sourceKey: key(), revision: 'r'),
         RefreshVerdict.commit,
       );
-      expect(
-        l.judge(t2, epoch: 0, source: at('v'), revision: 'r'),
-        RefreshVerdict.sourceChanged,
-      );
-      expect(
-        l.judge(
-          t2,
-          epoch: 0,
-          source: at('u', options: 'x'),
-          revision: 'r',
-        ),
-        RefreshVerdict.sourceChanged,
-      );
-      expect(
-        l.judge(
-          t2,
-          epoch: 0,
-          source: at('u', kind: 'local'),
-          revision: 'r',
-        ),
-        RefreshVerdict.sourceChanged,
-      );
+      for (final changed in [
+        key(url: 'v'),
+        key(ua: 'b'),
+        key(proxy: true),
+        key(kind: 'local'),
+        null,
+      ]) {
+        expect(
+          l.judge(t2, epoch: 0, sourceKey: changed, revision: 'r'),
+          RefreshVerdict.sourceChanged,
+        );
+      }
       expect(
         l.judge(
           t2,
-          epoch: 0,
-          source: const SourceNow(exists: false),
-          revision: 'r',
+          epoch: 1,
+          sourceKey: key(url: 'v'),
+          revision: 'x',
         ),
-        RefreshVerdict.sourceChanged,
-      );
-      expect(
-        l.judge(t2, epoch: 1, source: at('v'), revision: 'x'),
         RefreshVerdict.staleEpoch,
       );
       // Sequences are per source.
-      final other = l.request(
-        2,
-        epoch: 0,
-        kind: 'subscription',
-        url: 'w',
-        options: 'o',
-        revision: 'r',
-      );
-      expect(other.seq, 1);
+      expect(take(2).seq, 1);
       expect(
-        l.judge(t2, epoch: 0, source: at('u'), revision: 'r'),
+        l.judge(t2, epoch: 0, sourceKey: key(), revision: 'r'),
         RefreshVerdict.commit,
       );
     });
 
-    test('a record agrees unless the two outcomes differ or a prediction missed with nothing moved', () {
+    test('numbers follow acceptance; a reservation supersedes nothing until activated', () {
       final l = CatalogLedger();
-      final t = l.request(
+      final a = l.reserve(1), b = l.reserve(1), c = l.reserve(1);
+      expect([a, b, c], [1, 2, 3]);
+      final tb = l.activate(1, b, epoch: 0, sourceKey: 'k', revision: 'r');
+      final ta = l.activate(1, a, epoch: 0, sourceKey: 'k', revision: 'r');
+      expect(l.latest(1), 2, reason: 'c never activated; a came late');
+      expect(
+        l.judge(ta, epoch: 0, sourceKey: 'k', revision: 'r'),
+        RefreshVerdict.superseded,
+      );
+      expect(
+        l.judge(tb, epoch: 0, sourceKey: 'k', revision: 'r'),
+        RefreshVerdict.commit,
+      );
+    });
+
+    test('the status separates agreed, differed, not reached and failed', () {
+      final l = CatalogLedger();
+      final t = l.activate(
         1,
+        l.reserve(1),
         epoch: 0,
-        kind: 'subscription',
-        url: 'u',
-        options: 'o',
+        sourceKey: 'k',
         revision: 'r',
       );
       IdentityPlan plan(int insertedId) => IdentityPlan(
@@ -695,12 +955,14 @@ void main() {
         OldRefreshOutcome o, {
         IdentityPlan? pre,
         IdentityPlan? act,
+        String? error,
       }) => RefreshShadow(
         ticket: t,
         verdict: v,
         old: o,
         preflight: pre,
         actual: act,
+        error: error,
       );
 
       expect(
@@ -709,8 +971,8 @@ void main() {
           OldRefreshOutcome.committed,
           pre: plan(9),
           act: plan(9),
-        ).agrees,
-        isTrue,
+        ).status,
+        ShadowStatus.agreed,
       );
       final missed = r(
         RefreshVerdict.commit,
@@ -718,7 +980,7 @@ void main() {
         pre: plan(9),
         act: plan(10),
       );
-      expect(missed.agrees, isFalse);
+      expect(missed.status, ShadowStatus.differed);
       expect(missed.identityDifferences, ['inserted[1]']);
       expect(
         r(
@@ -726,26 +988,34 @@ void main() {
           OldRefreshOutcome.committed,
           pre: plan(9),
           act: plan(10),
-        ).agrees,
-        isTrue,
+        ).status,
+        ShadowStatus.agreed,
         reason: 'the catalog moved: a new snapshot decides',
       );
       expect(
-        r(
-          RefreshVerdict.superseded,
-          OldRefreshOutcome.committed,
-        ).staleCommitted,
-        isTrue,
+        r(RefreshVerdict.superseded, OldRefreshOutcome.committed).status,
+        ShadowStatus.differed,
       );
       expect(
         r(RefreshVerdict.commit, OldRefreshOutcome.stale).validRefused,
         isTrue,
       );
       expect(
-        r(RefreshVerdict.superseded, OldRefreshOutcome.rejected).agrees,
-        isTrue,
+        r(RefreshVerdict.superseded, OldRefreshOutcome.rejected).status,
+        ShadowStatus.agreed,
       );
-      expect(r(null, OldRefreshOutcome.failed).agrees, isTrue);
+      expect(
+        r(null, OldRefreshOutcome.fetchFailed).status,
+        ShadowStatus.notReached,
+      );
+      expect(
+        r(
+          RefreshVerdict.commit,
+          OldRefreshOutcome.committed,
+          error: 'judge: StateError',
+        ).status,
+        ShadowStatus.failed,
+      );
     });
   });
 }

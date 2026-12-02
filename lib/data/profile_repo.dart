@@ -1,7 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/drift.dart';
 import '../domain/catalog_ledger.dart';
 
@@ -88,34 +88,44 @@ class ProfileRepo {
   /// The latest refreshes as the new rule saw them (newest last, at most 50).
   final refreshShadows = <RefreshShadow>[];
 
-  /// Test seam (fault injection): called in each shadow stage ('ticket',
-  /// 'preflight', 'judge'); a throw there must never reach the refresh.
-  void Function(String stage)? debugShadowFault;
+  /// Refreshes the shadow could not observe because their ticket failed.
+  int unobservedRefreshes = 0;
 
-  static String _requestOptions(Profile p) =>
-      sha256.convert(utf8.encode('${p.userAgent ?? uaClashMeta}\u0000${p.useProxyUpdate}')).toString();
+  /// Test seam, called at each shadow stage: 'snapshot' (before the
+  /// snapshot read; tests wait there to order concurrent refreshes, and it
+  /// must not throw), then 'ticket', 'preflight' and 'judge' (tests throw
+  /// there; it must never reach the refresh).
+  FutureOr<void> Function(String stage)? debugShadowStage;
 
-  // Each shadow stage below catches everything it throws: it is the boundary
-  // between the observation and the production refresh, which must never
-  // fail or change because of it.
+  String _sourceKey(Profile p) => catalogLedger.sourceKey(
+      kind: p.kind, url: p.url, userAgent: p.userAgent ?? uaClashMeta, useProxyUpdate: p.useProxyUpdate);
 
-  /// Takes a ticket for a refresh of [profileId] (null: shadow off, or the
-  /// ticket could not be taken, and this refresh is not observed).
-  Future<_ShadowRun?> _shadowStart(int profileId) async {
-    if (!shadowCatalog) return null;
-    try {
-      debugShadowFault?.call('ticket');
+  /// Reads [profileId] once for one refresh or apply. The request is made
+  /// from this row, and the shadow ticket is activated in the same read
+  /// transaction (with the catalog revision), so the two never mix
+  /// settings. [epoch] is the generation captured when the refresh was
+  /// accepted. The run is null when the shadow is off or its ticket failed.
+  Future<(Profile?, _ShadowRun?)> _snapshot(int profileId, int epoch) async {
+    // Reserved before anything asynchronous: the order refreshes were
+    // accepted in, whatever order their snapshots finish in.
+    final seq = shadowCatalog ? catalogLedger.reserve(profileId) : null;
+    if (seq != null) await debugShadowStage?.call('snapshot');
+    return db.transaction(() async {
       final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
-      if (p == null) return null;
-      return _ShadowRun(catalogLedger.request(profileId,
-          epoch: _generation,
-          kind: p.kind,
-          url: p.url,
-          options: _requestOptions(p),
-          revision: await catalogRevision(db)));
-    } catch (_) {
-      return null;
-    }
+      if (p == null || seq == null) return (p, null);
+      // Each shadow stage catches everything it throws: it is the boundary
+      // between the observation and the production refresh, which must
+      // never fail or change because of it.
+      try {
+        await debugShadowStage?.call('ticket');
+        final ticket = catalogLedger.activate(profileId, seq,
+            epoch: epoch, sourceKey: _sourceKey(p), revision: await catalogRevision(db));
+        return (p, _ShadowRun(ticket));
+      } catch (_) {
+        unobservedRefreshes++;
+        return (p, null);
+      }
+    });
   }
 
   /// Identities predicted from one read snapshot, outside the write
@@ -123,14 +133,14 @@ class ProfileRepo {
   /// inserts would get from the allocator.
   Future<void> _shadowPreflight(_ShadowRun run, int profileId, List<ProxyMap> incoming) async {
     try {
-      debugShadowFault?.call('preflight');
+      await debugShadowStage?.call('preflight');
       run.preflight = await db.transaction(() async {
         final plan = await _planRefresh(profileId, incoming);
         var next = await nextNodeId(db);
         return IdentityPlan.of(plan, {for (final i in plan.inserts) i: next++});
       });
     } catch (e) {
-      run.error ??= 'preflight: $e';
+      run.error ??= 'preflight: ${e.runtimeType}'; // the type only: a message may quote request data
     }
   }
 
@@ -138,16 +148,12 @@ class ProfileRepo {
   /// checks run (reads only).
   Future<void> _shadowJudge(_ShadowRun run, int profileId) async {
     try {
-      debugShadowFault?.call('judge');
+      await debugShadowStage?.call('judge');
       final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingleOrNull();
       run.verdict = catalogLedger.judge(run.ticket,
-          epoch: _generation,
-          source: p == null
-              ? const SourceNow(exists: false)
-              : SourceNow(exists: true, kind: p.kind, url: p.url, options: _requestOptions(p)),
-          revision: await catalogRevision(db));
+          epoch: _generation, sourceKey: p == null ? null : _sourceKey(p), revision: await catalogRevision(db));
     } catch (e) {
-      run.error ??= 'judge: $e';
+      run.error ??= 'judge: ${e.runtimeType}';
     }
   }
 
@@ -280,9 +286,9 @@ class ProfileRepo {
   /// kept and the (redacted) error is stored in `last_error`.
   Future<UpdateReport> refreshSubscription(int profileId, {String? viaProxy}) async {
     final gen = _generation;
-    final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
+    final (p0, run) = await _snapshot(profileId, gen);
+    final p = p0 ?? (throw StateError('No profile $profileId'));
     final expectedUrl = p.url;
-    final run = await _shadowStart(profileId);
     try {
       final FetchResult res;
       try {
@@ -327,7 +333,8 @@ class ProfileRepo {
   }) async =>
       // M2-CAT-01: a direct apply (a local YAML edit, an import) takes its
       // own ticket here; a refresh brings the one it took when it started.
-      _applyObserved(profileId, res, await _shadowStart(profileId),
+      _applyObserved(
+          profileId, res, shadowCatalog ? (await _snapshot(profileId, expectedGeneration ?? _generation)).$2 : null,
           expectedGeneration: expectedGeneration, expectedUrl: expectedUrl);
 
   /// [applySubscriptionContent], recording what the shadow [run] observed.

@@ -4,8 +4,11 @@ import 'package:crypto/crypto.dart';
 
 import 'db.dart';
 
-/// M2-CAT-01: the catalog revision as a digest of the business data, read
-/// in one query sequence (call it inside a transaction for one snapshot).
+/// M2-CAT-01: the catalog revision as a digest of the business data.
+///
+/// It reads several tables, so the caller runs it inside the transaction
+/// that holds the snapshot it compares against (the refresh's snapshot
+/// read, the write transaction); it opens none itself.
 ///
 /// Until a persisted revision counter exists (M5, conditional writes), the
 /// content stands in for it: any business write that changes the catalog
@@ -13,11 +16,16 @@ import 'db.dart';
 /// a speed test or a card's last-updated time never forces a revalidation.
 /// The node id allocator is included: an insert elsewhere moves the ids a
 /// refresh would give its new nodes.
+///
+/// Every table the node matching of a refresh reads is here: `nodes`, and
+/// what marks a node as referenced (`selections`, `group_additions`,
+/// `library_picks`, and `dialer-proxy` inside `nodes`).
 const _tables = [
   'profiles',
   'nodes',
   'groups',
   'group_additions',
+  'selections',
   'rules',
   'providers',
   'overrides',

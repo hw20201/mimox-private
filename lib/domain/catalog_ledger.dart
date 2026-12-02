@@ -2,61 +2,48 @@
 /// the commit rule a subscription refresh will follow, judged next to the
 /// existing refresh transaction without changing it.
 ///
-/// A refresh takes a ticket when it starts: the source's next refresh
-/// sequence number, with the URL, the request options, the catalog epoch
-/// and the catalog revision it saw. At commit time the ticket is judged
-/// against the catalog as it is then. The existing transaction still
-/// decides what is written; a [RefreshShadow] records where the two differ.
+/// A refresh reserves its sequence number the moment it is accepted, then
+/// reads one snapshot of its source and the catalog and activates its
+/// ticket from it: the catalog epoch, a keyed digest of the request
+/// (never the URL itself) and the catalog revision. At commit time the
+/// ticket is judged against the catalog as it is then. The existing
+/// transaction still decides what is written; a [RefreshShadow] records
+/// where the two differ.
 library;
+
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 
 import 'node_identity.dart';
 
-/// What a refresh saw when it started.
+/// What a refresh saw when it started. Holds no request data: the source
+/// is a keyed digest that cannot be turned back into the URL.
 class RefreshTicket {
   const RefreshTicket({
     required this.source,
     required this.seq,
     required this.epoch,
-    required this.kind,
-    required this.url,
-    required this.options,
+    required this.sourceKey,
     required this.revision,
   });
 
   /// Profile id of the subscription.
   final int source;
 
-  /// The source's refresh sequence number (1, 2, ...): later is newer.
+  /// The refresh sequence number, in the order refreshes were accepted
+  /// (later is newer; numbers may skip).
   final int seq;
 
-  /// Catalog epoch (bumped by a backup restore).
+  /// Catalog epoch when the refresh was accepted (bumped by a backup restore).
   final int epoch;
 
-  /// The source's kind ('subscription', 'local', ...).
-  final String kind;
+  /// [CatalogLedger.sourceKey] of the request.
+  final String sourceKey;
 
-  /// The URL it downloads (kept for the comparison, never reported).
-  final String? url;
-
-  /// Digest of the request options (user agent, update through the proxy).
-  final String options;
-
-  /// Catalog revision when it started.
+  /// Catalog revision of the snapshot the request was read from.
   final String revision;
-}
-
-/// The source as it is when a refresh wants to commit.
-class SourceNow {
-  const SourceNow({
-    required this.exists,
-    this.kind = '',
-    this.url,
-    this.options = '',
-  });
-  final bool exists;
-  final String kind;
-  final String? url;
-  final String options;
 }
 
 enum RefreshVerdict {
@@ -83,49 +70,62 @@ enum RefreshVerdict {
 
 /// Refresh sequence numbers per source, and the commit rule.
 class CatalogLedger {
+  /// A key that lives as long as the process: source keys compare within
+  /// one run and mean nothing outside it.
+  final _key = Hmac(sha256, [
+    for (var i = 0; i < 32; i++) Random.secure().nextInt(256),
+  ]);
+  final _reserved = <int, int>{};
   final _latest = <int, int>{};
 
-  /// The newest sequence number issued for [source] (0: none yet).
-  int latest(int source) => _latest[source] ?? 0;
-
-  /// Issues the next ticket of [source]; from now on every older ticket of
-  /// [source] is superseded.
-  RefreshTicket request(
-    int source, {
-    required int epoch,
+  /// The keyed digest of what a refresh of a source requests. Tickets and
+  /// the source at commit time use this one rule.
+  String sourceKey({
     required String kind,
     required String? url,
-    required String options,
+    required String userAgent,
+    required bool useProxyUpdate,
+  }) => _key
+      .convert(utf8.encode(jsonEncode([kind, url, userAgent, useProxyUpdate])))
+      .toString();
+
+  /// The newest active sequence number of [source] (0: none yet).
+  int latest(int source) => _latest[source] ?? 0;
+
+  /// Reserves the next sequence number of [source] when a refresh is
+  /// accepted, before anything asynchronous. It supersedes nothing until
+  /// [activate]d: a refresh whose snapshot failed never displaces another.
+  int reserve(int source) => _reserved[source] = (_reserved[source] ?? 0) + 1;
+
+  /// Activates the ticket of a reserved [seq]; from now on every ticket of
+  /// [source] with a lower number is superseded.
+  RefreshTicket activate(
+    int source,
+    int seq, {
+    required int epoch,
+    required String sourceKey,
     required String revision,
   }) {
-    final seq = (_latest[source] ?? 0) + 1;
-    _latest[source] = seq;
+    _latest[source] = max(latest(source), seq);
     return RefreshTicket(
       source: source,
       seq: seq,
       epoch: epoch,
-      kind: kind,
-      url: url,
-      options: options,
+      sourceKey: sourceKey,
       revision: revision,
     );
   }
 
   /// The commit rule, checked in this order: epoch, source, sequence,
-  /// revision.
+  /// revision. [sourceKey] is null when the source no longer exists.
   RefreshVerdict judge(
     RefreshTicket t, {
     required int epoch,
-    required SourceNow source,
+    required String? sourceKey,
     required String revision,
   }) {
     if (epoch != t.epoch) return RefreshVerdict.staleEpoch;
-    if (!source.exists ||
-        source.kind != t.kind ||
-        source.url != t.url ||
-        source.options != t.options) {
-      return RefreshVerdict.sourceChanged;
-    }
+    if (sourceKey != t.sourceKey) return RefreshVerdict.sourceChanged;
     if (t.seq != latest(t.source)) return RefreshVerdict.superseded;
     if (revision != t.revision) return RefreshVerdict.revalidate;
     return RefreshVerdict.commit;
@@ -198,6 +198,22 @@ class IdentityPlan {
   }
 }
 
+/// How far a shadow record got.
+enum ShadowStatus {
+  /// Judged, and the old path did what the rule says.
+  agreed,
+
+  /// Judged, and the old path did something else.
+  differed,
+
+  /// The refresh ended before the rule was judged (e.g. the download
+  /// failed): nothing was compared.
+  notReached,
+
+  /// A shadow stage failed: nothing can be concluded.
+  failed,
+}
+
 /// One refresh, judged by the new rule next to what the old transaction did.
 class RefreshShadow {
   RefreshShadow({
@@ -211,8 +227,8 @@ class RefreshShadow {
 
   final RefreshTicket ticket;
 
-  /// The new rule at the moment the old transaction started (null: the
-  /// refresh ended before reaching it, e.g. the download failed).
+  /// The new rule at the moment the old transaction started (null: not
+  /// reached).
   final RefreshVerdict? verdict;
   final OldRefreshOutcome old;
 
@@ -221,7 +237,7 @@ class RefreshShadow {
   final IdentityPlan? preflight;
   final IdentityPlan? actual;
 
-  /// The shadow itself failed (never affects the refresh).
+  /// The shadow stage that failed (never affects the refresh).
   final String? error;
 
   /// Differences between the predicted and the assigned identities.
@@ -244,14 +260,25 @@ class RefreshShadow {
       old == OldRefreshOutcome.committed &&
       identityDifferences.isNotEmpty;
 
-  bool get agrees =>
-      error == null && !staleCommitted && !validRefused && !preflightMissed;
+  ShadowStatus get status {
+    if (error != null) return ShadowStatus.failed;
+    if (verdict == null) return ShadowStatus.notReached;
+    if (staleCommitted || validRefused || preflightMissed) {
+      return ShadowStatus.differed;
+    }
+    return ShadowStatus.agreed;
+  }
 
   @override
   String toString() {
     final head =
         'refresh ${ticket.source}#${ticket.seq}: old ${old.name}, rule ${verdict?.name ?? 'not reached'}';
-    if (agrees) return '$head (agrees)';
-    return '$head; differs: ${[if (error != null) error, if (staleCommitted) 'the old path committed a refresh the rule refuses', if (validRefused) 'the old path refused a refresh the rule accepts', if (preflightMissed) 'identities predicted from the snapshot: ${identityDifferences.join(', ')}'].join('; ')}';
+    return switch (status) {
+      ShadowStatus.agreed => '$head (agreed)',
+      ShadowStatus.notReached => '$head (not compared)',
+      ShadowStatus.failed => '$head (shadow failed: $error)',
+      ShadowStatus.differed =>
+        '$head; differs: ${[if (staleCommitted) 'the old path committed a refresh the rule refuses', if (validRefused) 'the old path refused a refresh the rule accepts', if (preflightMissed) 'identities predicted from the snapshot: ${identityDifferences.join(', ')}'].join('; ')}',
+    };
   }
 }
