@@ -16,6 +16,7 @@ import 'package:mimox/data/db.dart';
 import 'package:mimox/domain/compile_plan.dart';
 import 'package:mimox/domain/generator.dart' show xrayPluginKey;
 import 'package:mimox/domain/overrides.dart';
+import 'package:mimox/l10n/l10n.dart';
 
 import 'support/m1_fakes.dart';
 
@@ -272,5 +273,22 @@ void main() {
         expect(f.state.applier.lastAttempt?.phase, clean.state.applier.lastAttempt?.phase);
       });
     }
+  });
+
+  test('English UI: a failing preview compares alike on the other isolate', () async {
+    final f = await openM1();
+    addTearDown(() => L10n.english = false);
+    L10n.english = true;
+    await f.state.setActive(f.ids['A']!);
+    final out = await f.state.preview(overrides: const [
+      OverrideItem(id: -1, name: 'draft', kind: OverrideKind.merge, content: 'rules: [unclosed'),
+    ]);
+    expect(out?.ok, isFalse);
+    expect(out?.layer, 'Overrides', reason: 'worded in English');
+    final s = await out?.shadow;
+    expect(s?.error, isNull);
+    expect(s?.failedAlike, isTrue, reason: '$s');
+    expect(s?.agrees, isFalse);
+    expect(L10n.english, isTrue);
   });
 }

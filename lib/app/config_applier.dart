@@ -313,6 +313,9 @@ class ConfigApplier {
         shadowBroken = e;
       }
     }
+    // The language generation runs in, read in the same synchronous step as
+    // generateConfig below (no await in between): the shadow generates in it.
+    final english = L10n.english;
     final tape = ScriptTape();
     Future<ApplyOutcome> done(ApplyOutcome out) async {
       if (!compare) return out;
@@ -338,6 +341,10 @@ class ConfigApplier {
           staticLayer: tr('静态检查'),
           overrideLayer: tr('覆写'),
           finalLayer: tr('覆写后检查'),
+          english: english,
+          // done() runs in the step that settled the outcome (after the
+          // last script call), so this is the language its error is in.
+          outcomeEnglish: L10n.english,
         ));
       } catch (e) {
         report = Future.value(failed(e));

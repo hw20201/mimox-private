@@ -82,7 +82,8 @@ void main() {
           xray: null,
           staticLayer: 's',
           overrideLayer: 'o',
-          finalLayer: 'f');
+          finalLayer: 'f',
+          english: false);
       final startWatch = Stopwatch()..start();
       final pending = Isolate.run(job.run);
       startWatch.stop();

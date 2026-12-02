@@ -11,6 +11,7 @@ import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/overrides.dart';
 import 'package:mimox/domain/xray.dart';
+import 'package:mimox/l10n/l10n.dart';
 import 'package:yaml/yaml.dart';
 
 GenNode node(int id, String name, {Map<String, Object?>? xray}) => GenNode(
@@ -317,7 +318,8 @@ x-mimox-xray: {inbounds: []}
           xray: xrayA,
           staticLayer: _layers.s,
           overrideLayer: _layers.o,
-          finalLayer: _layers.f);
+          finalLayer: _layers.f,
+          english: false);
       final here = await job.run();
       final there = await job.runIsolated();
       expect(there.error, isNull);
@@ -747,6 +749,165 @@ x-mimox-xray: {inbounds: []}
               {'format': planFormatVersion, 'generator': generatorVersion, 'backend': 'other', 'plan': p.body})));
     });
   });
+
+  group('round 3 P2-01: the shadow isolate compiles in the frozen language', () {
+    setUp(() => L10n.english = false);
+    tearDown(() => L10n.english = false);
+
+    // The old path compiles on this isolate in [english]; the job freezes
+    // that language and runs on a real other isolate.
+    Future<(FrozenOutcome, ShadowJob)> failing(bool english, GenInput oldIn, GenInput newIn,
+        {List<OverrideItem> oldOverrides = const [], List<OverrideItem> newOverrides = const []}) async {
+      L10n.english = english;
+      final old = await compile(freeze(oldIn, overrides: oldOverrides));
+      final job = ShadowJob(
+          frozen: freeze(newIn, overrides: newOverrides),
+          tape: ScriptTape(),
+          oldGen: old.gen,
+          oldLayer: old.layer,
+          oldError: old.error,
+          xray: null,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          english: L10n.english);
+      L10n.english = false;
+      return (old, job);
+    }
+
+    final missing = sample(withXray: false, rules: const ['MATCH,Missing']);
+    final missingOther = sample(withXray: false, rules: const ['MATCH,Elsewhere']);
+
+    test('A: English, the same error on both sides, through Isolate.run: failed alike', () async {
+      final (old, job) = await failing(true, missing, missing);
+      L10n.english = false;
+      final zh = await compile(freeze(missing));
+      expect(old.error, isNot(zh.error), reason: 'the error text really is translated');
+
+      final r = await job.runIsolated();
+      expect(r.error, isNull);
+      expect(r.failedAlike, isTrue, reason: '$r');
+      expect(r.agrees, isFalse);
+      expect('$r', isNot(contains('differs')));
+
+      // What the isolate did before: generate in its own default language.
+      final unfrozen = ShadowJob(
+          frozen: job.frozen,
+          tape: job.tape,
+          oldGen: job.oldGen,
+          oldLayer: job.oldLayer,
+          oldError: job.oldError,
+          xray: null,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          english: false);
+      expect((await unfrozen.runIsolated()).failedAlike, isFalse, reason: 'the bug this round fixes');
+    });
+
+    test('B: English, different errors: not alike, not a pass', () async {
+      final (_, job) = await failing(true, missing, missingOther);
+      final r = await job.runIsolated();
+      expect(r.failedAlike, isFalse);
+      expect(r.agrees, isFalse);
+      expect('$r', contains('failure ${_layers.s}'));
+    });
+
+    test('C: Chinese, the same error: the same result as in English', () async {
+      final (_, job) = await failing(false, missing, missing);
+      final r = await job.runIsolated();
+      expect(r.failedAlike, isTrue, reason: '$r');
+      expect(r.agrees, isFalse);
+      final (_, jobB) = await failing(false, missing, missingOther);
+      expect((await jobB.runIsolated()).failedAlike, isFalse);
+    });
+
+    test('D: the language changes after the job is made: the job keeps its own', () async {
+      final (_, job) = await failing(true, missing, missing);
+      L10n.english = false; // the user switches before the comparison runs
+      final r = await job.runIsolated();
+      expect(r.failedAlike, isTrue, reason: '$r');
+      expect(L10n.english, isFalse, reason: 'the caller\'s language is untouched');
+
+      L10n.english = true;
+      final (_, zhJob) = await failing(false, missing, missing);
+      L10n.english = true;
+      expect((await zhJob.runIsolated()).failedAlike, isTrue);
+      expect(L10n.english, isTrue);
+    });
+
+    test('D: switched during the build: generated in one language, the error worded in the other', () async {
+      // The old path: generation in Chinese, the user switches to English
+      // while a script runs, the override error is worded in English.
+      final bad = [merge(1, 'rules: [unclosed')];
+      L10n.english = false;
+      final old = await compileFrozen(freeze(missing.copyWithRules(const ['MATCH,Proxy']), overrides: bad),
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          afterGenerate: () => L10n.english = true);
+      expect(old.layer, _layers.o);
+      L10n.english = false;
+      final zh = await compile(freeze(missing.copyWithRules(const ['MATCH,Proxy']), overrides: bad));
+      expect(old.error, isNot(zh.error), reason: 'the override error is translated');
+
+      ShadowJob job({required bool outcomeEnglish}) => ShadowJob(
+          frozen: freeze(missing.copyWithRules(const ['MATCH,Proxy']), overrides: bad),
+          tape: ScriptTape(),
+          oldGen: old.gen,
+          oldLayer: old.layer,
+          oldError: old.error,
+          xray: null,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          english: false,
+          outcomeEnglish: outcomeEnglish);
+      expect((await job(outcomeEnglish: true).runIsolated()).failedAlike, isTrue);
+      expect((await job(outcomeEnglish: false).runIsolated()).failedAlike, isFalse,
+          reason: 'only the language the outcome was settled in matches');
+    });
+
+    test('E: run() on the calling isolate puts the caller\'s language back', () async {
+      final (_, job) = await failing(true, missing, missing);
+      expect(L10n.english, isFalse);
+      final r = await job.run();
+      expect(r.failedAlike, isTrue, reason: '$r');
+      expect(L10n.english, isFalse, reason: 'set only while comparing');
+
+      L10n.english = true;
+      final (_, zhJob) = await failing(false, missing, missing);
+      L10n.english = true;
+      expect((await zhJob.run()).failedAlike, isTrue);
+      expect(L10n.english, isTrue);
+
+      // Also when the comparison itself fails inside.
+      final broken = ShadowJob(
+          frozen: job.frozen,
+          tape: ScriptTape(),
+          oldGen: null,
+          oldLayer: null,
+          xray: null,
+          staticLayer: _layers.s,
+          overrideLayer: _layers.o,
+          finalLayer: _layers.f,
+          english: false);
+      await broken.run();
+      expect(L10n.english, isTrue);
+    });
+  });
+}
+
+extension on GenInput {
+  GenInput copyWithRules(List<String> rules) => GenInput(
+        baseExtra: baseExtra,
+        nodes: nodes,
+        groups: groups,
+        prependRules: prependRules,
+        rules: rules,
+        appendRules: appendRules,
+        managed: managed,
+      );
 }
 
 

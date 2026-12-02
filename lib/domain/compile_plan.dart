@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:crypto/crypto.dart';
 import 'package:yaml/yaml.dart';
 
+import '../l10n/l10n.dart';
 import 'clash_profile.dart' show plain;
 import 'generator.dart';
 import 'member_ref.dart';
@@ -368,10 +369,19 @@ class FrozenOutcome {
 
 /// Compiles [f]: generation, overrides (scripts through [script]), the
 /// checks after overrides. [xray] as in [generateConfig].
+///
+/// [afterGenerate] runs right after generation, before the override layer
+/// (the shadow switches to the language the old path's outcome was
+/// settled in there).
 Future<FrozenOutcome> compileFrozen(FrozenCompile f,
-    {Map<int, XrayEndpoint>? xray, ScriptRunner? script, required String staticLayer, required String overrideLayer,
-    required String finalLayer}) async {
+    {Map<int, XrayEndpoint>? xray,
+    ScriptRunner? script,
+    required String staticLayer,
+    required String overrideLayer,
+    required String finalLayer,
+    void Function()? afterGenerate}) async {
   final gen = generateConfig(f.input, xrayEndpoints: xray);
+  afterGenerate?.call();
   if (!gen.ok) return FrozenOutcome.fail(staticLayer, gen.errors.map((e) => e.message).join('\n'), gen);
   final items = f.overrides;
   if (items.isEmpty) return FrozenOutcome.ok(gen);
@@ -773,7 +783,9 @@ class ShadowJob {
     required this.staticLayer,
     required this.overrideLayer,
     required this.finalLayer,
-  });
+    required this.english,
+    bool? outcomeEnglish,
+  }) : outcomeEnglish = outcomeEnglish ?? english;
   final FrozenCompile frozen;
   final ScriptTape tape;
   final GenResult? oldGen;
@@ -784,6 +796,18 @@ class ShadowJob {
   final Map<int, XrayEndpoint>? xray;
   final String staticLayer, overrideLayer, finalLayer;
 
+  /// The UI language (L10n.english) the old path generated in, frozen in
+  /// the same synchronous step as the input. A new isolate does not inherit
+  /// L10n, so the language travels as data.
+  final bool english;
+
+  /// The language when the old path settled its outcome (after the last
+  /// script call): an override or final-check error is worded in it. Equal
+  /// to [english] unless the language changed during the build.
+  final bool outcomeEnglish;
+
+  /// Compares in the frozen languages. On the calling isolate L10n.english
+  /// is set only while the comparison runs and is put back afterwards.
   Future<ShadowReport> run() => shadowCompare(
         frozen: frozen,
         tape: tape,
@@ -794,6 +818,8 @@ class ShadowJob {
         staticLayer: staticLayer,
         overrideLayer: overrideLayer,
         finalLayer: finalLayer,
+        english: english,
+        outcomeEnglish: outcomeEnglish,
       );
 
   /// [run] on another isolate. Never throws: a failure is the report's error.
@@ -805,6 +831,10 @@ class ShadowJob {
 /// [tape] from its first call. [oldGen], [oldLayer] and [oldError] are what
 /// the old path produced (null layer: it compiled). The independence check
 /// replays the tape again from its first call, in a session of its own.
+///
+/// [english] is the language generation ran in and [outcomeEnglish] the
+/// one the old outcome was worded in (null: the current L10n.english).
+/// L10n.english is set for the compiles and always put back.
 /// Never throws: a failure is [ShadowReport.error].
 Future<ShadowReport> shadowCompare({
   required FrozenCompile frozen,
@@ -817,14 +847,29 @@ Future<ShadowReport> shadowCompare({
   required String overrideLayer,
   required String finalLayer,
   ManagedSettings Function(ManagedSettings) perturb = perturbManaged,
+  bool? english,
+  bool? outcomeEnglish,
 }) async {
+  final callerEnglish = L10n.english;
+  final generateIn = english ?? callerEnglish;
+  final settleIn = outcomeEnglish ?? generateIn;
   var replayed = 0;
   try {
     Future<(FrozenOutcome, ReplaySession)> compile(FrozenCompile f, Map<int, XrayEndpoint>? x) async {
       final session = tape.session();
-      final out = await compileFrozen(f,
-          xray: x, script: session.runner, staticLayer: staticLayer, overrideLayer: overrideLayer, finalLayer: finalLayer);
-      return (out, session);
+      L10n.english = generateIn;
+      try {
+        final out = await compileFrozen(f,
+            xray: x,
+            script: session.runner,
+            staticLayer: staticLayer,
+            overrideLayer: overrideLayer,
+            finalLayer: finalLayer,
+            afterGenerate: () => L10n.english = settleIn);
+        return (out, session);
+      } finally {
+        L10n.english = callerEnglish;
+      }
     }
 
     final FrozenOutcome shadow;
