@@ -65,6 +65,13 @@ class ConfigApplier {
   /// The core stopped or this process lost track of it.
   void forgetServing() => _serving = null;
 
+  /// The last deployment attempt (also a dry run) and its evidence.
+  DeployAttempt? lastAttempt;
+
+  /// Number of attempts started; [DeployAttempt.seq] of the last one.
+  int get attemptSeq => _attemptSeq;
+  int _attemptSeq = 0;
+
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
 
@@ -106,73 +113,115 @@ class ConfigApplier {
           status: 'candidate',
         ));
 
-    // ⑨ apply. The previous deployment is captured before the core is
-    // touched: a failed switch comes back to exactly this (R1).
+    // ⑨ apply. The previous deployment and the core's current selections
+    // are captured before the core is touched: a failed switch comes back
+    // to exactly this (R1), with the user's latest choices (P1-02).
     final wasRunning = core.isRunning;
     final previous = wasRunning ? _serving : null;
-    final hash = sha256.convert(utf8.encode(yaml)).toString();
-    String? err;
-    if (wasRunning) {
-      err = await core.reload(yaml);
-    } else if (startRequest != null) {
-      err = await _startAndWait(startRequest(yaml));
-    } else {
+    final attempt = DeployAttempt(
+      seq: ++_attemptSeq,
+      rowId: rowId,
+      profileId: profileId,
+      previous: previous,
+      previousLive: previous == null ? null : await _captureLive(),
+    );
+    lastAttempt = attempt;
+    if (!wasRunning && startRequest == null) {
       // dry run: validated but not applied
       await _setStatus(rowId, 'validated');
       return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
     }
-
-    // ⑩ health check
+    final hash = sha256.convert(utf8.encode(yaml)).toString();
+    String? err;
     MihomoApi? api;
-    if (err == null) {
-      final ep = await core.endpoint();
-      if (ep == null) {
-        err = tr('控制端点不可用');
-      } else {
-        api = MihomoApi(ep);
-        // Desktop: the app's own proxy port too (Android serves through the VPN).
-        final port = Platform.isAndroid ? null : managed.mixedPort;
-        if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+    // From here any exception is a failure of this attempt with a possible
+    // side effect in the core: it is compensated, never thrown past.
+    attempt.phase = DeployPhase.coreChanging;
+    try {
+      err = wasRunning ? await core.reload(yaml) : await _startAndWait(startRequest!(yaml));
+      if (err == null) {
+        attempt.phase = DeployPhase.loaded;
+        // ⑩ health check
+        final ep = await core.endpoint();
+        if (ep == null) {
+          err = tr('控制端点不可用');
+        } else {
+          api = MihomoApi(ep);
+          // Desktop: the app's own proxy port too (Android serves through the VPN).
+          final port = Platform.isAndroid ? null : managed.mixedPort;
+          if (await _healthy(api, mixedPort: port)) {
+            attempt.phase = DeployPhase.healthy;
+          } else {
+            err = tr('内核启动后 5 秒内没有响应');
+          }
+        }
       }
+    } catch (e) {
+      err = '$e';
     }
 
-    // ⑪ commit or roll back
+    // ⑪ commit, or compensate and roll back
+    if (err == null) {
+      final deployment = Deployment(
+        rowId: rowId,
+        profileId: profileId,
+        contentHash: hash,
+        yaml: yaml,
+        nameByNodeId: Map.of(gen.nameByNodeId),
+      );
+      try {
+        await db.transaction(() async {
+          await (db.update(db.appliedConfigs)
+                ..where((c) => c.profileId.equals(profileId) & c.status.isIn(['active', 'last_good'])))
+              .write(const AppliedConfigsCompanion(status: Value('superseded')));
+          await _setStatus(rowId, 'last_good');
+        });
+        _serving = deployment;
+        attempt.deployment = deployment;
+        attempt.phase = DeployPhase.committed;
+      } catch (e) {
+        // The core serves the new config but it could not be recorded:
+        // the record and the core must not disagree (P1-01).
+        err = tr('记录配置失败：{0}', ['$e']);
+      }
+    }
     if (err != null) {
       api?.close();
       if (gen.xrayPlugin != null) xrayPorts.reset();
-      await _setStatus(rowId, 'failed', error: err);
-      RecoveryResult? recovery;
+      try {
+        await _setStatus(rowId, 'failed', error: err);
+      } catch (_) {
+        // The history row stays 'candidate'; the outcome still reports the failure.
+      }
       if (wasRunning) {
         // Whatever the core runs now is unproven until the restore is checked.
         _serving = null;
-        recovery = previous == null ? const RecoveryResult.noEvidence() : await restore(previous, managed: managed);
-      } else if (core.isRunning) {
-        // Cold start failed health check: never leave an unhealthy core running
-        // or load any stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态").
-        await core.stop();
+        attempt.recovery = previous == null
+            ? const RecoveryResult.noEvidence()
+            : await _restoreFor(attempt, previous, managed: managed);
+      } else {
+        // Cold start failed: never leave the new core running or load any
+        // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态").
+        try {
+          if (core.isRunning) await core.stop();
+        } catch (_) {}
         _serving = null;
+        attempt.phase = DeployPhase.stopped;
       }
       return ApplyOutcome.fail(tr('应用'), err,
-          gen: gen, warnings: warnings, scriptLogs: logs, recovery: recovery);
+          gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery);
     }
-    _serving = Deployment(rowId: rowId, profileId: profileId, contentHash: hash, yaml: yaml);
-    await db.transaction(() async {
-      await (db.update(db.appliedConfigs)
-            ..where((c) => c.profileId.equals(profileId) & c.status.isIn(['active', 'last_good'])))
-          .write(const AppliedConfigsCompanion(status: Value('superseded')));
-      await _setStatus(rowId, 'last_good');
-    });
     // The new config is already live and committed above (with x-mimox-select
     // applied inside the core). Synchronizing remaining selections via REST is
     // best-effort and retried once so a transient API error cannot throw past
     // the commit point and desync UI/DB from the running core.
     try {
-      for (var attempt = 0; attempt < 2; attempt++) {
+      for (var i = 0; i < 2; i++) {
         try {
           await restoreSelections(api!, profileId, gen);
           break;
         } catch (e) {
-          if (attempt == 0) {
+          if (i == 0) {
             await Future<void>.delayed(const Duration(milliseconds: 200));
             continue;
           }
@@ -239,41 +288,172 @@ class ConfigApplier {
       (db.update(db.appliedConfigs)..where((c) => c.id.equals(id)))
           .write(AppliedConfigsCompanion(status: Value(status), error: Value(error)));
 
+  /// The core's selections right now, or null when they cannot be read.
+  Future<LiveSelections?> _captureLive() async {
+    MihomoApi? api;
+    try {
+      final ep = await core.endpoint();
+      if (ep == null) return null;
+      api = MihomoApi(ep);
+      final groups = await api.groups().timeout(const Duration(seconds: 3));
+      return LiveSelections(
+        now: {for (final g in groups) if (g.isSelect && g.now != null) g.name: g.now!},
+        fixed: {for (final g in groups) if (g.isAuto) g.name: g.fixed},
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      api?.close();
+    }
+  }
+
+  /// Rolls back an attempt that was committed but then failed in its caller
+  /// (attaching the UI, the system proxy, the TUN): the previous deployment
+  /// and its selections come back and the history records the rollback.
+  Future<RecoveryResult> rollBack(DeployAttempt attempt, {ManagedSettings managed = const ManagedSettings()}) async {
+    final previous = attempt.previous;
+    if (previous == null) {
+      attempt.recovery = const RecoveryResult.noEvidence();
+      return attempt.recovery!;
+    }
+    _serving = null;
+    attempt.recovery = await _restoreFor(attempt, previous, managed: managed);
+    if (attempt.recovery!.restored) {
+      try {
+        await _setStatus(attempt.rowId, 'rolled_back');
+      } catch (_) {}
+    }
+    return attempt.recovery!;
+  }
+
+  Future<RecoveryResult> _restoreFor(DeployAttempt attempt, Deployment previous,
+      {ManagedSettings managed = const ManagedSettings()}) async {
+    attempt.phase = DeployPhase.rollingBack;
+    final r = await restore(previous, live: attempt.previousLive, managed: managed);
+    attempt.phase = r.restored ? DeployPhase.rolledBack : DeployPhase.rollbackFailed;
+    return r;
+  }
+
   /// Puts [target] — a deployment that was serving — back into the running
-  /// core and checks it with the same health check as any apply. Never
-  /// substitutes another stored config (runtime contract §4: "用数据库
+  /// core and checks it with the same health check as any apply, then puts
+  /// back the selections of [live] (the user's latest choices; the stored
+  /// ones when null) and verifies them against the core and the database.
+  /// Never substitutes another stored config (runtime contract §4: "用数据库
   /// 「最近一个成功配置」替代实际前态" is forbidden).
-  Future<RecoveryResult> restore(Deployment target, {ManagedSettings managed = const ManagedSettings()}) async {
+  Future<RecoveryResult> restore(Deployment target,
+      {LiveSelections? live, ManagedSettings managed = const ManagedSettings()}) async {
     if (!core.isRunning) {
       _serving = null;
       return RecoveryResult.failed(target, tr('内核已经停止'));
     }
     String? err;
+    MihomoApi? api;
     try {
       err = await core.reload(target.yaml);
+      if (err == null) {
+        final ep = await core.endpoint();
+        if (ep == null) {
+          err = tr('控制端点不可用');
+        } else {
+          api = MihomoApi(ep);
+          final port = Platform.isAndroid ? null : managed.mixedPort;
+          if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+        }
+      }
     } catch (e) {
       err = '$e';
     }
-    if (err == null) {
-      final ep = await core.endpoint();
-      if (ep == null) {
-        err = tr('控制端点不可用');
-      } else {
-        final api = MihomoApi(ep);
-        try {
-          final port = Platform.isAndroid ? null : managed.mixedPort;
-          if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
-        } finally {
-          api.close();
-        }
-      }
-    }
     if (err != null) {
+      api?.close();
       _serving = null;
       return RecoveryResult.failed(target, err);
     }
     _serving = target;
-    return RecoveryResult.restored(target);
+    List<String> issues;
+    try {
+      issues = await _restoreLiveSelections(api!, target, live);
+    } catch (e) {
+      issues = [tr('策略组选择无法核实：{0}', ['$e'])];
+    } finally {
+      api!.close();
+    }
+    // The target is the serving config again. Only a row not already
+    // marked as such is touched.
+    try {
+      await (db.update(db.appliedConfigs)
+            ..where((c) => c.id.equals(target.rowId) & c.status.isNotIn(['last_good'])))
+          .write(const AppliedConfigsCompanion(status: Value('last_good')));
+    } catch (_) {}
+    return RecoveryResult.restored(target, selectionIssues: issues);
+  }
+
+  /// Selects [live] (or the stored choices) in the restored core, then
+  /// reads the groups back. Returns the groups whose selection differs from
+  /// the wanted one, or from the database.
+  Future<List<String>> _restoreLiveSelections(MihomoApi api, Deployment target, LiveSelections? live) async {
+    final stored = await _storedNames(target);
+    final wantNow = live?.now ?? stored;
+    final wantFixed = live?.fixed;
+    var groups = {for (final g in await api.groups()) g.name: g};
+    for (final e in wantNow.entries) {
+      final g = groups[e.key];
+      if (g == null || !g.isSelect || g.now == e.value || !g.members.contains(e.value)) continue;
+      try {
+        await api.select(e.key, e.value);
+      } on MihomoApiException {
+        // Verified below.
+      }
+    }
+    if (wantFixed != null) {
+      for (final e in wantFixed.entries) {
+        final g = groups[e.key];
+        if (g == null || !g.isAuto || g.fixed == e.value) continue;
+        try {
+          if (e.value == null) {
+            await api.unfix(e.key);
+          } else {
+            await api.select(e.key, e.value!);
+          }
+        } on MihomoApiException {
+          // Verified below.
+        }
+      }
+    }
+    groups = {for (final g in await api.groups()) g.name: g};
+    final issues = <String>[];
+    for (final e in wantNow.entries) {
+      final g = groups[e.key];
+      if (g != null && g.isSelect && g.now != e.value) issues.add(e.key);
+    }
+    if (wantFixed != null) {
+      for (final e in wantFixed.entries) {
+        final g = groups[e.key];
+        if (g != null && g.isAuto && g.fixed != e.value) issues.add(e.key);
+      }
+    }
+    // The stored choices must agree with what the core now selects.
+    for (final e in stored.entries) {
+      final g = groups[e.key];
+      if (g == null || issues.contains(e.key)) continue;
+      final actual = g.isAuto ? g.fixed : g.now;
+      if (actual != e.value) issues.add(e.key);
+    }
+    return issues;
+  }
+
+  /// The stored choices of [target]'s profile as group → member name in
+  /// [target.yaml] (choices whose node is not in it are left out).
+  Future<Map<String, String>> _storedNames(Deployment target) async {
+    final out = <String, String>{};
+    for (final e in (await repo.selections(target.profileId)).entries) {
+      final name = switch (e.value) {
+        NodeRef(:final nodeId) => target.nameByNodeId[nodeId],
+        GroupRef(:final name) => name,
+        BuiltinRef(:final name) => name,
+      };
+      if (name != null) out[e.key] = name;
+    }
+    return out;
   }
 
   Future<String?> _startAndWait(StartRequest req) async {

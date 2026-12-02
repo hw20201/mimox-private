@@ -110,12 +110,12 @@ abstract class CoreController {
 
 /// Outcome of giving the system proxy back (`mimox-core sysproxy restore`).
 class SysProxyRelease {
-  const SysProxyRelease(this.outcome, {this.ours = const [], this.external = const []});
+  const SysProxyRelease(this.outcome, {this.ours = const [], this.external = const [], this.unknown = const []});
 
   static const nothing = SysProxyRelease('nothing');
   static const restored = SysProxyRelease('restored');
 
-  /// nothing | restored | original | kept_external | conflict
+  /// nothing | restored | original | kept_external | conflict | unknown_owner
   final String outcome;
 
   /// Registry values still holding MimoX's settings.
@@ -124,13 +124,21 @@ class SysProxyRelease {
   /// Registry values another program (or the user) changed.
   final List<String> external;
 
+  /// Registry values an old-format backup cannot attribute to anyone.
+  final List<String> unknown;
+
   bool get conflict => outcome == 'conflict';
+  bool get unknownOwner => outcome == 'unknown_owner';
   bool get keptExternal => outcome == 'kept_external';
+
+  /// Nothing was written and only the user can settle it (repair).
+  bool get needsDecision => conflict || unknownOwner;
 
   factory SysProxyRelease.fromJson(Map<String, Object?> j) => SysProxyRelease(
         '${j['outcome'] ?? 'nothing'}',
         ours: [for (final f in (j['ours'] as List? ?? const [])) '$f'],
         external: [for (final f in (j['external'] as List? ?? const [])) '$f'],
+        unknown: [for (final f in (j['unknown'] as List? ?? const [])) '$f'],
       );
 }
 

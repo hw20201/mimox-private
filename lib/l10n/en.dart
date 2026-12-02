@@ -1420,4 +1420,14 @@ const en = <String, String>{
   '暂不处理': 'Dismiss',
   '配置链式代理': 'Set chained proxy',
   '打开 DNS 设置': 'Open DNS settings',
+  // ---- M1 audit fixes
+  '记录配置失败：{0}': 'Could not record the configuration: {0}',
+  '策略组选择无法核实：{0}': 'Group selections could not be verified: {0}',
+  '策略组选择没有全部恢复：{0}': 'Not every group selection was restored: {0}',
+  '切换没有生效：{0}。原来的配置已恢复，但这些策略组的选择没有恢复：{1}': 'The switch did not take effect: {0}. The previous profile is back, but these group selections were not restored: {1}',
+  '系统代理没有确认恢复：{0}': 'Restoring the system proxy was not confirmed: {0}',
+  '旧版 MimoX 留下的系统代理备份无法证明现在的设置是谁写的，MimoX 没有改动它。请在首页选择恢复备份里的设置，或保留现在的设置': 'A system proxy backup from an older MimoX cannot prove who wrote the current settings, so MimoX left them alone. On the home page, restore the settings from the backup or keep the current ones',
+  '旧版备份无法证明 {0} 是 MimoX 写的，没有自动恢复': 'The old backup cannot prove MimoX wrote {0}; nothing was restored automatically',
+  '恢复备份里的设置': 'Restore the backed-up settings',
+  'TUN 没有确认停止：{0}': 'Stopping the TUN was not confirmed: {0}',
 };

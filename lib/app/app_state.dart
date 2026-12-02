@@ -143,6 +143,8 @@ class AppState extends ChangeNotifier {
       _onProxyRelease(await core.restoreStaleSystemProxy());
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
+      // A receipt may be left (unreadable, or the registry refused): not off.
+      if (core.supportsSystemProxy) _sysProxyUnsure = tr('系统代理没有确认恢复：{0}', ['$e']);
     }
     libraryId = await repo.libraryId();
     await refreshProfiles();
@@ -200,7 +202,7 @@ class AppState extends ChangeNotifier {
       _detach();
       // The core died or stopped: never leave the system proxy or TUN pointing at it.
       if (!core.isRunning) {
-        if (_sysProxyPort != null) unawaited(_syncSystemProxy());
+        if (_sysProxyTouched || _sysProxyUnsure != null) unawaited(_syncSystemProxy(release: true));
         if (tunStatus.running || tunStatus.proxify) unawaited(_stopTun());
       }
     }
@@ -280,51 +282,108 @@ class AppState extends ChangeNotifier {
   bool get systemProxyActive => _sysProxyPort != null;
   bool get supportsSystemProxy => core.supportsSystemProxy;
 
-  /// Makes the OS setting match "connected and the switch is on" (F-RUN-3).
-  Future<void> _syncSystemProxy() async {
-    if (!core.supportsSystemProxy) return;
-    final want = core.isRunning && settings.systemProxy ? settings.mixedPort : null;
-    if (want == _sysProxyPort) return;
-    try {
-      if (want == null) {
-        _onProxyRelease(await core.releaseSystemProxy());
-      } else {
-        await core.setSystemProxy(true, port: want);
-        // Setting adopts another program's values as the ones to restore.
-        sysProxyConflict = null;
-      }
-      _sysProxyPort = want;
-      _sysProxyProblem = null;
-    } catch (e) {
-      lastError = tr('系统代理：{0}', ['$e']);
-      _sysProxyProblem = lastError;
-      _notices.add(lastError!);
-    }
-    notifyListeners();
+  /// System proxy writes, one at a time: the receipt in the core has a
+  /// single writer (runtime contract §4), so two releases never race.
+  Future<void> _sysProxyTail = Future<void>.value();
+
+  Future<T> _sysProxySerial<T>(Future<T> Function() body) {
+    final run = _sysProxyTail.then((_) => body());
+    _sysProxyTail = run.then((_) {}, onError: (_) {});
+    return run;
   }
+
+  /// Makes the OS setting match "connected and the switch is on" (F-RUN-3).
+  /// [release] gives the proxy back even when MimoX does not think it holds
+  /// it: a Set that failed halfway can leave a receipt (and values) behind.
+  Future<void> _syncSystemProxy({bool release = false}) => _sysProxySerial(() async {
+        if (!core.supportsSystemProxy) return;
+        final want = core.isRunning && settings.systemProxy ? settings.mixedPort : null;
+        if (want == _sysProxyPort && _sysProxyUnsure == null && !(release && want == null)) return;
+        if (want == null) {
+          await _releaseSystemProxyNow();
+        } else {
+          try {
+            _sysProxyTouched = true;
+            await core.setSystemProxy(true, port: want);
+            // Setting adopts another program's values as the ones to restore.
+            sysProxyConflict = null;
+            _sysProxyPort = want;
+            _sysProxyProblem = null;
+            _sysProxyUnsure = null;
+          } catch (e) {
+            lastError = tr('系统代理：{0}', ['$e']);
+            _sysProxyProblem = lastError;
+            _notices.add(lastError!);
+            // Part of it may have been written: take back whatever the
+            // receipt proves is MimoX's. Until that is confirmed the
+            // state is unknown, not off.
+            _sysProxyPort = null;
+            _sysProxyUnsure = lastError;
+            await _releaseSystemProxyNow(keepProblem: true);
+          }
+        }
+        notifyListeners();
+      });
+
+  /// Gives the system proxy back through the core's receipt. Failing to
+  /// do so is reported as unknown, never as off.
+  Future<void> _releaseSystemProxyNow({bool keepProblem = false}) async {
+    try {
+      _onProxyRelease(await core.releaseSystemProxy());
+      _sysProxyPort = null;
+      _sysProxyUnsure = null;
+      _sysProxyTouched = false;
+      if (!keepProblem) _sysProxyProblem = null;
+    } catch (e) {
+      final why = tr('系统代理没有确认恢复：{0}', ['$e']);
+      _sysProxyUnsure = why;
+      lastError = why;
+      _notices.add(why);
+    }
+  }
+
+  /// Releases the system proxy before the core stops (disconnect, exit,
+  /// restoring a backup), whatever [_sysProxyPort] says.
+  Future<void> _releaseSystemProxy() => _sysProxySerial(() async {
+        if (!core.supportsSystemProxy) return;
+        await _releaseSystemProxyNow();
+        notifyListeners();
+      });
 
   /// Why the last system proxy change did not go through (runtime facts).
   String? _sysProxyProblem;
 
-  /// MimoX values and another program's values are mixed in the system
-  /// proxy settings: nothing was written; the user decides (R3).
+  /// A Set was started since the last confirmed release: MimoX values may
+  /// be in the system proxy even without [_sysProxyPort].
+  bool _sysProxyTouched = false;
+
+  /// Set when MimoX cannot prove whether its system proxy values are
+  /// still in place (a Set or a release that failed): the reason.
+  String? _sysProxyUnsure;
+
+  /// The system proxy needs the user's decision: MimoX values and another
+  /// program's are mixed, or an old backup cannot prove ownership.
+  /// Nothing was written (R3).
   SysProxyRelease? sysProxyConflict;
 
   void _onProxyRelease(SysProxyRelease r) {
-    sysProxyConflict = r.conflict ? r : null;
+    sysProxyConflict = r.needsDecision ? r : null;
     if (r.conflict) {
       _notices.add(tr('系统代理有一部分被其他程序改过，MimoX 没有改动它。请在首页选择恢复原来的设置，或保留现在的设置'));
+    } else if (r.unknownOwner) {
+      _notices.add(tr('旧版 MimoX 留下的系统代理备份无法证明现在的设置是谁写的，MimoX 没有改动它。请在首页选择恢复备份里的设置，或保留现在的设置'));
     } else if (r.keptExternal) {
       _notices.add(tr('系统代理已被其他程序修改，MimoX 保留了它的设置'));
     }
   }
 
   /// Settles [sysProxyConflict] (the user's explicit choice).
-  Future<void> repairSystemProxy({required bool restoreOriginal}) => _guard(() async {
+  Future<void> repairSystemProxy({required bool restoreOriginal}) => _guard(() => _sysProxySerial(() async {
         final r = await core.repairSystemProxy(restoreOriginal: restoreOriginal);
-        sysProxyConflict = r.conflict ? r : null;
+        sysProxyConflict = r.needsDecision ? r : null;
+        if (!r.needsDecision) _sysProxyUnsure = null;
         if (r.conflict) lastError = tr('系统代理在恢复时又被其他程序修改了，请再试一次');
-      });
+      }));
 
   Future<void> setSystemProxy(bool on) async {
     settings.systemProxy = on;
@@ -334,12 +393,7 @@ class AppState extends ChangeNotifier {
   /// App exit: restore the system proxy first, then stop the core.
   Future<void> shutdown() async {
     await _stopTun();
-    if (_sysProxyPort != null) {
-      try {
-        _onProxyRelease(await core.releaseSystemProxy());
-        _sysProxyPort = null;
-      } catch (_) {}
-    }
+    await _releaseSystemProxy();
     if (core.isRunning) await core.stop();
   }
 
@@ -560,7 +614,12 @@ class AppState extends ChangeNotifier {
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
       tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
-    } catch (_) {}
+    } catch (e) {
+      // The service did not confirm the stop: the capture may still be on.
+      lastError = tr('TUN 没有确认停止：{0}', ['$e']);
+      _captureProblem = (state: ResourceState.unknown, reason: lastError!);
+      _notices.add(lastError!);
+    }
   }
 
   /// What the service runs for the current choices: the TUN (with the
@@ -608,16 +667,14 @@ class AppState extends ChangeNotifier {
 
   Future<void> disconnect() => _guard(() async {
         // Restore first, so no app is left pointing at a port about to close.
-        if (_sysProxyPort != null) {
-          _onProxyRelease(await core.releaseSystemProxy());
-          _sysProxyPort = null;
-        }
+        // Always: a Set that failed halfway leaves no port but may leave values.
+        await _releaseSystemProxy();
         // The TUN first too: without the core it would cut every program off.
+        _captureProblem = null;
         await _stopTun();
         await core.stop();
         applier.forgetServing();
         lastRecovery = null;
-        _captureProblem = null;
         _detach();
         _dnsAdvisedNodeIds.clear();
       });
@@ -1342,7 +1399,8 @@ class AppState extends ChangeNotifier {
         final prevId = active?.id;
         final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
         final prevGen = gen;
-        final prevDeployment = applier.serving;
+        // Attempts made by this switch have a higher sequence number.
+        final seqBefore = applier.attemptSeq;
         Future<void> restoreSelection() async {
           if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
           if (prevId != null) await repo.setActive(prevId);
@@ -1370,16 +1428,20 @@ class AppState extends ChangeNotifier {
           ok = await _apply();
         } catch (_) {
           if (wasRunning) {
-            if (identical(gen, prevGen)) {
-              // The core was not switched: the previous selection still runs.
+            // Decide from the attempt's recorded phase whether the core was
+            // changed (P1-01), never from object identity.
+            final a = applier.lastAttempt;
+            final mine = a != null && a.seq > seqBefore ? a : null;
+            if (mine == null || !mine.coreTouched) {
+              // The core was not touched: the previous selection still runs.
               await restoreSelection();
-            } else if (prevDeployment != null && core.isRunning) {
-              // _apply switched the core and failed afterwards: put the exact
-              // previous deployment back and say whether that worked.
+            } else if (mine.phase == DeployPhase.committed) {
+              // The new deployment was committed and a later step failed:
+              // put the exact previous deployment and selections back.
               _recovering = true;
               notifyListeners();
               try {
-                lastRecovery = await applier.restore(prevDeployment, managed: settings.managed);
+                lastRecovery = await applier.rollBack(mine, managed: settings.managed);
               } finally {
                 _recovering = false;
               }
@@ -1387,10 +1449,18 @@ class AppState extends ChangeNotifier {
                 gen = prevGen;
                 await restoreSelection();
                 await _attach();
+              } else if (lastRecovery!.attempted) {
+                // What runs is unknown (runtime facts); the user's previous
+                // choice stays selected.
+                await restoreSelection();
               }
+              // Without evidence of what ran before, the new deployment
+              // (proven healthy) stays and the selection keeps matching it.
+            } else {
+              // ConfigApplier already compensated (rolled back or failed to).
+              lastRecovery = mine.recovery;
+              await restoreSelection();
             }
-            // Without evidence of what ran before, the new deployment (proven
-            // healthy by _apply) stays and the selection keeps matching it.
           }
           rethrow;
         }
@@ -1400,8 +1470,11 @@ class AppState extends ChangeNotifier {
           // the core runs is said separately (runtime facts).
           await restoreSelection();
           final r = lastRecovery;
-          if (r == null || r.restored) {
+          if (r == null || r.complete) {
             lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why]);
+          } else if (r.restored) {
+            lastError = tr('切换没有生效：{0}。原来的配置已恢复，但这些策略组的选择没有恢复：{1}',
+                [why, r.selectionIssues.join('；')]);
           } else if (!r.attempted) {
             lastError = tr('切换没有生效：{0}。无法确认内核现在运行的配置，建议断开后重新连接', [why]);
           } else {
@@ -1427,36 +1500,45 @@ class AppState extends ChangeNotifier {
       CoreState.starting => ResourceState.starting,
       CoreState.stopping => ResourceState.stopping,
       CoreState.running when lastRecovery?.attempted == true && !lastRecovery!.restored => ResourceState.unknown,
+      CoreState.running when applier.lastAttempt?.phase == DeployPhase.rollbackFailed => ResourceState.unknown,
       CoreState.running => ResourceState.on,
       _ => core.isRunning ? ResourceState.unknown : ResourceState.off,
     };
     final proxyWanted = core.supportsSystemProxy && settings.systemProxy && core.isRunning;
     final conflict = sysProxyConflict;
+    final unsure = _sysProxyUnsure;
     final systemProxy = conflict != null
         ? ResourceFact(
             requested: proxyWanted,
             observed: ResourceState.unknown,
-            reason: tr('MimoX 的设置（{0}）和其他程序的修改（{1}）混在一起，没有自动恢复',
-                [conflict.ours.join('、'), conflict.external.join('、')]),
+            reason: conflict.unknownOwner
+                ? tr('旧版备份无法证明 {0} 是 MimoX 写的，没有自动恢复', [conflict.unknown.join('、')])
+                : tr('MimoX 的设置（{0}）和其他程序的修改（{1}）混在一起，没有自动恢复',
+                    [conflict.ours.join('、'), conflict.external.join('、')]),
           )
-        : ResourceFact(
-            requested: proxyWanted,
-            observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
-            reason: proxyWanted && _sysProxyPort == null ? _sysProxyProblem : null,
-          );
+        : unsure != null
+            ? ResourceFact(requested: proxyWanted, observed: ResourceState.unknown, reason: unsure)
+            : ResourceFact(
+                requested: proxyWanted,
+                observed: _sysProxyPort != null ? ResourceState.on : ResourceState.off,
+                reason: proxyWanted && _sysProxyPort == null ? _sysProxyProblem : null,
+              );
     final captureWanted = _tunWanted && core.isRunning;
     final cp = _captureProblem;
     final captureOn = settings.desktopProxify && !settings.desktopTun
         ? (tunStatus.proxify || (tunStatus.running && tunStatus.only))
         : (tunStatus.running && !tunStatus.only);
+    // A stop the service did not confirm counts even when capture is no
+    // longer wanted: it may still be capturing.
+    final cpApplies = cp != null && (captureWanted || cp.state == ResourceState.unknown);
     final capture = ResourceFact(
       requested: captureWanted,
-      observed: cp != null && captureWanted
+      observed: cpApplies
           ? cp.state
           : (tunStatus.running || tunStatus.proxify)
               ? (captureOn || !captureWanted ? ResourceState.on : ResourceState.unknown)
               : ResourceState.off,
-      reason: captureWanted ? cp?.reason : null,
+      reason: cpApplies ? cp.reason : null,
     );
     return RuntimeFacts(
       core: coreState,
@@ -1840,12 +1922,7 @@ class AppState extends ChangeNotifier {
   /// Replaces everything with the backup. The core is stopped first.
   Future<void> restore(BackupContents c) => _guard(() async {
         repo.invalidateInFlight();
-        if (_sysProxyPort != null) {
-          try {
-            _onProxyRelease(await core.releaseSystemProxy());
-            _sysProxyPort = null;
-          } catch (_) {}
-        }
+        await _releaseSystemProxy();
         await _stopTun(force: true);
         if (core.isRunning) {
           await core.stop();

@@ -23,7 +23,11 @@ class RuntimeFactsPanel extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final m = Mimo.of(context);
+    final issues = f.recovery?.selectionIssues ?? const <String>[];
+    final legacy = s.sysProxyConflict?.unknownOwner ?? false;
     final core = switch (f.core) {
+      ResourceState.on when f.serving != null && issues.isNotEmpty =>
+        (tr('运行中'), m.fair, tr('策略组选择没有全部恢复：{0}', [issues.join('；')])),
       ResourceState.on when f.serving != null => (tr('运行中'), m.good, null),
       ResourceState.on => (tr('运行中，但无法确认是哪份配置'), m.fair, null),
       ResourceState.unknown => (tr('无法确认'), m.bad, f.recovery?.error),
@@ -62,7 +66,7 @@ class RuntimeFactsPanel extends StatelessWidget {
                   children: [
                     TextButton(
                       onPressed: s.busy ? null : () => s.repairSystemProxy(restoreOriginal: true),
-                      child: Text(tr('恢复原来的设置')),
+                      child: Text(legacy ? tr('恢复备份里的设置') : tr('恢复原来的设置')),
                     ),
                     TextButton(
                       onPressed: s.busy ? null : () => s.repairSystemProxy(restoreOriginal: false),
