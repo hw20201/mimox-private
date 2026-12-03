@@ -52,6 +52,13 @@ object CoreProtocol {
     const val KEY_SECRET = "secret"
     const val KEY_VERSION = "version"
 
+    // Session facts (M4-AND-01), read only: what a UI that attaches again
+    // inspects. Pushed with every state.
+    const val KEY_INSTANCE = "instance"     // String: this service object, new each time the service is created
+    const val KEY_GENERATION = "generation" // Int: bumped by every start and stop
+    const val KEY_AUTH = "auth"             // "granted" | "not_granted" | "revoked"; absent when not read
+    const val KEY_CORE_RUN = "core_run"     // Int: the generation whose core runs; -1 when none
+
     enum class State { IDLE, STARTING, RUNNING, STOPPING, ERROR }
 
     /** Per-app routing (SPEC §6.1). Allowed/disallowed must never be mixed. */

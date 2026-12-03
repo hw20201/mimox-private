@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 
+import 'android_session.dart';
 import 'core_controller.dart';
 import 'mihomo_api.dart';
 
@@ -20,10 +21,14 @@ class AndroidCore extends CoreController {
       _ => CoreState.idle,
     };
     _running = state == CoreState.running;
+    session.accept(AndroidSessionFacts.fromPush(m));
     return CoreStatus(state, error: m['error'] as String?);
   }).asBroadcastStream();
 
   bool _running = false;
+
+  /// The `:core` service's session facts from its pushes (M4-AND-01, read only).
+  final session = AndroidSessionView();
 
   @override
   Stream<CoreStatus> get status => _status;

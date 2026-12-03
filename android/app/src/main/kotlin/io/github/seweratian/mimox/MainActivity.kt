@@ -56,6 +56,10 @@ class MainActivity : FlutterActivity() {
                 "state" to d.getString(CoreProtocol.KEY_STATE),
                 "error" to d.getString(CoreProtocol.KEY_ERROR),
                 "secret" to d.getString(CoreProtocol.KEY_SECRET),
+                "instance" to d.getString(CoreProtocol.KEY_INSTANCE),
+                "generation" to d.getInt(CoreProtocol.KEY_GENERATION, -1).takeIf { it >= 0 },
+                "auth" to d.getString(CoreProtocol.KEY_AUTH),
+                "coreRun" to d.getInt(CoreProtocol.KEY_CORE_RUN, -2).takeIf { it >= -1 },
             )
             stateSink?.success(lastState)
         }

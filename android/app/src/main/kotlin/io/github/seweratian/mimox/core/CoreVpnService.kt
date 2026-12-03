@@ -103,6 +103,13 @@ class CoreVpnService : VpnService() {
     private var mtu = MTU
     private var state = State.IDLE
     private var runSeq = 0
+
+    /** Session facts (M4-AND-01). This service object, for the UI to tell a restart. */
+    private val instanceId = randomSecret().take(16)
+    /** The system revoked the VPN since the last start. */
+    private var revoked = false
+    /** The [runSeq] whose core runs; -1 when none. Set on [worker]. */
+    @Volatile private var coreRun = -1
     private var lastError: String? = null
     private var secret: String = ""
 
@@ -305,13 +312,16 @@ class CoreVpnService : VpnService() {
         activeNode = null
         ticks = 0
         notifiedRunning = false
+        revoked = false
         setState(State.STARTING)
         worker.execute {
             if (coreRunning) {
                 NativeCore.nativeStop()
                 coreRunning = false
+                coreRun = -1
             }
             val err = runCatching { startCore(o) }.getOrElse { it.message ?: it.toString() }
+            if (err == null) coreRun = seq
             main.post {
                 if (seq != runSeq) return@post
                 if (err == null) {
@@ -472,6 +482,7 @@ class CoreVpnService : VpnService() {
             if (coreRunning) {
                 NativeCore.nativeStop()
                 coreRunning = false
+                coreRun = -1
             }
             main.post {
                 if (seq != runSeq) return@post
@@ -499,6 +510,7 @@ class CoreVpnService : VpnService() {
 
     /** SPEC F-RUN-10: the user revoked the VPN or another VPN took over. */
     override fun onRevoke() {
+        revoked = true
         stop("VPN was revoked by the system or another VPN app")
     }
 
@@ -647,12 +659,22 @@ class CoreVpnService : VpnService() {
             putString(CoreProtocol.KEY_STATE, state.name)
             putString(CoreProtocol.KEY_ERROR, lastError)
             putString(CoreProtocol.KEY_SECRET, secret)
+            putString(CoreProtocol.KEY_INSTANCE, instanceId)
+            putInt(CoreProtocol.KEY_GENERATION, runSeq)
+            putInt(CoreProtocol.KEY_CORE_RUN, coreRun)
+            authorization()?.let { putString(CoreProtocol.KEY_AUTH, it) }
         }
         try {
             client.send(Message.obtain(null, CoreProtocol.MSG_STATE).apply { this.data = data })
         } catch (e: RemoteException) {
             clients -= client
         }
+    }
+
+    /** The VPN consent as the system reports it now; null when it could not be read. */
+    private fun authorization(): String? = when {
+        revoked -> "revoked"
+        else -> runCatching { if (VpnService.prepare(this) == null) "granted" else "not_granted" }.getOrNull()
     }
 
     // --- foreground notification ---
