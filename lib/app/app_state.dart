@@ -244,9 +244,9 @@ class AppState extends ChangeNotifier {
       // The core died or stopped: never leave the system proxy or TUN pointing at it.
       if (!core.isRunning) {
         if (_sysProxyTouched || _sysProxyUnsure != null) {
-          unawaited(_hostWrite('coreExited', () => _syncSystemProxy(release: true), now: true));
+          unawaited(_releaseNow('coreExited', () => _syncSystemProxy(release: true)));
         }
-        if (tunStatus.running || tunStatus.proxify) unawaited(_hostWrite('coreExited', _stopTun, now: true));
+        if (tunStatus.running || tunStatus.proxify) unawaited(_releaseNow('coreExited', _stopTun));
       }
     }
     notifyListeners();
@@ -456,10 +456,12 @@ class AppState extends ChangeNotifier {
         await _observeSystemProxyNow();
       }));
 
+  /// The switch in settings, written in the session's queue: by whichever
+  /// of the old path and the host owns the session at its turn.
   Future<void> setSystemProxy(bool on) async {
     if (sessionHostForeign != null) return _report(StateError(_foreignMessage));
     settings.systemProxy = on;
-    await _hostWrite('systemProxySwitch', _syncSystemProxy);
+    await _guard(_syncSystemProxy, label: 'systemProxySwitch');
   }
 
   /// App exit: what runs now ends first and nothing queued starts; then the
@@ -587,14 +589,34 @@ class AppState extends ChangeNotifier {
     // queued behind another one uses the host that one opened.
     final run = _guardTail.then((_) async {
       if (_host case final h? when h.accepting) return done.complete(true);
+      if (_closing || _disposed) return done.complete(false);
+      final opening = Completer<void>();
+      _opening = opening.future;
       try {
+        // The old path's releases already running end before the host reads
+        // back; their errors are their callers' (they wait, not report).
+        await Future.wait([for (final r in _oldPathReleases) r.then((_) {}, onError: (_) {})]);
         final h = await SessionHost.open(dataDir, _HostExecutor(this), lock: lock);
+        // The app quit or was disposed while the host opened: it is not
+        // installed; it gives the session back when it still can write.
+        if (_closing || _disposed) {
+          try {
+            await h.handBack();
+          } catch (_) {
+            await h.close();
+          }
+          return done.complete(false);
+        }
         _host = h;
         lastHandoff = h.handoffs.last;
         done.complete(true);
       } catch (e) {
         lastError = tr('单一宿主没有启用：{0}', ['$e']);
         done.complete(false);
+      } finally {
+        // Releases that waited go to the host when it was installed.
+        _opening = null;
+        opening.complete();
       }
       notifyListeners();
     });
@@ -718,17 +740,25 @@ class AppState extends ChangeNotifier {
   var _restoring = false;
   String get _restoredMessage => tr('资料已经恢复，恢复前点下的这个操作没有执行');
 
-  /// Writes outside [_guard] (the switch in settings, the core exiting): in
-  /// the host's loop while it owns the session; [now] for the releases that
-  /// cannot wait for its queue.
-  Future<void> _hostWrite(String label, Future<void> Function() body, {bool now = false}) {
-    if (!now && (_closing || _disposed)) return Future<void>.value();
+  /// The releases after the core exited, which cannot wait for a queue:
+  /// the host's emergency while it owns the session, otherwise at once on
+  /// the old path. While a host is being enabled they wait for it, then go
+  /// to whichever owns the session: the old path never releases after the
+  /// host took over.
+  Future<void> _releaseNow(String label, Future<void> Function() body) {
+    if (_opening case final o?) return o.then((_) => _releaseNow(label, body));
     final h = _host;
-    if (h == null || h.gone) return body();
-    if (now) return h.emergency(label, body);
-    if (_handingBack case final b?) return b.then((_) => _hostWrite(label, body));
-    return h.runInternal(label, body).catchError(_report);
+    if (h != null && !h.gone) return h.emergency(label, body);
+    final run = body();
+    _oldPathReleases.add(run);
+    return run.whenComplete(() => _oldPathReleases.remove(run));
   }
+
+  /// The old path's releases running now ([_releaseNow]).
+  final _oldPathReleases = <Future<void>>{};
+
+  /// Set while [enableSessionHost] opens a host.
+  Future<void>? _opening;
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
   /// when [start] is set, otherwise hot-reloads it if it is running.
