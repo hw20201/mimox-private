@@ -187,6 +187,7 @@ class AppState extends ChangeNotifier {
 
   void _onStatus(CoreStatus s) {
     status = s;
+    if (s.state == CoreState.running) _coreExitUnconfirmed = false;
     if (s.state == CoreState.error && s.error != null) lastError = s.error;
     if (s.state == CoreState.running && api == null && !busy) {
       // Started without this UI: the quick settings tile, at boot, or the
@@ -332,6 +333,8 @@ class AppState extends ChangeNotifier {
   /// do so is reported as unknown, never as off.
   Future<void> _releaseSystemProxyNow({bool keepProblem = false}) async {
     try {
+      // A receipt that proves nothing throws (SysProxyRelease.parse): the
+      // hold below is dropped only on a receipt.
       _onProxyRelease(await core.releaseSystemProxy());
       _sysProxyPort = null;
       _sysProxyUnsure = null;
@@ -422,7 +425,21 @@ class AppState extends ChangeNotifier {
   Future<void> shutdown() async {
     await _stopTun();
     await _releaseSystemProxy();
-    if (core.isRunning) await core.stop();
+    // Exit goes on even if the core did not confirm that it stopped.
+    if (core.isRunning) await _stopCore().catchError((Object e) => lastError = '$e');
+  }
+
+  /// Set when a stop could not confirm the core exited; cleared once a core
+  /// is seen running again. Until then the core is unknown, not off.
+  var _coreExitUnconfirmed = false;
+
+  Future<void> _stopCore() async {
+    try {
+      await core.stop();
+    } catch (_) {
+      _coreExitUnconfirmed = true;
+      rethrow;
+    }
   }
 
   // ---------------------------------------------------------------- run
@@ -487,7 +504,10 @@ class AppState extends ChangeNotifier {
     lastWarnings = out.warnings;
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
-      lastError = tr('{0}：{1}', [out.layer, out.error]);
+      lastError = [
+        tr('{0}：{1}', [out.layer, out.error]),
+        if (out.cleanupError != null) tr('清理：{0}', [out.cleanupError]),
+      ].join('\n');
       lastRecovery = out.recovery;
       return false;
     }
@@ -700,11 +720,15 @@ class AppState extends ChangeNotifier {
         // The TUN first too: without the core it would cut every program off.
         _captureProblem = null;
         await _stopTun();
-        await core.stop();
-        applier.forgetServing();
-        lastRecovery = null;
-        _detach();
-        _dnsAdvisedNodeIds.clear();
+        try {
+          await _stopCore();
+        } finally {
+          // The handles are gone either way; the error reaches lastError.
+          applier.forgetServing();
+          lastRecovery = null;
+          _detach();
+          _dnsAdvisedNodeIds.clear();
+        }
       });
 
   /// Re-applies the active profile if running (after any change that affects it).
@@ -1469,7 +1493,7 @@ class AppState extends ChangeNotifier {
               _recovering = true;
               notifyListeners();
               try {
-                lastRecovery = await applier.rollBack(mine, managed: settings.managed);
+                lastRecovery = await applier.rollBack(mine);
               } finally {
                 _recovering = false;
               }
@@ -1542,6 +1566,7 @@ class AppState extends ChangeNotifier {
       CoreState.stopping => ResourceState.stopping,
       CoreState.running when lastRecovery?.attempted == true && !lastRecovery!.restored => ResourceState.unknown,
       CoreState.running when applier.lastAttempt?.phase == DeployPhase.rollbackFailed => ResourceState.unknown,
+      _ when _coreExitUnconfirmed || applier.lastAttempt?.phase == DeployPhase.stopUnconfirmed => ResourceState.unknown,
       CoreState.running => ResourceState.on,
       _ => core.isRunning ? ResourceState.unknown : ResourceState.off,
     };
@@ -1985,7 +2010,7 @@ class AppState extends ChangeNotifier {
         await _releaseSystemProxy();
         await _stopTun(force: true);
         if (core.isRunning) {
-          await core.stop();
+          await _stopCore();
           _detach();
         }
         await ensureGeodata(mihomoHome(this));

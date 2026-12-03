@@ -215,13 +215,27 @@ class SysProxyRelease {
   /// Nothing was written and only the user can settle it (repair).
   bool get needsDecision => conflict || unknownOwner || unresolved;
 
-  factory SysProxyRelease.fromJson(Map<String, Object?> j) => SysProxyRelease(
-        '${j['outcome'] ?? 'nothing'}',
-        ours: [for (final f in (j['ours'] as List? ?? const [])) '$f'],
-        external: [for (final f in (j['external'] as List? ?? const [])) '$f'],
-        unknown: [for (final f in (j['unknown'] as List? ?? const [])) '$f'],
-        reason: '${j['reason'] ?? ''}',
-      );
+  static const _outcomes = {'nothing', 'restored', 'original', 'kept_external', 'conflict', 'unknown_owner', 'unresolved'};
+
+  /// The receipt in the output of `mimox-core sysproxy restore|repair`
+  /// (its JSON line), read once here. Output with no receipt, or one
+  /// without a known outcome, proves nothing: [FormatException], never a
+  /// default outcome.
+  factory SysProxyRelease.parse(String output) {
+    final line = const LineSplitter().convert(output).map((l) => l.trim()).where((l) => l.startsWith('{')).firstOrNull;
+    if (line == null) throw FormatException('no system proxy receipt in the core output', output);
+    final j = jsonDecode(line);
+    final outcome = j is Map ? j['outcome'] : null;
+    if (j is! Map || outcome is! String || !_outcomes.contains(outcome)) {
+      throw FormatException('system proxy receipt without a known outcome', line);
+    }
+    List<String> names(Object? v) => [for (final f in (v is List ? v : const [])) '$f'];
+    return SysProxyRelease(outcome,
+        ours: names(j['ours']),
+        external: names(j['external']),
+        unknown: names(j['unknown']),
+        reason: '${j['reason'] ?? ''}');
+  }
 }
 
 /// Script override through the core sandbox (SPEC §3.11).

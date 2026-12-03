@@ -56,6 +56,16 @@ class _ScriptedCore extends CoreController {
   /// Profiles whose cold start fails.
   final startErrors = <String, String>{};
 
+  /// A failed start still left a core process running (one that came up
+  /// after its start was given up on).
+  bool startLeavesRunning = false;
+
+  /// stop() throws this.
+  Object? stopThrows;
+
+  /// stop() returns without the core going away (exit not confirmed).
+  bool stopIgnored = false;
+
   @override
   Stream<CoreStatus> get status => _ctrl.stream;
   @override
@@ -67,6 +77,7 @@ class _ScriptedCore extends CoreController {
     targets.add('start:$tag');
     final err = startErrors[tag];
     if (err != null) {
+      if (startLeavesRunning) _running = true;
       scheduleMicrotask(
         () => _ctrl.add(CoreStatus(CoreState.error, error: err)),
       );
@@ -81,6 +92,11 @@ class _ScriptedCore extends CoreController {
   @override
   Future<void> stop() async {
     targets.add('stop');
+    if (stopThrows != null) {
+      _running = false; // like DesktopCore: the handle is dropped before the exit is awaited
+      throw stopThrows!;
+    }
+    if (stopIgnored) return;
     _running = false;
     loaded = null;
     _ctrl.add(CoreStatus.idle);
@@ -152,10 +168,21 @@ Future<HttpServer> _mockMihomo() async {
 }
 
 class _Fixture {
-  _Fixture(this.state, this.core, this.ids);
+  _Fixture(this.state, this.core, this.ids, this.proxyPort);
   final AppState state;
   final _ScriptedCore core;
   final Map<String, int> ids;
+
+  /// The app's proxy port the first deployments listen on.
+  final ServerSocket proxyPort;
+}
+
+/// A loopback port nothing listens on.
+Future<int> _closedPort() async {
+  final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final port = s.port;
+  await s.close();
+  return port;
 }
 
 Future<_Fixture> _open() async {
@@ -193,7 +220,7 @@ Future<_Fixture> _open() async {
   for (final t in ['A', 'B', 'C']) {
     ids[t] = await state.repo.createLocalProfile(t, _profile(t));
   }
-  return _Fixture(state, core, ids);
+  return _Fixture(state, core, ids, proxyPort);
 }
 
 /// A serving, and C has a "last good" row newer than A's (it ran later in
@@ -310,7 +337,8 @@ void main() {
     await s.setActive(f.ids['B']!);
     await s.connect();
 
-    expect(f.core.targets, ['start:B']);
+    // Never C; the failed start is stopped (round M1/M2 final audit item 2).
+    expect(f.core.targets, ['start:B', 'stop']);
     expect(s.running, isFalse);
     expect(s.runtimeFacts.outcome, SessionOutcome.idle);
     expect(s.runtimeFacts.serving, isNull);
@@ -378,4 +406,102 @@ void main() {
     expect(s.runtimeFacts.serving, isNull);
     expect(s.runtimeFacts.core, ResourceState.off);
   });
+
+  // M1/M2 final audit, item 1: the restore is checked on the bindings of
+  // the deployment it restores, not on the settings the failed one used.
+  group('rollback checked on the old deployment\'s own proxy port', () {
+    test('A listens on its port, B moves to a new port and fails to load: A restored and reported so', () async {
+      final f = await _open();
+      final aYaml = await _serveAWithNewerC(f);
+      f.state.settings.mixedPort = await _closedPort(); // B's port: nothing will listen there
+      f.core.reloadErrors['B'] = 'B is broken';
+
+      await f.state.setActive(f.ids['B']!);
+
+      expect(f.core.targets, ['reload:B', 'reload:A']);
+      expect(f.core.loaded, aYaml);
+      final facts = f.state.runtimeFacts;
+      expect(facts.recovery?.restored, isTrue, reason: 'A answers on its own port ${f.proxyPort.port}');
+      expect(facts.serving?.profileId, f.ids['A']);
+      expect(facts.outcome, SessionOutcome.active);
+      expect(f.state.lastError, contains('B is broken'));
+    });
+
+    test('A\'s port no longer listens: the restore is reported as failed, never as serving A', () async {
+      final f = await _open();
+      await _serveAWithNewerC(f);
+      f.state.settings.mixedPort = await _closedPort();
+      f.core.reloadErrors['B'] = 'B is broken';
+      await f.proxyPort.close(); // A's listener is gone
+
+      await f.state.setActive(f.ids['B']!);
+
+      final facts = f.state.runtimeFacts;
+      expect(facts.recovery?.restored, isFalse);
+      expect(facts.serving, isNull, reason: 'what runs is not proven');
+      expect(facts.outcome, isNot(SessionOutcome.active));
+    });
+  });
+
+  // M1/M2 final audit, item 2: a failed cold start keeps its error and the
+  // cleanup's, and is recorded as stopped only once the core is.
+  group('cold start failure', () {
+    Future<_Fixture> failingStart() async {
+      final f = await _open();
+      f.core.startErrors['A'] = 'A did not start';
+      await f.state.setActive(f.ids['A']!);
+      return f;
+    }
+
+    test('the core is stopped even when it never reported running, and recorded stopped', () async {
+      final f = await failingStart();
+      await f.state.connect();
+      expect(f.core.targets, ['start:A', 'stop'], reason: 'a start given up on can still come up');
+      expect(f.state.applier.lastAttempt?.phase, DeployPhase.stopped);
+      expect(f.state.lastError, contains('A did not start'));
+      expect(f.state.runtimeFacts.core, ResourceState.off);
+    });
+
+    test('stop throws: the start error and the cleanup error are both reported, never "stopped"', () async {
+      final f = await failingStart();
+      f.core
+        ..startLeavesRunning = true
+        ..stopThrows = StateError('stop broke');
+      await f.state.connect();
+      expect(f.state.applier.lastAttempt?.phase, DeployPhase.stopUnconfirmed);
+      expect(f.state.lastError, allOf(contains('A did not start'), contains('stop broke')));
+      expect(f.state.runtimeFacts.core, ResourceState.unknown);
+      expect(f.state.runtimeFacts.serving, isNull);
+    });
+
+    test('stop returns but the core still runs: exit not confirmed, never "stopped"', () async {
+      final f = await failingStart();
+      f.core
+        ..startLeavesRunning = true
+        ..stopIgnored = true;
+      await f.state.connect();
+      expect(f.state.applier.lastAttempt?.phase, DeployPhase.stopUnconfirmed);
+      expect(f.state.lastError, allOf(contains('A did not start'), contains('内核没有确认退出')));
+      expect(f.state.runtimeFacts.core, ResourceState.unknown);
+    });
+  });
+
+  test(
+    'disconnect whose stop cannot confirm the exit: handles dropped, error kept, core unknown until it runs again',
+    () async {
+      final f = await _open();
+      await f.state.setActive(f.ids['A']!);
+      await f.state.connect();
+      expect(f.state.runtimeFacts.core, ResourceState.on);
+      f.core.stopThrows = StateError('exit not seen');
+      await f.state.disconnect();
+      expect(f.state.lastError, contains('exit not seen'));
+      expect(f.state.runtimeFacts.serving, isNull);
+      expect(f.state.api, isNull);
+      expect(f.state.runtimeFacts.core, ResourceState.unknown, reason: 'never "off" without a confirmed exit');
+      f.core.stopThrows = null;
+      await f.state.connect();
+      expect(f.state.runtimeFacts.core, ResourceState.on);
+    },
+  );
 }
