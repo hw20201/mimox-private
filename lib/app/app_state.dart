@@ -1447,7 +1447,12 @@ class AppState extends ChangeNotifier {
                 ok = owns();
               }
             } finally {
-              if (!ok) {
+              if (!ok && settings.dnsYaml != value) {
+                // The user set the DNS while the trial deployed: the setting
+                // and what runs next are theirs. Nothing is put back, and
+                // the diagnosis owns nothing more.
+                own = null;
+              } else if (!ok) {
                 // Refused, without effect, unattached or thrown: the setting
                 // is the user's again, and so is what runs if a deployment
                 // with the trial setting was committed. When that fails too,

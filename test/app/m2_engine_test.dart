@@ -1490,6 +1490,111 @@ void main() {
           [how, how],
         );
       });
+
+      // ---------------------------------------------------------- round 7
+
+      /// D-socks fails on A; the probe finds UDP/53 hijacked and the guard
+      /// deploys the overseas DoH preset. That reload waits inside the core
+      /// until [during] has run (the user acting meanwhile); [refused]
+      /// reloads from the trial on are refused. What the diagnosis showed
+      /// and how many attempts it made are returned.
+      Future<({List<DnsAdvisory> advisories, List<String> notices, int attempts})> trialHeld({
+        required FutureOr<void> Function() during,
+        int refused = 0,
+      }) async {
+        final (advisories, notices) = shown();
+        answers.add(() async => 60); // would pass for a recovery if asked
+        final entered = Completer<void>(), go = Completer<void>();
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        final attempts = applier.attemptSeq;
+        core.beforeReload = () {
+          core.failReloads = refused;
+          entered.complete();
+          return go.future;
+        };
+        probed.complete();
+        await entered.future;
+        expect(f.state.settings.dnsYaml, contains(trialPsn), reason: 'the trial is deploying');
+        expect(f.state.busy, isTrue, reason: 'its _apply has not finished');
+        await during();
+        go.complete();
+        await t;
+        await Future<void>.delayed(Duration.zero);
+        return (advisories: advisories, notices: notices, attempts: applier.attemptSeq - attempts);
+      }
+
+      /// The user's values, each other than the setting before the trial.
+      final users = {
+        'a custom proxy-server-nameserver': mine,
+        'the mainland DoH preset': 'proxy-server-nameserver: [https://223.5.5.5/dns-query, https://doh.pub/dns-query]',
+        'a full DNS section': 'enable: true\nnameserver: [https://8.8.8.8/dns-query]',
+      };
+
+      for (final MapEntry(key: what, value: user) in users.entries) {
+        test('round 7, A and D: the user sets $what while the trial reloads: theirs, nothing put back', () async {
+          final rowA = applier.serving!.rowId;
+          final r = await trialHeld(during: () => f.state.settings.dnsYaml = user);
+          expect(f.state.settings.dnsYaml, user, reason: 'never put back to the snapshot');
+          expect(r.attempts, 1, reason: 'the trial only: no way back over the user\'s setting, no other preset');
+          expect(applier.serving?.rowId, isNot(rowA), reason: 'the trial deployed and is what runs');
+          expect(applier.serving?.yaml, core.loaded);
+          expect(
+            runningPsn(),
+            contains(trialPsn),
+            reason: 'as deployed; the user\'s setting applies on their next apply',
+          );
+          expect(dTests, 1, reason: 'no recovery test for a trial no longer owned');
+          expect(r.notices.where((n) => n.contains('DoH')), isEmpty, reason: 'not reported as fixed');
+          expect(r.advisories, isEmpty);
+        });
+      }
+
+      test('round 7, B: the trial reload is refused, nobody interferes: the setting and A come back', () async {
+        final rowA = applier.serving!.rowId;
+        final r = await trialHeld(during: () {}, refused: 1);
+        expect(f.state.settings.dnsYaml, isNull, reason: 'the setting before the trial');
+        expect(applier.serving?.rowId, rowA, reason: 'A restored');
+        expect(applier.serving?.yaml, core.loaded);
+        expect(runningPsn(), ['system'], reason: 'the setting and the core agree');
+        expect(r.attempts, 1, reason: 'A restored by the attempt: nothing to compensate');
+        expect(r.notices.where((n) => n.contains('DoH')), isEmpty);
+      });
+
+      test('round 7, B: the trial runs but does not recover, nobody interferes: the way back restores both', () async {
+        final (_, notices) = shown();
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        final attempts = applier.attemptSeq;
+        probed.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, isNull);
+        expect(runningPsn(), ['system']);
+        expect(applier.serving?.yaml, core.loaded);
+        expect(applier.attemptSeq - attempts, 2, reason: 'the trial and the way back');
+        expect(notices.where((n) => n.contains('DoH')), isEmpty);
+      });
+
+      test('round 7, C: the user sets the DNS while the refused trial reloads, A restored: theirs', () async {
+        final rowA = applier.serving!.rowId;
+        final r = await trialHeld(during: () => f.state.settings.dnsYaml = mine, refused: 1);
+        expect(f.state.settings.dnsYaml, mine);
+        expect(applier.serving?.rowId, rowA, reason: 'A, as the attempt restored it');
+        expect(runningPsn(), ['system']);
+        expect(r.attempts, 1, reason: 'no other preset, no compensation');
+        expect(r.notices.where((n) => n.contains('DoH')), isEmpty);
+        expect(r.advisories, isEmpty);
+      });
+
+      test('round 7, C: the same, and the restore of A refused too: unknown, theirs, nothing claimed', () async {
+        final r = await trialHeld(during: () => f.state.settings.dnsYaml = mine, refused: 2);
+        expect(f.state.settings.dnsYaml, mine);
+        expect(applier.serving, isNull, reason: 'what runs is unknown');
+        expect(r.attempts, 1, reason: 'no deployment over the user\'s setting, no other preset');
+        expect(dTests, 1);
+        expect(r.notices.where((n) => n.contains('DoH')), isEmpty, reason: 'not reported as recovered');
+        expect(r.advisories, isEmpty);
+      });
     });
 
     test('a failed rollback is reported with the failure, never dropped', () async {
