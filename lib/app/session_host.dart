@@ -668,22 +668,53 @@ class SessionHost {
   /// the next write is composed. When it cannot be written nothing is
   /// published and it throws; with [keep] its receipts are kept back and the
   /// host takes no new writes until a later write records them.
-  Future<void> _commit(
+  ///
+  /// When [guard] is given, it is checked before writing and immediately
+  /// before the atomic rename; if it returns false the write is aborted
+  /// without modifying the journal or publishing [handoff], and this returns
+  /// false. [onCommitted] runs synchronously right after the rename and
+  /// in-memory publish while no other event can interleave.
+  Future<bool> _commit(
     String point, {
     Map<String, Receipt> pending = const {},
     HandoffRecord? handoff,
     String? epoch,
     bool keep = false,
+    bool Function()? guard,
+    void Function()? onCommitted,
   }) {
     final run = _saveTail.then((_) async {
+      if (guard != null && !guard()) return false;
       final carried = Map.of(_unrecorded);
       try {
         final body = jsonEncode(_json({...carried, ...pending}, handoff, epoch ?? _epoch));
-        await lock.write(() async {
+        return await lock.write(() async {
           await journalFault?.call(point);
+          if (guard != null && !guard()) return false;
           final tmp = File('${_journal.path}.tmp');
           await tmp.writeAsString(body, flush: true);
-          await tmp.rename(_journal.path);
+          if (guard != null && !guard()) {
+            try {
+              await tmp.delete();
+            } catch (_) {}
+            return false;
+          }
+          // Synchronous rename after the final guard check keeps the disk
+          // publish and [onCommitted] in one isolate turn so no concurrent
+          // release or close can invalidate a published handoff record.
+          tmp.renameSync(_journal.path);
+          journalError = null;
+          if (epoch != null) _epoch = epoch;
+          if (handoff != null) _addHandoff(handoff);
+          for (final MapEntry(:key, :value) in carried.entries) {
+            if (identical(_unrecorded[key], value)) {
+              _unrecorded.remove(key);
+              _publish(key, value);
+            }
+          }
+          pending.forEach(_publish);
+          onCommitted?.call();
+          return true;
         });
       } catch (e) {
         if (keep) {
@@ -692,18 +723,8 @@ class SessionHost {
         }
         rethrow;
       }
-      journalError = null;
-      if (epoch != null) _epoch = epoch;
-      if (handoff != null) _addHandoff(handoff);
-      for (final MapEntry(:key, :value) in carried.entries) {
-        if (identical(_unrecorded[key], value)) {
-          _unrecorded.remove(key);
-          _publish(key, value);
-        }
-      }
-      pending.forEach(_publish);
     });
-    _saveTail = run.catchError((_) {});
+    _saveTail = run.then((_) {}, onError: (_) {});
     return run;
   }
 
@@ -1125,6 +1146,7 @@ class SessionHost {
         // A release came in while reading: read again after it.
         if (started != _releasesStarted) continue;
         if (err != null || !obs.verified) throw StateError('the resources could not be read back: ${err ?? obs}');
+        if (_unsettled != 0) throw StateError('unsettled requests remain: $_unsettled');
         final rec = HandoffRecord(
           at: _now,
           from: 'host:$instanceId',
@@ -1133,13 +1155,19 @@ class SessionHost {
           observed: obs,
           unsettled: _unsettled,
         );
-        await _commit('handoff', handoff: rec);
-        // A release came in while the record was written: the old path does
-        // not take over before it ends; the record is made again after it
-        // (the last record is the one that holds).
-        if (started != _releasesStarted) continue;
-        _emit('handback');
-        _stop();
+        // Only publish the handoff record if no release or close arrived before
+        // the atomic rename; stop in the same turn once it lands so a failed
+        // hand-back can never leave a verified `legacy` record behind.
+        final committed = await _commit(
+          'handoff',
+          handoff: rec,
+          guard: () => started == _releasesStarted && !_closing,
+          onCommitted: () {
+            _emit('handback');
+            _stop();
+          },
+        );
+        if (!committed) continue;
         return rec;
       }
     } catch (e) {
