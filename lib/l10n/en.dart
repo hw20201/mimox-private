@@ -1513,4 +1513,16 @@ const en = <String, String>{
   '停止内核失败：{0}': 'Stopping the core failed: {0}',
   '清理：{0}': 'Cleanup: {0}',
   '{0} 秒内没有完成': 'Not finished within {0} seconds',
+  '另一个 MimoX 窗口正在管理连接，这个窗口不会改动连接：{0}':
+      'Another MimoX window manages the connection; this window does not change it: {0}',
+  '单一宿主没有启用：{0}': 'The session host was not enabled: {0}',
+  '命令没有被接受：{0}': 'The command was not accepted: {0}',
+  '实验': 'Experimental',
+  '单一会话宿主（M3）': 'Single session host (M3)',
+  '另一个 MimoX 窗口正在管理连接': 'Another MimoX window manages the connection',
+  '；上次交接 {0} → {1}，第 {2} 代，部署 {3}，{4}': '; last handoff {0} → {1}, generation {2}, deployment {3}, {4}',
+  '资源已核对': 'resources verified',
+  '资源未能全部核对': 'not all resources verified',
+  '关闭：连接由原有路径管理': 'Off: the connection is managed by the existing path',
+  '由宿主 {0} 管理，第 {1} 代': 'Managed by host {0}, generation {1}',
 };

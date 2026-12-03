@@ -148,6 +148,10 @@ jobs:
             exit 1
           fi
           grep -i 'skip' "$RUNNER_TEMP/flutter-test.txt" || true
+      # M3-WIN-01: the app suites (R1-R3 and the M3 tests) again with the
+      # session host owning the session, as the switch in settings does.
+      - name: flutter test (session host on)
+        run: flutter test -r expanded --dart-define=MIMOX_M3_HOST=true test/app
 
   android-kotlin:
     name: Android Kotlin Compile

@@ -211,6 +211,8 @@ void main() {
     final f = await _open();
     f.next = () => _FakeProcess(firstLine: 'ERROR bad config')..exitsOnKill = false;
     await f.state.connect();
+    // The error status that arrives later does not replace the full message.
+    await pumpEventQueue();
     expect(f.state.applier.lastAttempt?.phase, DeployPhase.stopUnconfirmed);
     expect(f.state.lastError, allOf(contains('bad config'), contains('内核没有确认退出')));
     expect(f.procs.single.kills, 2, reason: 'READY failed and the cleanup: one exit confirmation, tried twice');

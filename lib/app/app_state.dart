@@ -43,6 +43,7 @@ import 'config_applier.dart';
 import 'geodata.dart';
 import 'rule_prefetch.dart';
 import 'runtime_facts.dart';
+import 'session_host.dart';
 import 'settings.dart';
 import '../l10n/l10n.dart';
 
@@ -73,10 +74,18 @@ class AppState extends ChangeNotifier {
     required CoreController core,
     required SharedPreferences prefs,
     required Directory dataDir,
+    bool? sessionHostSupported,
   }) async {
     final repo = ProfileRepo(db, dataDir, validator: core.validate);
     final settings = AppSettings(prefs);
     final s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
+    // `--dart-define=MIMOX_M3_HOST=true` runs a suite with the session host
+    // owning the session (M3-WIN-01), as the switch in settings would.
+    if (const bool.fromEnvironment('MIMOX_M3_HOST')) {
+      s.sessionHostSupportedOverride = true;
+      await settings.prefs.setBool('session.host', true);
+    }
+    if (sessionHostSupported != null) s.sessionHostSupportedOverride = sessionHostSupported;
     await s._init(checkUpdateNotice: false);
     return s;
   }
@@ -173,6 +182,8 @@ class AppState extends ChangeNotifier {
         } catch (_) {}
       }());
     }
+    // M3-WIN-01, off by default: the session host takes the session over.
+    if (settings.sessionHost) await enableSessionHost();
     if (checkUpdateNotice) {
       _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
       unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
@@ -192,7 +203,11 @@ class AppState extends ChangeNotifier {
 
   void _onStatus(CoreStatus s) {
     status = s;
-    if (s.state == CoreState.error && s.error != null) lastError = s.error;
+    // A failure the app already reported in full (with what it led to) is
+    // not replaced by the bare status that arrives after it.
+    if (s.state == CoreState.error && s.error != null && !(lastError?.contains(s.error!) ?? false)) {
+      lastError = s.error;
+    }
     if (s.state == CoreState.running && api == null && !busy) {
       // Started without this UI: the quick settings tile, at boot, or the
       // UI process was restarted after lightweight mode while `:core` kept
@@ -209,8 +224,10 @@ class AppState extends ChangeNotifier {
       _detach();
       // The core died or stopped: never leave the system proxy or TUN pointing at it.
       if (!core.isRunning) {
-        if (_sysProxyTouched || _sysProxyUnsure != null) unawaited(_syncSystemProxy(release: true));
-        if (tunStatus.running || tunStatus.proxify) unawaited(_stopTun());
+        if (_sysProxyTouched || _sysProxyUnsure != null) {
+          unawaited(_hostWrite('coreExited', () => _syncSystemProxy(release: true), now: true));
+        }
+        if (tunStatus.running || tunStatus.proxify) unawaited(_hostWrite('coreExited', _stopTun, now: true));
       }
     }
     notifyListeners();
@@ -422,40 +439,202 @@ class AppState extends ChangeNotifier {
 
   Future<void> setSystemProxy(bool on) async {
     settings.systemProxy = on;
-    await _syncSystemProxy();
+    await _hostWrite('systemProxySwitch', _syncSystemProxy);
   }
 
   /// App exit: restore the system proxy first, then stop the core.
-  Future<void> shutdown() async {
-    await _stopTun();
-    await _releaseSystemProxy();
-    // Exit goes on even if the core did not confirm that it stopped.
-    if (core.isRunning || core.exitUnconfirmed) await core.stop().catchError((Object e) => lastError = '$e');
-  }
+  Future<void> shutdown() => _hostWrite('shutdown', now: true, () async {
+        await _stopTun();
+        await _releaseSystemProxy();
+        // Exit goes on even if the core did not confirm that it stopped.
+        if (core.isRunning || core.exitUnconfirmed) await core.stop().catchError((Object e) => lastError = '$e');
+      });
 
   // ---------------------------------------------------------------- run
 
   Future<void> _guardTail = Future<void>.value();
   var _guardDepth = 0;
 
-  Future<void> _guard(Future<void> Function() body) {
-    final run = _guardTail.then((_) async {
-      _guardDepth++;
-      busy = true;
-      lastError = null;
-      notifyListeners();
-      try {
-        await body();
-      } catch (e) {
-        lastError = e is StateError ? e.message : '$e';
-      } finally {
-        _guardDepth--;
-        busy = _guardDepth > 0;
-        notifyListeners();
-      }
-    });
+  /// One write of the session, after the ones before it: in the old path's
+  /// queue, or in the session host's loop while the host owns the session
+  /// (M3-WIN-01), never in both.
+  Future<void> _guard(Future<void> Function() body, {String label = 'app'}) =>
+      _route(body, (h) => h.runInternal(label, () => _guarded(body)));
+
+  /// Runs [body] on the old path, or [hosted] while the host owns the
+  /// session. Decided when it is its turn: a write queued on the old path
+  /// before the host took over goes to the host.
+  Future<void> _route(Future<void> Function() body, Future<void> Function(SessionHost) hosted) {
+    if (_handingBack case final h?) return h.then((_) => _route(body, hosted));
+    if (_host case final h? when h.accepting) return hosted(h);
+    if (sessionHostForeign != null) return _guarded(() async => throw StateError(_foreignMessage));
+    final run = _guardTail.then((_) => switch (_host) {
+          final h? when h.accepting => hosted(h),
+          _ => _guarded(body),
+        });
     _guardTail = run.catchError((_) {});
     return run;
+  }
+
+  Future<void> _guarded(Future<void> Function() body) async {
+    _guardDepth++;
+    busy = true;
+    lastError = null;
+    notifyListeners();
+    try {
+      await body();
+    } catch (e) {
+      lastError = e is StateError ? e.message : '$e';
+    } finally {
+      _guardDepth--;
+      busy = _guardDepth > 0;
+      notifyListeners();
+    }
+  }
+
+  // ---------------------------------------------------------------- session host (M3-WIN-01)
+
+  /// The single session host, while it owns the session; null on the old path.
+  SessionHost? get sessionHost => _host;
+  SessionHost? _host;
+
+  /// Set while the host gives the session back: writes wait for the old path.
+  Future<void>? _handingBack;
+
+  /// Another MimoX process owns this data directory's session: this one
+  /// writes nothing (AlreadyOwned).
+  String? sessionHostForeign;
+  String get _foreignMessage => tr('另一个 MimoX 窗口正在管理连接，这个窗口不会改动连接：{0}', [sessionHostForeign ?? '']);
+
+  /// The host's handoff of the last enable / disable.
+  HandoffRecord? lastHandoff;
+
+  /// Tests: pretend the host is (not) supported here. Off by default: the
+  /// first slice is the Windows ordinary proxy.
+  @visibleForTesting
+  bool? sessionHostSupportedOverride;
+
+  bool get sessionHostSupported => sessionHostSupportedOverride ?? (Platform.isWindows && !demoMode);
+
+  /// This UI as a client of the host.
+  final _clientId = 'ui-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
+  var _requestSeq = 0;
+  Future<void> _submitTail = Future<void>.value();
+
+  /// Hands the session to the host: after the old path's queue has run
+  /// out, the host takes the lock, recovers its journal and reads the
+  /// resources back. False (and [lastError]) when it could not.
+  Future<bool> enableSessionHost() async {
+    if (_handingBack case final b?) await b;
+    if (_host case final h? when h.accepting) return true;
+    if (!sessionHostSupported) return false;
+    final done = Completer<bool>();
+    // In the old queue: nothing of the old path runs while the host opens.
+    final run = _guardTail.then((_) async {
+      try {
+        final h = await SessionHost.open(dataDir, _HostExecutor(this));
+        _host = h;
+        sessionHostForeign = null;
+        lastHandoff = h.handoffs.last;
+        done.complete(true);
+      } on AlreadyOwned catch (e) {
+        sessionHostForeign = e.detail;
+        lastError = _foreignMessage;
+        done.complete(false);
+      } catch (e) {
+        lastError = tr('单一宿主没有启用：{0}', ['$e']);
+        done.complete(false);
+      }
+      notifyListeners();
+    });
+    _guardTail = run.catchError((_) {});
+    return done.future;
+  }
+
+  /// Gives the session back to the old path: the host stops taking writes,
+  /// finishes what it accepted, reads the resources back and records it.
+  Future<HandoffRecord?> disableSessionHost() async {
+    final h = _host;
+    if (h == null || !h.accepting) return null;
+    final back = Completer<void>();
+    _handingBack = back.future;
+    try {
+      return lastHandoff = await h.handBack();
+    } finally {
+      _host = null;
+      _handingBack = null;
+      back.complete();
+      notifyListeners();
+    }
+  }
+
+  /// The switch in settings: kept, and applied now.
+  Future<void> setSessionHost(bool on) async {
+    settings.sessionHost = on;
+    if (on) {
+      await enableSessionHost();
+    } else {
+      await disableSessionHost();
+    }
+  }
+
+  /// A user command through the host: submitted, then awaited to its end.
+  /// Refused because the host is giving the session back, it runs on the
+  /// old path afterwards (the click is not lost).
+  ///
+  /// This window's clicks are submitted one after another, in click order,
+  /// each against the generation it reads just before: the window shows the
+  /// current state, so a click overtaken by one of the app's own writes is
+  /// submitted again as a new request (clients outside the window keep the
+  /// generation they read).
+  Future<void> _submit(SessionHost h, HostCommand c, Map<String, Object?> payload, Future<void> Function() body) async {
+    final submitted = _submitTail.then((_) async {
+      SubmitReply reply;
+      var tries = 0;
+      do {
+        final s = h.inspect();
+        reply = await h.submit(Envelope(
+          clientId: _clientId,
+          requestId: '${++_requestSeq}',
+          catalogEpoch: s.catalogEpoch,
+          expectedGeneration: s.generation,
+          command: c.wire,
+          payload: payload,
+        ));
+      } while (reply is Rejected && reply.code == RejectCode.staleGeneration && ++tries < 3);
+      return reply;
+    });
+    _submitTail = submitted.then((_) {}, onError: (_) {});
+    final reply = await submitted;
+    switch (reply) {
+      case Accepted(:final receipt):
+        try {
+          await h.settled(receipt);
+        } catch (e) {
+          lastError = '$e';
+        }
+      case Rejected(code: RejectCode.notOwner):
+        return _command(c, payload, body);
+      case Rejected r:
+        lastError = tr('命令没有被接受：{0}', ['$r']);
+    }
+    notifyListeners();
+  }
+
+  /// The user command [c]: submitted to the host while it owns the session
+  /// (with a receipt), otherwise [body] in the old queue.
+  Future<void> _command(HostCommand c, Map<String, Object?> payload, Future<void> Function() body) =>
+      _route(body, (h) => _submit(h, c, payload, body));
+
+  /// Writes outside [_guard] (the switch in settings, the core exiting,
+  /// quitting): in the host's loop while it owns the session; [now] for the
+  /// releases that cannot wait for its queue.
+  Future<T> _hostWrite<T>(String label, Future<T> Function() body, {bool now = false}) {
+    final h = _host;
+    if (h == null || h.gone) return body();
+    if (now) return h.emergency(label, body);
+    if (_handingBack case final b?) return b.then((_) => _hostWrite(label, body));
+    return h.runInternal(label, body);
   }
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
@@ -516,16 +695,18 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  Future<void> connect() => _guard(() async {
-        await _apply(start: true);
-        if (core.isRunning) {
-          connectedSince = DateTime.now();
-          // Through the core's own port: GitHub may not be reachable directly.
-          unawaited(updates.checkAfterConnect(settings.mixedPort));
-        } else if (lastError != null) {
-          _notices.add(lastError!);
-        }
-      });
+  Future<void> connect() => _command(HostCommand.connect, const {}, _connectNow);
+
+  Future<void> _connectNow() async {
+    await _apply(start: true);
+    if (core.isRunning) {
+      connectedSince = DateTime.now();
+      // Through the core's own port: GitHub may not be reachable directly.
+      unawaited(updates.checkAfterConnect(settings.mixedPort));
+    } else if (lastError != null) {
+      _notices.add(lastError!);
+    }
+  }
 
   /// In-app updates from GitHub Releases.
   late final updates = UpdateController(settings.prefs);
@@ -708,28 +889,30 @@ class AppState extends ChangeNotifier {
   /// When the current connection started (the advanced dashboard's uptime).
   DateTime? connectedSince;
 
-  Future<void> disconnect() => _guard(() async {
-        // Restore first, so no app is left pointing at a port about to close.
-        // Always: a Set that failed halfway leaves no port but may leave values.
-        await _releaseSystemProxy();
-        // The TUN first too: without the core it would cut every program off.
-        _captureProblem = null;
-        await _stopTun();
-        try {
-          await core.stop();
-        } finally {
-          // The app lets go of what served either way; a core whose exit is
-          // not seen keeps its process (exitUnconfirmed) for the retry, and
-          // the error reaches lastError.
-          applier.forgetServing();
-          lastRecovery = null;
-          _detach();
-          _dnsAdvisedNodeIds.clear();
-        }
-      });
+  Future<void> disconnect() => _command(HostCommand.disconnect, const {}, _disconnectNow);
+
+  Future<void> _disconnectNow() async {
+    // Restore first, so no app is left pointing at a port about to close.
+    // Always: a Set that failed halfway leaves no port but may leave values.
+    await _releaseSystemProxy();
+    // The TUN first too: without the core it would cut every program off.
+    _captureProblem = null;
+    await _stopTun();
+    try {
+      await core.stop();
+    } finally {
+      // The app lets go of what served either way; a core whose exit is
+      // not seen keeps its process (exitUnconfirmed) for the retry, and
+      // the error reaches lastError.
+      applier.forgetServing();
+      lastRecovery = null;
+      _detach();
+      _dnsAdvisedNodeIds.clear();
+    }
+  }
 
   /// Re-applies the active profile if running (after any change that affects it).
-  Future<void> reapply() => _guard(_apply);
+  Future<void> reapply() => _guard(_apply, label: 'reload');
 
   /// Attaches to a core that is already running without reloading mihomo.
   Future<void> _attachRunning() => _guard(() async {
@@ -1614,7 +1797,10 @@ class AppState extends ChangeNotifier {
   /// docs/M3.3.md R6: run a single own node (library rules, only this node).
   Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
 
-  Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
+  Future<void> _switchTo(int id, {required int? solo}) => _command(
+      HostCommand.switchProfile, {'profileId': id, 'solo': solo}, () => _switchNow(id, solo: solo));
+
+  Future<void> _switchNow(int id, {required int? solo}) => (() async {
         // What runs now, to come back to if the new choice cannot run
         // (review 0.7.5 #2, M1-WIN-01): the selection the user had, and the
         // exact deployment the core was serving — never another stored row.
@@ -1706,7 +1892,7 @@ class AppState extends ChangeNotifier {
                 [why, r.error ?? '']);
           }
         }
-      });
+      })();
 
   /// A failed switch is putting the previous deployment back.
   bool _recovering = false;
@@ -2191,6 +2377,8 @@ class AppState extends ChangeNotifier {
         await ensureGeodata(mihomoHome(this));
         await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
         repo.invalidateInFlight();
+        // Requests made before the restore can no longer act (§2 catalogEpoch).
+        await _host?.rotateEpoch();
         if (core is AndroidCore) {
           await (core as AndroidCore).clearSnapshot();
         }
@@ -2299,6 +2487,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    unawaited(_host?.close());
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
@@ -2309,5 +2498,44 @@ class AppState extends ChangeNotifier {
     core.dispose();
     db.close();
     super.dispose();
+  }
+}
+
+/// What the session host runs and reads: the existing code paths.
+class _HostExecutor implements SessionExecutor {
+  _HostExecutor(this.s);
+  final AppState s;
+
+  @override
+  Future<String?> unavailable(HostCommand command, Map<String, Object?> payload) async {
+    if (command != HostCommand.switchProfile) return null;
+    final id = payload['profileId']! as int;
+    final row = await (s.db.select(s.db.profiles)..where((p) => p.id.equals(id))).getSingleOrNull();
+    return row == null ? 'no profile $id' : null;
+  }
+
+  @override
+  Future<String?> execute(HostCommand command, Map<String, Object?> payload) async {
+    await s._guarded(switch (command) {
+      HostCommand.connect => s._connectNow,
+      HostCommand.disconnect => s._disconnectNow,
+      HostCommand.reload => () async => s._apply(),
+      HostCommand.switchProfile => () => s._switchNow(payload['profileId']! as int, solo: payload['solo'] as int?),
+    });
+    return s.lastError;
+  }
+
+  @override
+  Future<HostObservation> observe() async {
+    // The OS is read again, after the writes of the step before.
+    await s._sysProxySerial(s._observeSystemProxyNow);
+    final f = s.runtimeFacts;
+    final d = f.serving;
+    return HostObservation(
+      core: f.core.name,
+      deploymentId: d == null ? null : '${d.rowId}:${d.contentHash}',
+      systemProxy: f.systemProxy.observed.name,
+      osProxyOwner: s.sysProxyObserved?.owner.name,
+    );
   }
 }

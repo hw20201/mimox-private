@@ -162,6 +162,11 @@ class AppSettings extends ChangeNotifier {
   bool get systemProxy => _get('desktop.sysProxy', true);
   set systemProxy(bool v) => _set('desktop.sysProxy', v);
 
+  /// M3-WIN-01: connect, switch, reload and disconnect go through the single
+  /// session host. Off by default until it is verified on Windows.
+  bool get sessionHost => _get('session.host', false);
+  set sessionHost(bool v) => _set('session.host', v);
+
   /// Desktop TUN through mimox-svc (M5, SPEC §6.5.6): all programs, plus
   /// per-program rules (§6.5.7). Off by default.
   bool get desktopTun => _get('desktop.tun', false);

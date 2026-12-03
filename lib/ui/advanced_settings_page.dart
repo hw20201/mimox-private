@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../app/app_state.dart';
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../l10n/l10n.dart';
@@ -541,9 +542,44 @@ class AdvancedSettingsPage extends ConsumerWidget {
               ),
             ],
           ),
+          if (s.sessionHostSupported)
+            SettingsGroup(
+              title: tr('实验'),
+              children: [
+                SwitchListTile(
+                  secondary: icon(Icons.account_tree_rounded, Mimo.cyan),
+                  title: Text(tr('单一会话宿主（M3）')),
+                  subtitle: Text(_sessionHostLine(s)),
+                  value: s.sessionHost != null,
+                  onChanged: (v) async {
+                    await s.setSessionHost(v);
+                    if (context.mounted && s.lastError != null) snack(context, s.lastError!);
+                  },
+                ),
+              ],
+            ),
         ],
       ),
     );
+  }
+
+  /// Who writes the session now, and the last handoff.
+  static String _sessionHostLine(AppState s) {
+    if (s.sessionHostForeign != null) return tr('另一个 MimoX 窗口正在管理连接');
+    final h = s.lastHandoff;
+    final last = h == null
+        ? ''
+        : tr('；上次交接 {0} → {1}，第 {2} 代，部署 {3}，{4}', [
+            h.from,
+            h.to,
+            '${h.generation}',
+            h.deploymentId ?? '-',
+            h.verified ? tr('资源已核对') : tr('资源未能全部核对'),
+          ]);
+    final host = s.sessionHost;
+    if (host == null) return tr('关闭：连接由原有路径管理') + last;
+    final snap = host.inspect();
+    return tr('由宿主 {0} 管理，第 {1} 代', [snap.instanceId, '${snap.generation}']) + last;
   }
 
   Widget _tile(
