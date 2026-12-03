@@ -166,21 +166,51 @@ Future<XrayTrial> tryOnXray(
       }
     }
     // Read again after the tests and the re-apply: the last deployment
-    // confirmed decides. Samples are only kept when the final deployment
-    // still runs that node on the measured backend (and for mihomo samples,
-    // on the same deployment row); otherwise stale samples are discarded.
+    // confirmed decides. When a follow-up deploy changed the deployment row,
+    // kept Xray nodes keep engineAutoXray (their effective engine) and are
+    // retested on `last` (discarding the old row's sample if the retest fails
+    // or the deployment changes again).
     final last = serving();
     bool sameNodeConfig(Deployment a, Deployment b, int id) =>
         a.configKeyByNodeId[id] == b.configKeyByNodeId[id];
+    final retestXray = <String>[];
     for (final MapEntry(key: name, value: d) in kept.entries) {
       final node = cands[name]!;
-      if (last != null && last.xrayNodeIds.contains(node.id) && sameNodeConfig(trial!, last, node.id)) {
-        onXray[name] = d;
+      if (last != null && last.xrayNodeIds.contains(node.id)) {
+        if (last.rowId == trial!.rowId && sameNodeConfig(trial, last, node.id)) {
+          onXray[name] = d;
+        } else {
+          retestXray.add(name);
+        }
       } else {
         await setEngine(node.id, engineAuto);
         if (last == null) {
           unknown.add(name);
         } else {
+          stale.add(name);
+        }
+      }
+    }
+    if (retestXray.isNotEmpty) {
+      final fresh = await Future.wait([for (final name in retestXray) delay(name)]);
+      final after = serving();
+      for (final (i, name) in retestXray.indexed) {
+        final node = cands[name]!;
+        final d = fresh[i];
+        if (after == null) {
+          await setEngine(node.id, engineAuto);
+          unknown.add(name);
+        } else if (!after.xrayNodeIds.contains(node.id)) {
+          await setEngine(node.id, engineAuto);
+          stale.add(name);
+        } else if (after.rowId == last!.rowId &&
+            sameNodeConfig(last, after, node.id) &&
+            d != null &&
+            d > 0) {
+          onXray[name] = d;
+        } else {
+          // Discard the old row's Xray sample without reverting the effective
+          // engineAutoXray choice because `after` still runs the node on Xray.
           stale.add(name);
         }
       }

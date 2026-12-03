@@ -1032,6 +1032,59 @@ void main() {
         expect(t.onXray, isEmpty);
         expect(t.unknown, isEmpty);
       });
+
+      test('P2-1: deployment row change retests kept Xray node on new row and keeps effective engineAutoXray',
+          () async {
+        // Trial (row 2) runs R (70ms) and K (fails) on Xray; deploy #2 (row 3)
+        // reverts K and keeps R on Xray. Retest on row 3 returns fresh 115ms.
+        var applies = 0;
+        var rAsks = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {r, k}) : dep(3, {r});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async {
+            if (name != 'R-reality') return null;
+            return ++rAsks == 1 ? 70 : 115;
+          },
+        );
+        expect(applies, 2);
+        expect(rAsks, 2, reason: 'R retested on row 3 instead of keeping stale row-2 sample');
+        expect(t.onXray, {'R-reality': 115}, reason: 'fresh row-3 sample recorded, not old 70ms');
+        expect(t.stale, isEmpty);
+        expect(engines, {r: engineAutoXray, k: engineAuto});
+      });
+
+      test('P2-1: deployment row change where retest fails discards old Xray sample while keeping effective engineAutoXray',
+          () async {
+        var applies = 0;
+        var rAsks = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {r, k}) : dep(3, {r});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async {
+            if (name != 'R-reality') return null;
+            return ++rAsks == 1 ? 70 : null; // row 3 retest times out
+          },
+        );
+        expect(applies, 2);
+        expect(rAsks, 2);
+        expect(t.onXray, isEmpty, reason: 'stale row-2 sample 70ms must be discarded');
+        expect(t.stale, contains('R-reality'));
+        expect(engines, {r: engineAutoXray, k: engineAuto},
+            reason: 'effective engineAutoXray choice in row 3 is preserved');
+      });
     });
 
     group('M2-2: delay samples bind to node, backend, and deployment in AppState', () {
