@@ -8,6 +8,7 @@ import 'package:mimox/domain/import_analyzer.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/share_link.dart';
 import 'package:mimox/domain/xray.dart';
+import '../support/desktop_xray_binary.dart';
 
 /// SPEC §6.4 acceptance samples, shared with core/engine/xray_acceptance_test.go.
 List<Map<String, Object?>> acceptanceSamples() {
@@ -217,7 +218,6 @@ void main() {
   });
 
   // The pinned Xray must accept every outbound the app builds.
-  final bin = File('build/core/xray.exe');
   test('the pinned Xray accepts the generated plugin config', () async {
     final outs = [
       for (final l in xrayLinks) xrayOutboundFromLink(l),
@@ -226,12 +226,12 @@ void main() {
     final cfg = xrayPluginConfig([
       for (final (i, o) in outs.indexed) (o, XrayEndpoint(42000 + i, 'u$i', 'p$i')),
     ]);
-    final p = await Process.start(bin.absolute.path, ['run', '-test', '-config', 'stdin:']);
+    final p = await Process.start(xrayBinary.absolute.path, ['run', '-test', '-config', 'stdin:']);
     p.stdin.write(jsonEncode(cfg));
     await p.stdin.close();
     final out = await p.stdout.transform(utf8.decoder).join();
     final err = await p.stderr.transform(utf8.decoder).join();
     expect(await p.exitCode, 0, reason: '$out$err');
     expect(out, contains('Configuration OK'));
-  }, skip: bin.existsSync() ? false : 'no Xray plugin binary (plugins/xray/build.ps1)');
+  }, skip: xraySkip);
 }

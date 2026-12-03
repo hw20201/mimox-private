@@ -9,6 +9,7 @@ import 'package:mimox/domain/share_link.dart';
 import 'package:mimox/domain/singbox.dart';
 import 'package:mimox/domain/xray.dart';
 import '../support/desktop_core_binary.dart';
+import '../support/desktop_xray_binary.dart';
 
 void main() {
   test('share links parse ECH (domain+DoH, bare domain, boolean, static base64) for both mihomo and Xray', () {
@@ -139,13 +140,12 @@ void main() {
       expect('${r.stdout}'.trim(), 'OK', reason: '${r.stdout}${r.stderr}');
     }
 
-    final xrayBin = File('build/core/xray.exe');
-    if (xrayBin.existsSync()) {
+    if (xrayBinary.existsSync()) {
       final dir = await Directory.systemTemp.createTemp('mimox-ech-xray-');
       addTearDown(() => dir.delete(recursive: true));
       final cfg = File('${dir.path}/xray.json')
         ..writeAsStringSync(jsonEncode(xrayPluginConfig([(xrayMap, const XrayEndpoint(21088, 'u', 'p'))])));
-      final r = await Process.run(xrayBin.absolute.path, ['run', '-test', '-config', cfg.path]);
+      final r = await Process.run(xrayBinary.absolute.path, ['run', '-test', '-config', cfg.path]);
       expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
     }
   });

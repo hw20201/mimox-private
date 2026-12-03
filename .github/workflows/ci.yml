@@ -108,7 +108,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: core/go.mod
-          cache-dependency-path: core/go.sum
+          cache-dependency-path: |
+            core/go.sum
+            plugins/xray/go.sum
       - name: Build the desktop core
         working-directory: core
         run: |
@@ -118,16 +120,31 @@ jobs:
             -ldflags "-s -w -buildid= -X github.com/metacubex/mihomo/constant.Version=$mihomo -X github.com/seweratian/mimox/core/svc.BuildVersion=$app" \
             -o ../build/core/mimox-core ./cmd/mimox-core
           ../build/core/mimox-core version
+          test -x ../build/core/mimox-core
           echo "mihomo $mihomo, app $app"
+      # The Xray plugin next to the core, where the core looks for it
+      # (engine.defaultXrayBin): built in this job as the Real Xray job does,
+      # from the xray-core version pinned in plugins/xray/go.mod.
+      - name: Build the pinned Xray plugin
+        working-directory: plugins/xray
+        run: |
+          go mod download
+          go mod verify
+          version=$(go list -m -f '{{.Version}}' github.com/xtls/xray-core)
+          mkdir -p ../../build/core
+          CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -buildid=' -o ../../build/core/xray github.com/xtls/xray-core/main
+          test -x ../../build/core/xray
+          ../../build/core/xray version | head -n 1
+          echo "xray-core $version"
       - run: flutter pub get
       - run: flutter analyze
-      # A test skipped for want of the core fails the job.
+      # A test skipped for want of the core or the Xray plugin fails the job.
       - name: flutter test
         run: |
           set -o pipefail
           flutter test -r expanded 2>&1 | tee "$RUNNER_TEMP/flutter-test.txt"
-          if grep -q 'mimox-core not built' "$RUNNER_TEMP/flutter-test.txt"; then
-            echo 'a real mihomo test was skipped'
+          if grep -Eq 'mimox-core not built|xray not built' "$RUNNER_TEMP/flutter-test.txt"; then
+            echo 'a required integration binary is missing'
             exit 1
           fi
           grep -i 'skip' "$RUNNER_TEMP/flutter-test.txt" || true

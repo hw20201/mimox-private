@@ -10,6 +10,7 @@ import 'package:mimox/domain/xray.dart';
 import 'package:mimox/ui/node_form.dart';
 
 import '../data/m3_test.dart' show TestCore;
+import '../support/desktop_xray_binary.dart';
 import '../support/desktop_core_binary.dart';
 
 const _uuid = 'b831381d-6324-4d53-ad4f-8cda48b30811';
@@ -639,7 +640,6 @@ void main() {
   });
 
   // Real pinned Xray v1.260327.0 config check across EVERY Xray-eligible combination!
-  final xray = File('build/core/xray.exe');
   test('the pinned Xray accepts every combination it is offered for', () async {
     final pairs = <(String, XrayOutbound)>[];
     for (final (label, d) in drafts) {
@@ -655,7 +655,7 @@ void main() {
       for (var i = 0; i < pairs.length; i++)
         (pairs[i].$2, XrayEndpoint(42000 + i, 'u$i', 'p$i')),
     ]);
-    final bp = await Process.start(xray.absolute.path, ['run', '-test', '-config', 'stdin:']);
+    final bp = await Process.start(xrayBinary.absolute.path, ['run', '-test', '-config', 'stdin:']);
     bp.stdin.write(jsonEncode(batchCfg));
     await bp.stdin.close();
     final bout = await bp.stdout.transform(utf8.decoder).join();
@@ -664,7 +664,7 @@ void main() {
       // Pinpoint the exact failing combination(s) for clear diagnostics.
       for (final (label, o) in pairs) {
         final cfg = xrayPluginConfig([(o, const XrayEndpoint(42000, 'u', 'p'))]);
-        final p = await Process.start(xray.absolute.path, ['run', '-test', '-config', 'stdin:']);
+        final p = await Process.start(xrayBinary.absolute.path, ['run', '-test', '-config', 'stdin:']);
         p.stdin.write(jsonEncode(cfg));
         await p.stdin.close();
         final out = await p.stdout.transform(utf8.decoder).join();
@@ -673,7 +673,7 @@ void main() {
       }
       fail('Batch Xray check failed:\n$bout$berr');
     }
-  }, timeout: const Timeout(Duration(minutes: 2)), skip: xray.existsSync() ? false : 'no Xray plugin binary');
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: xraySkip);
 
   // Real pinned mihomo v1.19.34 config check across EVERY mihomo-eligible combination
   // (including ALL 11 protocols + native OpenVPN + AmneziaWG + node_form H2 combinations)!
