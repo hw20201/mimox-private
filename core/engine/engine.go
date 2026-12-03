@@ -139,19 +139,21 @@ func Reload(configYAML []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := applyXray(current, configYAML); err != nil {
-		return err
-	}
 	applyManaged(cfg, current)
 	// On Android VpnService (TunFd > 0), changing any TUN field causes mihomo's
 	// ReCreateTun to close the existing TunFd and try to reopen that same closed
 	// fd. Reject IPv6 TUN topology mismatches explicitly so callers rebuild the
-	// VpnService instead of silently drifting out of sync (SPEC §6.1).
+	// VpnService instead of silently drifting out of sync (SPEC §6.1). This is
+	// checked before anything runs differently: a rejected reload leaves the
+	// Xray plugin, mihomo and WireGuard as they were (runtime contract).
 	if current.TunFd > 0 {
 		if tunIPv6Changed(currentTun.Inet6Address, cfg.General.Tun.Inet6Address) {
 			return ErrTunRestartRequired
 		}
 		cfg.General.Tun = currentTun
+	}
+	if err := applyXray(current, configYAML); err != nil {
+		return err
 	}
 	wgs := installWireGuardDualStack(cfg, configYAML)
 	applySelections(cfg, sel)

@@ -1,111 +1,34 @@
 package xrayplug
 
 // M2-ENG-01 (DATA-05): a missing plugin, a taken port and a failed restore,
-// against a fake Xray: this test binary run as a child (TestMain). It reads
-// the config on stdin like Xray, listens on every inbound (answering the
-// SOCKS5 password handshake with the inbound's account) and blocks; with an
-// outbound tagged "boom", or MIMOX_FAKE_XRAY=exit, it exits at once instead;
-// MIMOX_FAKE_XRAY=mute listens without ever answering the handshake. No real
-// Xray is involved; TestXrayAcceptance (core/engine) is that check.
+// against a fake Xray: this test binary run as a child (TestMain,
+// core/xrayplug/xraytest). No real Xray is involved; TestXrayAcceptance
+// (core/engine) is that check.
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/seweratian/mimox/core/xrayplug/xraytest"
 )
 
 func TestMain(m *testing.M) {
-	if mode := os.Getenv("MIMOX_FAKE_XRAY"); mode != "" {
-		fakeXray(mode)
+	if mode := os.Getenv(xraytest.Env); mode != "" {
+		xraytest.Main(mode)
 		return
 	}
 	os.Exit(m.Run())
 }
 
-func fakeXray(mode string) {
-	raw, _ := io.ReadAll(os.Stdin)
-	var c struct {
-		Inbounds  []inbound `json:"inbounds"`
-		Outbounds []struct {
-			Tag string `json:"tag"`
-		} `json:"outbounds"`
-	}
-	_ = json.Unmarshal(raw, &c)
-	for _, o := range c.Outbounds {
-		if o.Tag == "boom" {
-			mode = "exit"
-		}
-	}
-	if mode == "exit" {
-		fmt.Println("fake xray: boom")
-		os.Exit(1)
-	}
-	for _, in := range c.Inbounds {
-		l, err := net.Listen("tcp", net.JoinHostPort(in.Listen, fmt.Sprint(in.Port)))
-		if err != nil {
-			fmt.Println("fake xray:", err)
-			os.Exit(1)
-		}
-		go func() {
-			for {
-				conn, err := l.Accept()
-				if err != nil {
-					return
-				}
-				if mode == "mute" {
-					_ = conn.Close()
-					continue
-				}
-				go socksAuth(conn, in)
-			}
-		}()
-	}
-	select {}
-}
-
-// socksAuth answers the RFC 1928/1929 password handshake for in's account.
-func socksAuth(c net.Conn, in inbound) {
-	defer c.Close()
-	b := make([]byte, 3)
-	if _, err := io.ReadFull(c, b); err != nil {
-		return
-	}
-	_, _ = c.Write([]byte{5, 2})
-	if _, err := io.ReadFull(c, b[:2]); err != nil {
-		return
-	}
-	user := make([]byte, b[1])
-	_, _ = io.ReadFull(c, user)
-	if _, err := io.ReadFull(c, b[:1]); err != nil {
-		return
-	}
-	pass := make([]byte, b[0])
-	_, _ = io.ReadFull(c, pass)
-	a := in.Settings.Accounts[0]
-	ok := byte(1)
-	if string(user) == a.User && string(pass) == a.Pass {
-		ok = 0
-	}
-	_, _ = c.Write([]byte{1, ok})
-}
-
 // fakeBin is this test binary, run as the fake Xray.
-func fakeBin(t *testing.T, mode string) string {
-	t.Helper()
-	t.Setenv("MIMOX_FAKE_XRAY", mode)
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return exe
-}
+func fakeBin(t *testing.T, mode string) string { return xraytest.Bin(t, mode) }
 
 func freePort(t *testing.T) int {
 	t.Helper()
@@ -352,7 +275,7 @@ func serveSocks(t *testing.T, l net.Listener, cfg []byte) {
 			if err != nil {
 				return
 			}
-			go socksAuth(conn, c.Inbounds[0])
+			go xraytest.SocksAuth(conn, c.Inbounds[0].Settings.Accounts[0].User, c.Inbounds[0].Settings.Accounts[0].Pass)
 		}
 	}()
 }
