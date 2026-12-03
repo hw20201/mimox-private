@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	C "github.com/metacubex/mihomo/constant"
 )
 
 func freePort(t *testing.T) int {
@@ -104,6 +107,33 @@ rules:
 	}
 	if Running() {
 		t.Fatal("Running() true after Stop")
+	}
+}
+
+// Round 11: Start is a cold start. It starts a stopped engine; while that
+// runs a second Start is refused and the engine keeps running; after Stop,
+// Start works again.
+func TestStartIsAColdStartOnly(t *testing.T) {
+	home, err := os.MkdirTemp("", "mimox-start-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := func() []byte {
+		return []byte(fmt.Sprintf("mixed-port: %d\nmode: rule\nrules:\n  - MATCH,DIRECT\n", freePort(t)))
+	}
+	if err := Start(Options{HomeDir: home}, cfg()); err != nil {
+		t.Fatalf("cold Start: %v", err)
+	}
+	defer Stop()
+	if err := Start(Options{HomeDir: t.TempDir()}, cfg()); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("Start while running = %v, want ErrAlreadyRunning", err)
+	}
+	if !Running() || C.Path.HomeDir() != home {
+		t.Fatalf("the refused Start changed the engine (running %v, home %s)", Running(), C.Path.HomeDir())
+	}
+	Stop()
+	if err := Start(Options{HomeDir: home}, cfg()); err != nil {
+		t.Fatalf("Start after Stop: %v", err)
 	}
 }
 

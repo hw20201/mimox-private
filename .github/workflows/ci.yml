@@ -49,7 +49,7 @@ jobs:
         run: go test -race -count=1 ./xrayplug
       - name: Go race (engine, M2-ENG-01 paths)
         if: runner.os == 'Linux'
-        run: go test -race -count=1 -run '^(TestPreflightReportsAMissingPluginWithItsCode|TestCodedFailures|TestPluginProbe|TestValidateChecksXrayInboundsAndApplyManaged|TestValidateWithXrayExplicitBinary|TestReloadRefusesAnAndroidTunChangeBeforeTouchingXrayMihomoOrWireGuard)$' ./engine
+        run: go test -race -count=1 -run '^(TestPreflightReportsAMissingPluginWithItsCode|TestCodedFailures|TestPluginProbe|TestValidateChecksXrayInboundsAndApplyManaged|TestValidateWithXrayExplicitBinary|TestReloadRefusesAnAndroidTunChangeBeforeTouchingXrayMihomoOrWireGuard|TestStartWhileRunningIsRefusedBeforeChangingAnything)$' ./engine
 
   xray-real:
     name: Real Xray acceptance (Linux)

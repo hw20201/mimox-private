@@ -70,44 +70,41 @@ var ErrNotRunning = errors.New("engine is not running")
 // VpnService interface instead of hot-reloading.
 var ErrTunRestartRequired = errors.New("tun configuration changed: vpn restart required")
 
-// Start parses configYAML, applies the managed layer and starts mihomo.
-// Calling Start while running acts like Reload with new options.
+// ErrAlreadyRunning is returned by Start while the engine runs: a running
+// engine takes a new config through Reload, or is stopped first.
+var ErrAlreadyRunning = errors.New("engine is already running")
+
+// Start parses configYAML, applies the managed layer and starts mihomo. It
+// is a cold start only: while running it returns ErrAlreadyRunning before
+// changing anything (C.Path, the Xray plugin, WireGuard, mihomo). Every
+// caller stops first or reloads: Android's VpnService stops the core before
+// it starts it on a new TUN, mimox-svc reloads a running TUN, the desktop
+// CLI starts once.
 func Start(opts Options, configYAML []byte) error {
 	mu.Lock()
 	defer mu.Unlock()
 
+	if running {
+		return ErrAlreadyRunning
+	}
 	if opts.HomeDir == "" {
 		return errors.New("home dir is required")
 	}
 	if err := os.MkdirAll(opts.HomeDir, 0o700); err != nil {
 		return fmt.Errorf("create home dir: %w", err)
 	}
-	prevHome := C.Path.HomeDir()
-	prevCfg := C.Path.Config()
 	C.SetHomeDir(opts.HomeDir)
 	C.SetConfig(filepath.Join(opts.HomeDir, "config.yaml"))
 
 	cfg, err := parse(configYAML)
 	if err != nil {
-		if running {
-			C.SetHomeDir(prevHome)
-			C.SetConfig(prevCfg)
-		}
 		return err
 	}
 	sel, err := extractSelections(configYAML)
 	if err != nil {
-		if running {
-			C.SetHomeDir(prevHome)
-			C.SetConfig(prevCfg)
-		}
 		return err
 	}
 	if err := applyXray(opts, configYAML); err != nil {
-		if running {
-			C.SetHomeDir(prevHome)
-			C.SetConfig(prevCfg)
-		}
 		return err
 	}
 	wgs := installWireGuardDualStack(cfg, configYAML)
@@ -123,7 +120,8 @@ func Start(opts Options, configYAML []byte) error {
 	return nil
 }
 
-// Reload re-applies a new config with the options of the last Start.
+// Reload re-applies a new config with the options of the last Start: the
+// only way a running engine takes a new config.
 func Reload(configYAML []byte) error {
 	mu.Lock()
 	defer mu.Unlock()
