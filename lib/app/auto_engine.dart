@@ -16,16 +16,45 @@ Map<String, Node> xrayRetryCandidates(
   DateTime? now,
   Duration retryAfter = const Duration(minutes: 30),
   bool xrayPluginMissing = false,
+  NodeCapability Function(Node) capability = capabilityOf,
 }) {
   if (xrayPluginMissing) return const {};
   final t = now ?? DateTime.now();
-  return {
-    for (final name in failed)
-      if (nodeByName[name] case final n?)
-        if (n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) &&
-            t.difference(triedAt[n.id] ?? DateTime(2000)) > retryAfter)
-          name: n,
-  };
+  final out = <String, Node>{};
+  final seen = <String>{};
+  for (final name in failed) {
+    if (!seen.add(name)) continue;
+    final n = nodeByName[name];
+    if (n == null || n.engine != engineAuto) continue;
+    if (t.difference(triedAt[n.id] ?? DateTime(2000)) <= retryAfter) continue;
+    if (canRetryOnXray(capability(n))) out[name] = n;
+  }
+  return out;
+}
+
+/// True when at least one node in [failed] is eligible for [xrayRetryCandidates],
+/// stopping on the first match so callers avoid decoding the rest before
+/// waiting for a write turn.
+bool hasXrayRetryCandidate(
+  Iterable<String> failed,
+  Map<String, Node> nodeByName,
+  Map<int, DateTime> triedAt, {
+  DateTime? now,
+  Duration retryAfter = const Duration(minutes: 30),
+  bool xrayPluginMissing = false,
+  NodeCapability Function(Node) capability = capabilityOf,
+}) {
+  if (xrayPluginMissing) return false;
+  final t = now ?? DateTime.now();
+  final seen = <String>{};
+  for (final name in failed) {
+    if (!seen.add(name)) continue;
+    final n = nodeByName[name];
+    if (n == null || n.engine != engineAuto) continue;
+    if (t.difference(triedAt[n.id] ?? DateTime(2000)) <= retryAfter) continue;
+    if (canRetryOnXray(capability(n))) return true;
+  }
+  return false;
 }
 
 /// What a [tryOnXray] trial found, by node name: the delays of the nodes

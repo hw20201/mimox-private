@@ -1509,6 +1509,11 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   DnsProbeFn? dnsProbeOverride;
 
+  @visibleForTesting
+  NodeCapability Function(Node)? capabilityOfOverride;
+
+  NodeCapability _capabilityOf(Node n) => (capabilityOfOverride ?? capabilityOf)(n);
+
   /// When each node was last tried on Xray by [_autoEngine]; a node that
   /// neither engine reaches is not retried (with two reloads) on every test.
   final _xrayTriedAt = <int, DateTime>{};
@@ -1538,8 +1543,13 @@ class AppState extends ChangeNotifier {
     final nodes = await _tested(m, failed);
     if (!_stillRuns(m)) return null;
     // Nothing worth trying: no turn to wait for.
-    if (xrayRetryCandidates([...nodes.keys], nodes, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing)
-        .isEmpty) {
+    if (!hasXrayRetryCandidate(
+      nodes.keys,
+      nodes,
+      _xrayTriedAt,
+      xrayPluginMissing: applier.xrayPluginMissing,
+      capability: _capabilityOf,
+    )) {
       return [...nodes.keys];
     }
     List<String>? left;
@@ -1547,8 +1557,14 @@ class AppState extends ChangeNotifier {
       if (!_stillRuns(m)) return;
       final nodes = await _tested(m, failed);
       final now = DateTime.now();
-      final cands =
-          xrayRetryCandidates([...nodes.keys], nodes, _xrayTriedAt, now: now, xrayPluginMissing: applier.xrayPluginMissing);
+      final cands = xrayRetryCandidates(
+        nodes.keys,
+        nodes,
+        _xrayTriedAt,
+        now: now,
+        xrayPluginMissing: applier.xrayPluginMissing,
+        capability: _capabilityOf,
+      );
       if (cands.isEmpty) {
         left = [...nodes.keys];
         return;
@@ -1595,7 +1611,7 @@ class AppState extends ChangeNotifier {
     final n = name == null ? null : nodeByName[name];
     if (n == null) return;
     final xrayEligible =
-        n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) && !applier.xrayPluginMissing;
+        !applier.xrayPluginMissing && n.engine == engineAuto && canRetryOnXray(_capabilityOf(n));
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
     final m = _measuring(a);

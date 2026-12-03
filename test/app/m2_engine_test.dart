@@ -386,6 +386,83 @@ void main() {
       expect(xrayRetryCandidates(['R-reality'], byName, {}, xrayPluginMissing: true), isEmpty);
     });
 
+    test('M2-1: xrayRetryCandidates decodes each checked node at most once per evaluation', () async {
+      final lockedLink = realityTcp.replaceFirst('r.example.com:443', 'locked.example.com:443');
+      final recentLink = realityTcp.replaceFirst('r.example.com:443', 'recent.example.com:443');
+      final [r, x, m, locked, recent] = await library([
+        dual(realityTcp),
+        dual(vlessXhttp),
+        mihomoOnly(),
+        dual(lockedLink, engine: 'xray'),
+        dual(recentLink),
+      ]);
+      final byName = {
+        'R-reality': (await repo.node(r))!,
+        'X-xhttp': (await repo.node(x))!,
+        'M-socks': (await repo.node(m))!,
+        'L-locked': (await repo.node(locked))!,
+        'R-recent': (await repo.node(recent))!,
+      };
+      final now = DateTime(2026, 6, 1, 12);
+      final tried = {recent: now.subtract(const Duration(minutes: 5))};
+      final calls = <int, int>{};
+      NodeCapability counting(Node n) {
+        calls[n.id] = (calls[n.id] ?? 0) + 1;
+        return capabilityOf(n);
+      }
+
+      // Include a duplicate failed name as well to ensure it is not re-evaluated.
+      final cands = xrayRetryCandidates(
+        ['R-reality', 'R-reality', 'X-xhttp', 'M-socks', 'L-locked', 'R-recent'],
+        byName,
+        tried,
+        now: now,
+        capability: counting,
+      );
+      expect(cands.keys, ['R-reality']);
+      expect(calls[r], 1, reason: 'eligible auto node decoded once, even when listed twice');
+      expect(calls[x], 1, reason: 'XHTTP auto node decoded once');
+      expect(calls[m], 1, reason: 'mihomo-only auto node decoded once');
+      expect(calls[locked], isNull, reason: 'non-auto node filtered before decoding');
+      expect(calls[recent], isNull, reason: 'recently-tried node filtered before decoding');
+    });
+
+    test('M2-1: AppState._checkNodeInUse and _autoEngine evaluate each node once per pass', () async {
+      final [r, m] = await library([dual(realityTcp), mihomoOnly()]);
+      await f.state.setActive(lib);
+      f.mihomo.delayMs['R-reality'] = 42;
+      f.mihomo.delayMs.remove('M-socks');
+
+      final calls = <int, int>{};
+      f.state.capabilityOfOverride = (n) {
+        calls[n.id] = (calls[n.id] ?? 0) + 1;
+        return capabilityOf(n);
+      };
+
+      // Connect triggers _checkNodeInUse on the active primary node ('R-reality').
+      // Because delay succeeds (42 > 0), _autoEngine does not run; _checkNodeInUse must decode R-reality once.
+      await f.state.connect();
+      await pumpEventQueue();
+      expect(calls[r], 1, reason: '_checkNodeInUse checks capability once, not canRunOnXray + runsOnXray');
+
+      // Failed test on an ineligible node (mihomo-only): _autoEngine rejects before _guard with a single decode.
+      calls.clear();
+      await f.state.testMany(['M-socks']);
+      expect(calls[m], 1, reason: 'ineligible failed node decoded once before skipping _guard');
+
+      // Failed test on an eligible node: short-circuits pre-_guard (1) and re-verifies inside _guard (1).
+      calls.clear();
+      f.mihomo.delayMs.remove('R-reality');
+      f.mihomo.delayMs.remove('M-socks');
+      f.state.capabilityOfOverride = (n) {
+        calls[n.id] = (calls[n.id] ?? 0) + 1;
+        return capabilityOf(n);
+      };
+      await f.state.testMany(['R-reality', 'M-socks']);
+      expect(calls[r], 2, reason: 'once in pre-_guard check, once in post-async _guard re-verification');
+      expect(calls[m], 1, reason: 'pre-_guard short-circuited on R-reality; M-socks only decoded inside _guard');
+    });
+
     group('audit P2-03: the stored engine matches what runs', () {
       late int r;
       late Map<String, Node> cands;

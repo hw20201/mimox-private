@@ -91,6 +91,17 @@ EngineRun decideEngine(NodeCapability c, {bool xrayPlugin = true}) {
   return const OnMihomo();
 }
 
+/// True when [c] is on the auto engine, currently runs on mihomo, and has a
+/// usable Xray outbound to retry on (M2-1): reuses one decoded
+/// [NodeCapability] instead of calling `canRunOnXray` and `runsOnXray` back
+/// to back.
+bool canRetryOnXray(NodeCapability c, {bool xrayPlugin = true}) {
+  if (!xrayPlugin || c.engine != engineAuto) return false;
+  if (c.mihomoSpec == null || c.xray == null) return false;
+  if (xrayPreferred(c.xray!)) return false;
+  return xrayForEdits(c) != null;
+}
+
 /// The outbound the plugin would run for [c] with the user's patch applied,
 /// or null when Xray cannot run it as edited.
 XrayOutbound? xrayForEdits(NodeCapability c) {
