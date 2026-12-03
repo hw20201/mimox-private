@@ -12,9 +12,36 @@ import 'mihomo_api.dart';
 /// to it over loopback TCP + secret (SPEC §6.2). System proxy goes through
 /// `mimox-core sysproxy`, which keeps a backup so it can always be restored.
 class DesktopCore extends CoreController {
+  /// [startProcess], [dir] and the waits are for tests: a fake process,
+  /// a temporary data directory, short waits.
+  DesktopCore({
+    Future<Process> Function(String exe, List<String> args)? startProcess,
+    Future<Directory> Function()? dir,
+    this.exitWait = const Duration(seconds: 5),
+    this.killWait = const Duration(seconds: 3),
+  })  : _startProcess = startProcess ?? Process.start,
+        _dir = dir ?? _dataDir;
+
+  final Future<Process> Function(String exe, List<String> args) _startProcess;
+  final Future<Directory> Function() _dir;
+
+  /// How long a graceful stop (stdin closed) may take before the kill, and
+  /// how long the kill may take to show the exit.
+  final Duration exitWait, killWait;
+
   final _status = StreamController<CoreStatus>.broadcast();
   CoreStatus _last = CoreStatus.idle;
+
+  /// The core process, held until its exit is seen: a stop that could not
+  /// see it keeps the handle, so a retry ends the same process and its late
+  /// exit still counts as the evidence.
   Process? _proc;
+
+  /// [_proc] was asked to end and its exit is not seen yet.
+  bool _ending = false;
+
+  /// A wait for [_proc]'s exit gave up: it may still run.
+  bool _unconfirmed = false;
   TcpEndpoint? _endpoint;
   // Replies to stdin commands ("RELOADED" / "ERROR ..."), in order.
   /// Reloads waiting for their reply, by request id (review 0.7.5 #9).
@@ -29,7 +56,8 @@ class DesktopCore extends CoreController {
 
   void _emit(CoreStatus s) {
     _last = s;
-    _status.add(s);
+    // A process killed by dispose exits after the stream closed.
+    if (!_status.isClosed) _status.add(s);
   }
 
   static Future<Directory> dataDir() => _dataDir();
@@ -59,10 +87,12 @@ class DesktopCore extends CoreController {
 
   @override
   Future<bool> start(StartRequest req) async {
+    // A process whose exit is not confirmed may still hold the ports: it is
+    // ended first, and nothing new starts while it may run (this throws).
     await stop();
     _emit(const CoreStatus(CoreState.starting));
     try {
-      final dir = await _dataDir();
+      final dir = await _dir();
       final sep = Platform.pathSeparator;
       final home = Directory('${dir.path}${sep}mihomo');
       await home.create(recursive: true);
@@ -70,7 +100,7 @@ class DesktopCore extends CoreController {
       await cfg.writeAsString(req.configYaml);
 
       final secret = _randomSecret();
-      final proc = await Process.start(_coreExe(), [
+      final proc = await _startProcess(_coreExe(), [
         'run', '-home', home.path, '-config', cfg.path, '-controller', '127.0.0.1:0', '-secret', secret,
       ]);
       _proc = proc;
@@ -94,9 +124,13 @@ class DesktopCore extends CoreController {
         stderrTail.add(line);
         if (stderrTail.length > 20) stderrTail.removeAt(0);
       });
+      // The one place the handle is let go: the process is seen to exit.
       unawaited(proc.exitCode.then((code) {
         if (!identical(_proc, proc)) return;
+        final asked = _ending;
         _proc = null;
+        _ending = false;
+        _unconfirmed = false;
         _endpoint = null;
         if (!ready.isCompleted) ready.completeError('core exited with code $code');
         // Reloads still waiting belong to this process: answer them now, so
@@ -106,7 +140,8 @@ class DesktopCore extends CoreController {
           if (!c.isCompleted) c.complete('core exited');
         }
         _replies.clear();
-        _emit(code == 0 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'core exited with code $code'));
+        // Asked to end (a stop, a kill): stopped as asked, whatever the code.
+        _emit(code == 0 || asked ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'core exited with code $code'));
       }));
 
       final addr = await ready.future.timeout(const Duration(seconds: 15));
@@ -115,9 +150,16 @@ class DesktopCore extends CoreController {
       _emit(const CoreStatus(CoreState.running));
       return true;
     } catch (e) {
-      _proc?.kill();
-      _proc = null;
       _emit(CoreStatus(CoreState.error, error: '$e'));
+      // Not READY: ended through the same exit confirmation as a stop.
+      if (_proc case final p?) {
+        _endpoint = null;
+        try {
+          await _end(p, graceful: false);
+        } catch (_) {
+          // Reported by _end; the handle stays for the next stop.
+        }
+      }
       return true;
     }
   }
@@ -126,35 +168,52 @@ class DesktopCore extends CoreController {
   Future<void> stop() async {
     final p = _proc;
     if (p == null) return;
+    final retry = _ending;
     _emit(const CoreStatus(CoreState.stopping));
-    _proc = null;
-    _endpoint = null;
-    for (final c in _replies.values) {
-      if (!c.isCompleted) c.complete('core stopped');
-    }
-    _replies.clear();
-    // Closing stdin is the graceful stop signal (see cmd/mimox-core).
-    await p.stdin.close();
-    var code = await p.exitCode.timeout(const Duration(seconds: 5), onTimeout: () => -1);
-    if (code == -1) {
-      // Killed: stopped only once the process is seen to exit.
-      p.kill();
-      code = await p.exitCode.timeout(const Duration(seconds: 3), onTimeout: () => -1);
-      if (code == -1) {
-        final why = tr('内核没有确认退出');
-        _emit(CoreStatus(CoreState.error, error: why));
-        throw StateError(why);
+    if (!retry) {
+      _endpoint = null;
+      for (final c in _replies.values) {
+        if (!c.isCompleted) c.complete('core stopped');
       }
-      code = 0; // the exit of a kill: stopped as asked
+      _replies.clear();
     }
-    _emit(code == 0 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'exit $code'));
+    // Closing stdin is the graceful stop signal (see cmd/mimox-core); a
+    // retry goes straight to the kill.
+    await _end(p, graceful: !retry);
   }
+
+  /// Ends [p] and waits to see it exit (the exit listener in [start] then
+  /// lets the handle go and reports idle). Throws while the exit is not
+  /// seen; [p] stays held, so the next [stop] or [start] tries again.
+  Future<void> _end(Process p, {required bool graceful}) async {
+    _ending = true;
+    if (graceful) {
+      try {
+        await p.stdin.close();
+      } catch (_) {
+        // A closed pipe: the kill below decides.
+      }
+      if (await _exitSeen(p, exitWait)) return;
+    }
+    p.kill();
+    if (await _exitSeen(p, killWait)) return;
+    _unconfirmed = true;
+    final why = tr('内核没有确认退出');
+    _emit(CoreStatus(CoreState.error, error: why));
+    throw StateError(why);
+  }
+
+  static Future<bool> _exitSeen(Process p, Duration wait) =>
+      p.exitCode.then((_) => true).timeout(wait, onTimeout: () => false);
 
   @override
   Future<ControllerEndpoint?> endpoint() async => _endpoint;
 
   @override
   bool get isRunning => _proc != null && _endpoint != null;
+
+  @override
+  bool get exitUnconfirmed => _proc != null && _unconfirmed;
 
   var _candSeq = 0;
 
