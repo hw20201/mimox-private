@@ -72,6 +72,10 @@ class FakeMihomo {
   /// holds one by not completing it yet.
   Future<int?> Function(String name)? onDelay;
 
+  /// Every delay request as asked: the proxy or group, the test URL and the
+  /// timeout (ms).
+  final delayAsks = <({String name, String? url, String? timeout})>[];
+
   /// Runs after each load: lets a test change what the core reports
   /// (a group missing, another type, a member gone).
   void Function(FakeMihomo m)? afterLoad;
@@ -153,6 +157,7 @@ class FakeMihomo {
     } else if (path.startsWith('/group/') && path.endsWith('/delay')) {
       // Each member answered as by its own test; timeouts are left out.
       final name = path.substring('/group/'.length, path.length - '/delay'.length);
+      delayAsks.add((name: name, url: req.uri.queryParameters['url'], timeout: req.uri.queryParameters['timeout']));
       final out = <String, int>{};
       for (final m in (_groups[name]?['all'] as List? ?? const [])) {
         final d = onDelay == null ? delayMs['$m'] : await onDelay!('$m');
@@ -161,6 +166,7 @@ class FakeMihomo {
       req.response.write(jsonEncode(out));
     } else if (path.startsWith('/proxies/') && path.endsWith('/delay')) {
       final name = path.substring('/proxies/'.length, path.length - '/delay'.length);
+      delayAsks.add((name: name, url: req.uri.queryParameters['url'], timeout: req.uri.queryParameters['timeout']));
       final d = onDelay == null ? delayMs[name] : await onDelay!(name);
       req.response.statusCode = d == null ? 504 : 200;
       req.response.write(jsonEncode(d == null ? {'message': 'timeout'} : {'delay': d}));

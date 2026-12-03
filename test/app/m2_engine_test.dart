@@ -913,6 +913,168 @@ void main() {
         expect(core.targets.length, reloads, reason: 'no switch of the stored edit');
         expect(await engineOf(hkA), engineAuto);
       });
+
+      // ---------------------------------------------------------- round 6
+
+      /// A script override that [edits] the config, deployed on the library.
+      Future<void> scripted(void Function(Map<String, Object?> config) edits) async {
+        core.scriptEdits = edits;
+        await repo.saveOverride(name: 'edit', kind: OverrideKind.script, content: 'function main(c){return c}');
+        await f.state.reapply();
+        expect(f.state.lastError, isNull);
+      }
+
+      Map<String, Object?> proxyIn(Map<String, Object?> config, String name) =>
+          (config['proxies'] as List).cast<Map<String, Object?>>().singleWhere((p) => p['name'] == name);
+
+      /// HK-01 runs otherwise than stored: untracked, other nodes kept.
+      void expectHkUntracked() {
+        final at = applier.serving!;
+        expect(at.configKeyByNodeId.containsKey(hkA), isFalse, reason: 'HK-01 does not run as stored');
+        expect(at.configKeyByNodeId[at.nodeIdOf('M-socks')], isNotNull, reason: 'per node: M-socks runs as stored');
+      }
+
+      /// HK-01's failing test on what runs moves nothing, diagnoses nothing
+      /// and records nothing for the stored node.
+      Future<void> untrackedFailure() async {
+        final hosts = recordProbes();
+        final reloads = core.targets.length;
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        release.complete();
+        await t;
+        expect(core.targets.length, reloads, reason: 'no switch of a node that does not run as stored');
+        expect(await engineOf(hkA), engineAuto);
+        expect(hosts, isEmpty, reason: 'no diagnosis of the stored host');
+        expect(f.state.delays['HK-01'], isNull);
+      }
+
+      test('round 6, P1-01 A: a script moves HK-01 to another server: untracked, its failure moves nothing', () async {
+        await scripted((c) => proxyIn(c, 'HK-01')['server'] = 'new.example.com');
+        expect(proxyNamed(core.loaded!, 'HK-01')['server'], 'new.example.com');
+        expectHkUntracked();
+        await untrackedFailure();
+      });
+
+      test('round 6, P1-01 B: a script puts HK-01 behind a dialer-proxy: untracked', () async {
+        await scripted((c) => proxyIn(c, 'HK-01')['dialer-proxy'] = 'M-socks');
+        expect(proxyNamed(core.loaded!, 'HK-01')['dialer-proxy'], 'M-socks');
+        expectHkUntracked();
+        await untrackedFailure();
+      });
+
+      test('round 6, P1-01 C: a script renames HK-01: untracked, the new name is no node', () async {
+        await scripted((c) {
+          proxyIn(c, 'HK-01')['name'] = 'HK-X';
+          for (final g in (c['proxy-groups'] as List).cast<Map<String, Object?>>()) {
+            g['proxies'] = [for (final m in (g['proxies'] as List? ?? const [])) m == 'HK-01' ? 'HK-X' : m];
+          }
+        });
+        expect(proxyNames(core.loaded!), allOf(contains('HK-X'), isNot(contains('HK-01'))));
+        expectHkUntracked();
+        expect(applier.serving!.nodeIdOf('HK-X'), isNull);
+        final hosts = recordProbes();
+        f.mihomo.onDelay = (name) async => name == 'HK-X' ? null : 50;
+        final reloads = core.targets.length;
+        await f.state.testOne('HK-X');
+        expect(f.state.delays['HK-X'], -1, reason: 'recorded as measured, under its own name');
+        expect(core.targets.length, reloads, reason: 'nothing moved for a name no node has');
+        expect(await engineOf(hkA), engineAuto);
+        expect(hosts, isEmpty);
+      });
+
+      test('round 6, P1-01 D: a script changes only rules: HK-01 keeps its identity and moves to Xray', () async {
+        await scripted((c) {});
+        expect(configOf(core.loaded!)['rules'], contains('DOMAIN,script.example.com,DIRECT'));
+        expect(applier.serving!.configKeyByNodeId[hkA], nodeConfigKey((await repo.node(hkA))!));
+        final reloads = core.targets.length;
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        release.complete();
+        await t;
+        expect(core.targets.length, greaterThan(reloads), reason: 'tried on Xray');
+        expect(await engineOf(hkA), engineAutoXray);
+      });
+
+      test('round 6, P1-01 E: a YAML merge changes HK-01: untracked, its failure moves nothing', () async {
+        final proxies = [
+          for (final p in configOf(core.loaded!)['proxies'] as List)
+            {...(p as Map).cast<String, Object?>(), if (p['name'] == 'HK-01') 'server': 'new.example.com'},
+        ];
+        await repo.saveOverride(name: 'merge', kind: OverrideKind.merge, content: jsonEncode({'proxies': proxies}));
+        await f.state.reapply();
+        expect(f.state.lastError, isNull);
+        expect(proxyNamed(core.loaded!, 'HK-01')['server'], 'new.example.com');
+        expectHkUntracked();
+        await untrackedFailure();
+      });
+
+      test('round 6, P2-03: the deployment keeps its own snapshot: unmodifiable, restored as it was', () async {
+        final at = applier.serving!;
+        final keys = Map.of(at.configKeyByNodeId), names = Map.of(at.nameByNodeId);
+        core.failReloads = 1;
+        await f.state.saveXrayOutbound(hkA, await muxed());
+        expect(applier.serving, same(at), reason: 'the edit refused, A restored');
+        expect(applier.serving!.configKeyByNodeId, same(at.configKeyByNodeId));
+        expect(applier.serving!.nameByNodeId, same(at.nameByNodeId));
+        expect(at.configKeyByNodeId, keys);
+        f.state.gen!.configKeyByNodeId.clear();
+        f.state.gen!.nameByNodeId.clear();
+        expect(at.configKeyByNodeId, keys, reason: 'the generator result is not the deployment');
+        expect(at.nameByNodeId, names);
+        expect(() => at.configKeyByNodeId.remove(hkA), throwsUnsupportedError);
+        expect(() => at.nameByNodeId[hkA] = 'other', throwsUnsupportedError);
+      });
+
+      /// The test URL and timeout of each delay request for [name].
+      List<(String?, String?)> asks(String name) => [
+        for (final a in f.mihomo.delayAsks)
+          if (a.name == name) (a.url, a.timeout),
+      ];
+
+      test(
+        'round 6, P2-02 A and B: testOne: URL and timeout change during the test: the trial tests as measured',
+        () async {
+          final how = (f.state.settings.testUrl, '${f.state.settings.testTimeoutMs}');
+          f.mihomo.delayAsks.clear();
+          final t = f.state.testOne('HK-01');
+          await asked.future;
+          f.state.settings
+            ..testUrl = 'http://changed.example.com/204'
+            ..testTimeoutMs = 1234;
+          release.complete();
+          await t;
+          expect(hkOnXray(), isTrue, reason: 'the trial ran');
+          expect(asks('HK-01'), [how, how], reason: 'the failure and the trial on Xray');
+        },
+      );
+
+      test('round 6, P2-02 C: testMany: the URL changes before batch 1 ends: every batch tests as the first', () async {
+        final how = (f.state.settings.testUrl, '${f.state.settings.testTimeoutMs}');
+        f.state.settings.testConcurrency = 1;
+        f.mihomo.delayAsks.clear();
+        final t = f.state.testMany(['HK-01', 'M-socks']);
+        await asked.future;
+        f.state.settings.testUrl = 'http://changed.example.com/204';
+        release.complete();
+        await t;
+        expect(asks('M-socks'), allOf(isNotEmpty, everyElement(how)), reason: 'batch 2');
+        expect(asks('HK-01'), [how, how], reason: 'batch 1 and the trial on Xray');
+      });
+
+      test('round 6, P2-02 D: testGroup: the URL changes during the test: the trial tests as the group', () async {
+        final how = (f.state.settings.testUrl, '${f.state.settings.testTimeoutMs}');
+        final g = f.state.groups.firstWhere((g) => g.members.contains('HK-01') && g.members.contains('M-socks'));
+        f.mihomo.delayAsks.clear();
+        final t = f.state.testGroup(g);
+        await asked.future;
+        f.state.settings.testUrl = 'http://changed.example.com/204';
+        release.complete();
+        await t;
+        expect(hkOnXray(), isTrue, reason: 'the trial ran');
+        expect(asks(g.name), [how]);
+        expect(asks('HK-01'), [how], reason: 'the trial on Xray');
+      });
     });
 
     group('audit round 4, P1-02: the DNS guard reconfigures in its turn, only what it still owns', () {
@@ -1182,6 +1344,151 @@ void main() {
         await f.state.testOne('D-socks');
         expect(probing.isCompleted, isFalse, reason: 'no probe of d2 (stored) for a result about d (deployed)');
         expect(f.state.settings.dnsYaml, isNull);
+      });
+
+      // ---------------------------------------------------------- round 6
+
+      /// Advisories and notices the diagnosis shows.
+      (List<DnsAdvisory>, List<String>) shown() {
+        final advisories = <DnsAdvisory>[], notices = <String>[];
+        f.state.dnsAdvisories.listen(advisories.add);
+        f.state.notices.listen(notices.add);
+        return (advisories, notices);
+      }
+
+      test(
+        'round 6, P2-01: the trial, the restore of A and the way back are refused: unknown, nothing claimed',
+        () async {
+          final (advisories, notices) = shown();
+          answers.add(() async => 60); // would pass for a recovery if asked
+          final t = f.state.testOne('D-socks');
+          await probing.future;
+          final attempts = applier.attemptSeq;
+          core.failReloads = 3; // the trial, the restore of A, the way back (nothing to restore after it)
+          probed.complete();
+          await t;
+          await Future<void>.delayed(Duration.zero);
+          expect(applier.serving, isNull, reason: 'what runs is unknown');
+          expect(f.state.api, isNotNull, reason: 'the stale controller is still attached');
+          expect(applier.attemptSeq - attempts, 2, reason: 'the trial and its way back; no other preset tried');
+          expect(f.state.settings.dnsYaml, isNull, reason: 'the user setting');
+          expect(dTests, 1, reason: 'no test through what is unknown');
+          expect(advisories, isEmpty);
+          expect(notices.where((n) => n.contains('DoH')), isEmpty, reason: 'not reported as recovered');
+          expect(f.state.delays['D-socks'], -1);
+        },
+      );
+
+      /// A node on a commercial VPN host that fails; the probe finds UDP/53
+      /// hijacked with overseas DoH blocked: a mainland DoH trial, then an
+      /// advisory if the trial does not recover it. [refused] reloads from
+      /// the trial on are refused.
+      Future<List<DnsAdvisory>> vpnDiagnosed({required int refused}) async {
+        await library([
+          NodeInput({'name': 'V-socks', 'type': 'socks5', 'server': 'hk1.nordvpn.com', 'port': 1080}),
+        ]);
+        await f.state.reapply();
+        f.mihomo.onDelay = (name) async => name == 'V-socks' ? null : 50;
+        f.state.dnsProbeOverride = (h) async {
+          core.failReloads = refused;
+          return DnsProbeResult(
+            host: h,
+            systemIps: const ['198.18.0.1'],
+            systemError: false,
+            cnDohIps: const ['104.16.0.1'],
+            overseasDohIps: const [],
+            overseasDohReachable: false,
+          );
+        };
+        final (advisories, _) = shown();
+        final attempts = applier.attemptSeq;
+        await f.state.testOne('V-socks');
+        await Future<void>.delayed(Duration.zero);
+        expect(applier.attemptSeq - attempts, 2, reason: 'the trial and its way back');
+        expect(f.state.settings.dnsYaml, isNull);
+        return advisories;
+      }
+
+      test('round 6, P2-01: a VPN host the trial does not recover: the advisory is shown', () async {
+        final advisories = await vpnDiagnosed(refused: 0);
+        expect(advisories.map((a) => a.host), ['hk1.nordvpn.com']);
+        expect(applier.serving, isNotNull);
+      });
+
+      test('round 6, P2-01: the same, every reload refused: no advisory about what is unknown', () async {
+        final advisories = await vpnDiagnosed(refused: 3);
+        expect(applier.serving, isNull);
+        expect(advisories, isEmpty);
+      });
+
+      test(
+        'round 6, P2-01: the trial runs but no controller attaches: the user setting and the core come back',
+        () async {
+          final (_, notices) = shown();
+          core
+            ..failAttach = true
+            ..failAttachOn = trialPsn
+            ..noEndpoint = true;
+          answers.add(() async => 60);
+          final t = f.state.testOne('D-socks');
+          await probing.future;
+          probed.complete();
+          await t;
+          await Future<void>.delayed(Duration.zero);
+          expect(core.failAttach, isFalse, reason: 'the trial ran and its controller was not found');
+          expect(f.state.settings.dnsYaml, isNull);
+          expect(runningPsn(), ['system'], reason: 'no trial setting left running');
+          expect(applier.serving?.yaml, core.loaded);
+          expect(f.state.api, isNotNull);
+          expect(notices.where((n) => n.contains('DoH')), isEmpty);
+          expect(f.state.delays['D-socks'], isNot(60));
+        },
+      );
+
+      test(
+        'round 6, P2-01: an adopted core, an attempt on it fails during the test: the result is about nothing known',
+        () async {
+          applier.forgetServing();
+          final inTest = Completer<void>(), answer = Completer<void>();
+          answers[0] = () async {
+            inTest.complete();
+            await answer.future;
+            return null;
+          };
+          final t = f.state.testOne('D-socks');
+          await inTest.future;
+          final api = f.state.api;
+          core.failReloads = 1;
+          await f.state.reapply();
+          expect(applier.serving, isNull, reason: 'nothing to restore: what runs is unknown');
+          expect(f.state.api, same(api), reason: 'the same controller, on something else');
+          answer.complete();
+          await t;
+          expect(f.state.delays.containsKey('D-socks'), isFalse, reason: 'not recorded for what runs now');
+          expect(probing.isCompleted, isFalse, reason: 'not diagnosed');
+        },
+      );
+
+      test('round 6, P2-02 E: the test URL changes during the probe: the trial tests as the failure was', () async {
+        final how = (f.state.settings.testUrl, '${f.state.settings.testTimeoutMs}');
+        answers.add(() async => 60);
+        f.mihomo.delayAsks.clear();
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        f.state.settings
+          ..testUrl = 'http://changed.example.com/204'
+          ..testTimeoutMs = 1234;
+        probed.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, contains(trialPsn));
+        expect(f.state.delays['D-socks'], 60);
+        expect(
+          [
+            for (final a in f.mihomo.delayAsks)
+              if (a.name == 'D-socks') (a.url, a.timeout),
+          ],
+          [how, how],
+        );
       });
     });
 

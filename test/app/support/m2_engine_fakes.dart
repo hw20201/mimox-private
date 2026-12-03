@@ -36,6 +36,10 @@ class PluginCore extends ScriptedCore {
   /// Real script calls (the shadow replays, never calls).
   int scriptRuns = 0;
 
+  /// What a script does besides adding its rule: changes the config it
+  /// returns (an override that edits, renames or removes proxies).
+  void Function(Map<String, Object?> config)? scriptEdits;
+
   /// The next this many reloads are refused (restores included).
   int failReloads = 0;
   int _refused = 0;
@@ -47,6 +51,9 @@ class PluginCore extends ScriptedCore {
   bool failAttach = false;
   String failAttachOn = xrayPluginKey;
   int thenFailReloads = 0;
+
+  /// The armed lookup finds no controller instead of failing.
+  bool noEndpoint = false;
   int _lookups = -1;
 
   /// Once: the next reload waits for it (a switch held inside the core).
@@ -75,6 +82,7 @@ class PluginCore extends ScriptedCore {
     if (_lookups >= 0 && ++_lookups == 2) {
       _lookups = -1;
       failReloads = thenFailReloads;
+      if (noEndpoint) return null;
       throw StateError('injected: attaching to the committed deployment failed');
     }
     return super.endpoint();
@@ -84,12 +92,14 @@ class PluginCore extends ScriptedCore {
   Future<Map<String, Object?>> call(Map<String, Object?> request) async {
     if (request['method'] != 'script') return super.call(request);
     scriptRuns++;
-    final cfg = Map<String, Object?>.from(request['config'] as Map);
+    final cfg = Map<String, Object?>.from(jsonDecode(jsonEncode(request['config'])) as Map);
+    final out = {
+      ...cfg,
+      'rules': ['DOMAIN,script.example.com,DIRECT', ...(cfg['rules'] as List)],
+    };
+    scriptEdits?.call(out);
     return {
-      'config': {
-        ...cfg,
-        'rules': ['DOMAIN,script.example.com,DIRECT', ...(cfg['rules'] as List)],
-      },
+      'config': out,
       'logs': ['run $scriptRuns'],
     };
   }

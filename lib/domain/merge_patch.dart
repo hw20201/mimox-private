@@ -28,21 +28,22 @@ Map<String, Object?> diffPatch(Map<String, Object?> from, Map<String, Object?> t
     if (old is Map<String, Object?> && now is Map<String, Object?>) {
       final sub = diffPatch(old, now);
       if (sub.isNotEmpty) patch[e.key] = sub;
-    } else if (!_deepEq(old, now) || !from.containsKey(e.key)) {
+    } else if (!deepEquals(old, now) || !from.containsKey(e.key)) {
       patch[e.key] = now;
     }
   }
   return patch;
 }
 
-bool _deepEq(Object? a, Object? b) {
+/// Maps and lists equal by content, anything else by `==`.
+bool deepEquals(Object? a, Object? b) {
   if (a is Map && b is Map) {
-    return a.length == b.length && a.keys.every((k) => b.containsKey(k) && _deepEq(a[k], b[k]));
+    return a.length == b.length && a.keys.every((k) => b.containsKey(k) && deepEquals(a[k], b[k]));
   }
   if (a is List && b is List) {
     if (a.length != b.length) return false;
     for (var i = 0; i < a.length; i++) {
-      if (!_deepEq(a[i], b[i])) return false;
+      if (!deepEquals(a[i], b[i])) return false;
     }
     return true;
   }

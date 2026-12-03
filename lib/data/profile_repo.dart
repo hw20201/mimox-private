@@ -1565,4 +1565,5 @@ class _ShadowRun {
 /// Equal keys, the same proxy on the same backend. Taken from the row the
 /// generator input is built from ([gen.GenNode.configKey]), so a deployment
 /// knows what it runs without reading the database again.
-Object nodeConfigKey(Node n) => (n.type, n.upstreamName, n.engine, n.mihomoSpec, n.xrayOutbound, n.userPatch);
+gen.NodeConfigKey nodeConfigKey(Node n) =>
+    gen.NodeConfigKey((n.type, n.upstreamName, n.engine, n.mihomoSpec, n.xrayOutbound, n.userPatch));

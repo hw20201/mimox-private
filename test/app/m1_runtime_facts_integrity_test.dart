@@ -8,7 +8,7 @@ import 'package:mimox/core_bridge/tun_service.dart';
 
 import 'support/m1_fakes.dart';
 
-const _deployment = Deployment(rowId: 1, profileId: 1, contentHash: 'h', yaml: '');
+final _deployment = Deployment(rowId: 1, profileId: 1, contentHash: 'h', yaml: '');
 
 RuntimeFacts _serving({ResourceFact systemProxy = ResourceFact.none, ResourceFact capture = ResourceFact.none}) =>
     RuntimeFacts(core: ResourceState.on, serving: _deployment, systemProxy: systemProxy, capture: capture);
@@ -52,8 +52,8 @@ void main() {
   });
 
   test('a restore that left selections unverified is not active', () {
-    const r = RecoveryResult.restored(_deployment, selectionIssues: ['Proxy']);
-    const f = RuntimeFacts(
+    final r = RecoveryResult.restored(_deployment, selectionIssues: ['Proxy']);
+    final f = RuntimeFacts(
         core: ResourceState.on, serving: _deployment, systemProxy: ResourceFact.none, capture: ResourceFact.none, recovery: r);
     expect(f.outcome, SessionOutcome.degraded);
   });

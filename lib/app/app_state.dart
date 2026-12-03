@@ -45,8 +45,8 @@ import 'runtime_facts.dart';
 import 'settings.dart';
 import '../l10n/l10n.dart';
 
-/// What a delay test measured on ([AppState._measuring]).
-typedef _Measured = ({MihomoApi api, Deployment? at});
+/// What a delay test measured on, and how ([AppState._measuring]).
+typedef _Measured = ({MihomoApi api, Deployment? at, int seq, String url, int timeoutMs});
 
 /// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
 class AppState extends ChangeNotifier {
@@ -1101,7 +1101,7 @@ class AppState extends ChangeNotifier {
     try {
       // One native request for the group; each answer is then kept only for
       // the node it speaks about ([_results]).
-      final r = await a.groupDelay(g.name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      final r = await a.groupDelay(g.name, url: m.url, timeoutMs: m.timeoutMs);
       final mine = await _results(m, {for (final name in g.members) name: r[name] ?? -1});
       if (mine == null) return;
       await refreshGroups();
@@ -1125,13 +1125,29 @@ class AppState extends ChangeNotifier {
     if (left != null) await _diagnoseFailedNodes(left, m, allowAutoSwitch: true);
   }
 
-  /// What a delay test measures on: controller [api] and the deployment it
-  /// reached ([at]; null when what runs was not deployed by this process).
-  _Measured _measuring(MihomoApi a) => (api: a, at: applier.serving);
+  /// What a delay test measures on: controller [api], the deployment it
+  /// reached ([at]; null for a core this process did not deploy, adopted
+  /// as it ran), the applier's attempt count ([seq]), and the test URL and
+  /// timeout, fixed when the test starts for every request it makes.
+  _Measured _measuring(MihomoApi a) => (
+        api: a,
+        at: applier.serving,
+        seq: applier.attemptSeq,
+        url: settings.testUrl,
+        timeoutMs: settings.testTimeoutMs,
+      );
 
-  /// [m] still speaks about what runs: the same controller on the same
-  /// deployment (every apply attaches a new one, a disconnect drops both).
-  bool _stillRuns(_Measured m) => identical(api, m.api) && applier.serving?.rowId == m.at?.rowId;
+  /// [m] still speaks about what runs: the same controller (every apply
+  /// attaches a new one, a disconnect drops it) on the same deployment. An
+  /// adopted core is still the one measured only while nothing was tried on
+  /// it: a failed attempt leaves it running something unknown, which is not
+  /// taken for what was measured.
+  bool _stillRuns(_Measured m) =>
+      identical(api, m.api) &&
+      switch (m.at) {
+        final at? => applier.serving?.rowId == at.rowId,
+        null => applier.serving == null && applier.attemptSeq == m.seq,
+      };
 
   /// Of [names], the nodes stored now as [m]'s deployment runs them under
   /// those names: the same node, with the identity it was generated with
@@ -1177,7 +1193,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       final ds = await Future.wait([
-        for (final n in batch) m.api.delay(n, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+        for (final n in batch) m.api.delay(n, url: m.url, timeoutMs: m.timeoutMs),
       ]);
       return await _results(m, {for (final (i, n) in batch.indexed) n: ds[i] ?? -1});
     } finally {
@@ -1259,7 +1275,7 @@ class AppState extends ChangeNotifier {
         setEngine: repo.setEngine,
         reapply: () async => reapplyResult(await _apply(checkInUse: false), lastRecovery, lastError),
         serving: () => applier.serving,
-        delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+        delay: (name) async => api?.delay(name, url: m.url, timeoutMs: m.timeoutMs),
       );
       // Tried on both engines: what Xray reached, and failed on both.
       for (final name in cands.keys) {
@@ -1292,7 +1308,7 @@ class AppState extends ChangeNotifier {
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
     final m = _measuring(a);
-    final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+    final d = await a.delay(name!, url: m.url, timeoutMs: m.timeoutMs);
     if ((d ?? -1) > 0 || !_stillRuns(m)) return;
     final left = await _autoEngine([name], m);
     if (dnsEligible && left != null) await _diagnoseFailedNodes(left, m, allowAutoSwitch: true);
@@ -1330,12 +1346,13 @@ class AppState extends ChangeNotifier {
     _dnsGuardBusy = true;
     try {
       // On a deployment not made here the stored node is all there is.
-      Future<Node?> diagnosed(String name) async => m.at == null ? nodeByName[name] : (await _tested(m, [name]))[name];
+      Future<Map<String, Node>> diagnosed(List<String> names) async => m.at == null
+          ? {for (final name in names) name: ?nodeByName[name]}
+          : await _tested(m, names);
 
+      // One read for all; the one picked is read again before each step.
       (String name, Node node, String host)? pick;
-      for (final name in failed) {
-        final n = await diagnosed(name);
-        if (n == null) continue;
+      for (final MapEntry(key: name, value: n) in (await diagnosed(failed)).entries) {
         final host = bareDomainHostForNode(n);
         if (host == null) continue;
         final proto = n.type.toLowerCase();
@@ -1367,13 +1384,24 @@ class AppState extends ChangeNotifier {
 
       final prevDnsYaml = settings.dnsYaml;
       var triedPreset = false;
-      // What the diagnosis speaks about: the deployment [m] measured, then
-      // each one it deploys in its place, with the DNS setting it runs with.
-      ({int? row, MihomoApi? api, String? dns}) own = (row: m.at?.rowId, api: m.api, dns: prevDnsYaml);
-      bool owns() => identical(api, own.api) && applier.serving?.rowId == own.row && settings.dnsYaml == own.dns;
+      // What the diagnosis speaks about: what [m] measured (a deployment of
+      // this process, or an adopted core that is only advised about), then
+      // each deployment it puts in its place, with the DNS setting it runs
+      // with. Null once that is unknown: a step of the trial left no
+      // deployment of this process with its controller attached (the trial
+      // and its restore refused, no endpoint), which is never taken for
+      // what was measured, nor for a recovery.
+      ({_Measured on, String? dns})? own = (on: m, dns: prevDnsYaml);
+      bool owns() => own != null && _stillRuns(own!.on) && settings.dnsYaml == own!.dns;
+      void deployed(String? dns) {
+        final (a, at) = (api, applier.serving);
+        own = a == null || at == null
+            ? null
+            : (on: (api: a, at: at, seq: applier.attemptSeq, url: m.url, timeoutMs: m.timeoutMs), dns: dns);
+      }
       Future<bool> stillAbout() async {
         if (!owns()) return false;
-        final n = await diagnosed(nodeName);
+        final n = (await diagnosed([nodeName]))[nodeName];
         return n != null && n.id == node.id && bareDomainHostForNode(n) == host && owns();
       }
       final outcome = await runDnsGuard(
@@ -1391,13 +1419,13 @@ class AppState extends ChangeNotifier {
             if (!await stillAbout()) return;
             if (preset == null) {
               // The way back: only from a trial of this diagnosis.
-              if (own.dns == prevDnsYaml) return;
+              if (own!.dns == prevDnsYaml) return;
               settings.dnsYaml = prevDnsYaml;
               ok = await _apply(checkInUse: false);
-              if (ok) own = (row: applier.serving?.rowId, api: api, dns: prevDnsYaml);
+              if (ok) deployed(prevDnsYaml);
               return;
             }
-            if (own.dns != prevDnsYaml) return;
+            if (own!.dns != prevDnsYaml) return;
             triedPreset = true;
             // Only change `proxy-server-nameserver` (node endpoint resolution);
             // never overwrite `direct-nameserver` / `nameserver` so domestic
@@ -1412,28 +1440,28 @@ class AppState extends ChangeNotifier {
             settings.dnsYaml = value;
             try {
               // The preset must also take effect (a subscription's own
-              // `dns:` may shadow it when `dnsForce` is off).
-              ok = await _apply(checkInUse: false) && _runningProxyServerNameservers().join() != 'system';
+              // `dns:` may shadow it when `dnsForce` is off), on a
+              // deployment this diagnosis can go on speaking about.
+              if (await _apply(checkInUse: false) && _runningProxyServerNameservers().join() != 'system') {
+                deployed(value);
+                ok = owns();
+              }
             } finally {
-              if (ok) {
-                own = (row: applier.serving?.rowId, api: api, dns: value);
-              } else {
-                // Refused, without effect, or thrown: the setting is the
-                // user's again, and so is what runs if a deployment with
-                // the trial setting was committed.
+              if (!ok) {
+                // Refused, without effect, unattached or thrown: the setting
+                // is the user's again, and so is what runs if a deployment
+                // with the trial setting was committed. When that fails too,
+                // nothing this diagnosis owns runs any more.
                 settings.dnsYaml = prevDnsYaml;
-                if (applier.serving?.rowId != row) {
-                  await _apply(checkInUse: false);
-                  own = (row: applier.serving?.rowId, api: api, dns: prevDnsYaml);
-                }
+                if (applier.serving?.rowId != row && await _apply(checkInUse: false)) deployed(prevDnsYaml);
               }
             }
           });
           return ok;
         },
-        // Through the controller of what the diagnosis speaks about.
-        delay: (name) async =>
-            owns() ? own.api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs) : null,
+        // Through the controller of what the diagnosis speaks about, as [m]
+        // was measured.
+        delay: (name) async => owns() ? own!.on.api.delay(name, url: m.url, timeoutMs: m.timeoutMs) : null,
       );
 
       if (triedPreset) _dnsAutoTriedAt = DateTime.now();

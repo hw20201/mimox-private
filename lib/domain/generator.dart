@@ -1,6 +1,7 @@
 import 'engine_capability.dart';
 import 'clash_profile.dart' show ClashProfile, convertRelayGroups;
 import 'member_ref.dart';
+import 'merge_patch.dart' show deepEquals;
 import 'openvpn.dart';
 import 'share_link.dart';
 import 'xray.dart';
@@ -35,7 +36,21 @@ class GenNode {
 
   /// The identity of the stored node this input was made from
   /// (ProfileRepo's nodeConfigKey), carried to [GenResult.configKeyByNodeId].
-  final Object? configKey;
+  final NodeConfigKey? configKey;
+}
+
+/// What a deployment runs for one node: the stored fields its proxy and its
+/// backend are generated from. Equal keys, the same proxy on the same
+/// backend. Made by ProfileRepo's nodeConfigKey.
+final class NodeConfigKey {
+  const NodeConfigKey(this._fields);
+  final Record _fields;
+
+  @override
+  bool operator ==(Object other) => other is NodeConfigKey && other._fields == _fields;
+
+  @override
+  int get hashCode => _fields.hashCode;
 }
 
 class GenGroup {
@@ -153,8 +168,11 @@ class GenResult {
   final nameByNodeId = <int, String>{};
   final nodeIdByName = <String, int>{};
 
-  /// Node id → [GenNode.configKey] of the input each proxy was written from.
-  final configKeyByNodeId = <int, Object>{};
+  /// Node id → [GenNode.configKey] of the input each proxy was written
+  /// from, for the nodes whose proxy runs as written: [finalizeConfig] drops
+  /// a node whose proxy an override changed, renamed or removed. A node
+  /// without a key is not trackable: nothing says what runs under its name.
+  final configKeyByNodeId = <int, NodeConfigKey>{};
 
   /// Additions whose target group no longer exists (SPEC §3.4 orphaned).
   final orphanedAdditionIds = <int>[];
@@ -470,6 +488,16 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
       r.errors.add(GenIssue(tr('覆写后检查'), e.message));
     }
   }
+  // A node keeps its identity only while its proxy runs as generated: one
+  // an override changed (server, type, dialer-proxy, ...), renamed or
+  // removed is no longer what the stored node describes. Rules, DNS and
+  // groups leave the proxies, and so the identities, alone.
+  final generated = _proxiesByName(r.config);
+  final overridden = _proxiesByName(config);
+  r.configKeyByNodeId.removeWhere((id, _) {
+    final name = r.nameByNodeId[id];
+    return overridden[name] == null || !deepEquals(generated[name], overridden[name]);
+  });
   r.config = config;
   final groups = [for (final g in (config['proxy-groups'] as List? ?? const [])) if (g is Map) g];
   final proxies = [for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) '${p['name']}'];
@@ -505,6 +533,10 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
   }
   r.yaml = toYaml(managedLayer(config, m, xray: r.xrayPlugin));
 }
+
+Map<String, Map> _proxiesByName(Map<String, Object?> config) => {
+      for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) '${p['name']}': p,
+    };
 
 /// F-SET-3 default sniffer: restores hostnames from HTTP/TLS and overrides
 /// stale/polluted destination IPs. QUIC (UDP 443) sniffing is omitted by

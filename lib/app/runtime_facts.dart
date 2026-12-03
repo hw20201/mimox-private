@@ -12,6 +12,7 @@
 library;
 
 import '../core_bridge/core_controller.dart' show SysProxyObservation;
+import '../domain/generator.dart' show NodeConfigKey;
 
 /// `off | starting | on | stopping | unavailable | unknown` (runtime contract §3).
 enum ResourceState { off, starting, on, stopping, unavailable, unknown }
@@ -24,14 +25,17 @@ enum SessionOutcome { active, degraded, recovering, idle }
 /// "前态与回收"). [yaml] is the exact text the core accepted, so a restore
 /// never regenerates it or reads a different database row.
 class Deployment {
-  const Deployment({
+  /// The maps are copied, unmodifiable: what the generator's result holds
+  /// later does not change what this deployment runs.
+  Deployment({
     required this.rowId,
     required this.profileId,
     required this.contentHash,
     required this.yaml,
-    this.nameByNodeId = const {},
-    this.configKeyByNodeId = const {},
-  });
+    Map<int, String> nameByNodeId = const {},
+    Map<int, NodeConfigKey> configKeyByNodeId = const {},
+  })  : nameByNodeId = Map.unmodifiable(nameByNodeId),
+        configKeyByNodeId = Map.unmodifiable(configKeyByNodeId);
 
   /// `applied_configs.id` of the row recorded for this load.
   final int rowId;
@@ -44,9 +48,11 @@ class Deployment {
   final Map<int, String> nameByNodeId;
 
   /// Node id → identity of the stored node its proxy in [yaml] was
-  /// generated from (ProfileRepo nodeConfigKey), fixed when the config was
-  /// generated: what this deployment runs, whatever the rows say later.
-  final Map<int, Object> configKeyByNodeId;
+  /// generated from (ProfileRepo nodeConfigKey), for the nodes whose proxy
+  /// runs as generated (GenResult.configKeyByNodeId, after the overrides):
+  /// what this deployment runs, whatever the rows say later. A node without
+  /// a key is not trackable.
+  final Map<int, NodeConfigKey> configKeyByNodeId;
 
   /// The node [name] stands for in [yaml]; null for a group or a built-in.
   int? nodeIdOf(String name) {
