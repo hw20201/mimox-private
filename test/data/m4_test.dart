@@ -273,4 +273,48 @@ void main() {
     final c = await p.forNodes([1]);
     expect(c[1]!.pass, isNot(a[1]!.pass));
   });
+
+  test('M2-3: XrayPorts retains serving and rollbackable deployments, never reuses rollbackable for re-added id, recycles once superseded',
+      () async {
+    final p = XrayPorts();
+    // Deployment 1 serves node 10.
+    final dep1 = await p.forNodes([10]);
+    p.commitDeployment(1, dep1);
+    expect(p.servingDeploymentId, 1);
+    expect(p.rollbackableDeploymentId, isNull);
+    expect(p.nodeAt(dep1[10]!.port), 10);
+
+    // Identical re-apply reuses serving binding without changing port or credentials.
+    final same = await p.forNodes([10]);
+    expect(same[10]!.port, dep1[10]!.port);
+    expect(same[10]!.user, dep1[10]!.user);
+    expect(same[10]!.pass, dep1[10]!.pass);
+
+    // Failed candidate with node 20 discards node 20 while preserving deployment 1.
+    final candFail = await p.forNodes([10, 20]);
+    expect(candFail[10]!.port, dep1[10]!.port);
+    expect(p.nodeAt(candFail[20]!.port), 20);
+    p.discardCandidate([10, 20]);
+    expect(p.nodeAt(candFail[20]!.port), isNull);
+    expect(p.nodeAt(dep1[10]!.port), 10);
+
+    // Deployment 2 deletes node 10 (serves {}): deployment 1 stays rollbackable.
+    p.commitDeployment(2, const {}, previousRowId: 1);
+    expect(p.servingDeploymentId, 2);
+    expect(p.rollbackableDeploymentId, 1);
+    expect(p.nodeAt(dep1[10]!.port), 10, reason: 'rollbackable deployment 1 still owns its port');
+
+    // Re-adding node 10 (even with the SAME node id!) must NOT reuse rollbackable deployment 1's binding.
+    final dep3 = await p.forNodes([10]);
+    expect(dep3[10]!.port, isNot(dep1[10]!.port));
+    expect(dep3[10]!.user, isNot(dep1[10]!.user));
+    expect(dep3[10]!.pass, isNot(dep1[10]!.pass));
+
+    // Committing deployment 3 makes deployment 2 rollbackable and recycles deployment 1.
+    p.commitDeployment(3, dep3, previousRowId: 2);
+    expect(p.servingDeploymentId, 3);
+    expect(p.rollbackableDeploymentId, 2);
+    expect(p.nodeAt(dep1[10]!.port), isNull, reason: 'deployment 1 recycled once neither serving nor rollbackable');
+    expect(p.nodeAt(dep3[10]!.port), 10);
+  });
 }

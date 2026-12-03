@@ -13,7 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/app/dns_guard.dart' show DnsAdvisory, DnsProbeResult;
 import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/app/runtime_facts.dart' show Deployment;
+import 'package:mimox/app/runtime_facts.dart' show DeployPhase, Deployment;
 import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart' show Node;
 import 'package:mimox/data/profile_repo.dart';
@@ -25,6 +25,7 @@ import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/node_builder.dart';
 import 'package:mimox/domain/overrides.dart' show OverrideKind;
+import 'package:mimox/domain/xray.dart' show xrayOutboundFromLink, xraySummary;
 
 import 'support/m1_fakes.dart';
 import 'support/m2_engine_fakes.dart';
@@ -341,6 +342,129 @@ void main() {
       expect(out.recovery!.restored, isFalse);
       expect(out.recovery!.error, contains('core refused A'));
       expect(applier.serving, isNull);
+    });
+  });
+
+  group('M2-3: XrayPorts per-deployment bindings', () {
+    Map<String, Object?> inboundOf(String yaml, int index) {
+      final plugin = configOf(yaml)[xrayPluginKey] as Map;
+      return Map<String, Object?>.from((plugin['inbounds'] as List)[index] as Map);
+    }
+
+    Map<String, Object?> accountOf(Map<String, Object?> inbound) {
+      final settings = inbound['settings'] as Map;
+      return Map<String, Object?>.from((settings['accounts'] as List).single as Map);
+    }
+
+    test('B with Xray fails and restores A with Xray: A port & SOCKS5 auth unchanged, identical re-apply needs no Xray restart',
+        () async {
+      // Deployment A: library with Xray node K1.
+      final [k1] = await library([xrayOnly(vlessKcp)]);
+      await f.state.setActive(lib);
+      await f.state.connect();
+      expect(f.state.running, isTrue);
+      final yamlA = core.loaded!;
+      final pluginA = jsonEncode(configOf(yamlA)[xrayPluginKey]);
+      final inA = inboundOf(yamlA, 0);
+      final portA = inA['port'] as int;
+      final accA = accountOf(inA);
+      final proxyA = proxyNamed(yamlA, 'K-kcp');
+      expect(proxyA['port'], portA);
+      expect(proxyA['username'], accA['user']);
+      expect(proxyA['password'], accA['pass']);
+      expect(applier.xrayPorts.nodeAt(portA), k1);
+
+      // Candidate B adds a second Xray node K2 whose port fails to listen; B fails and rolls back to A.
+      final k2Link = vlessKcp.replaceFirst('k.example.com:2053', 'k2.example.com:2053').replaceFirst('#K-kcp', '#K-kcp-2');
+      final k2Out = xrayOutboundFromLink(k2Link);
+      final [k2] = await library([
+        NodeInput(xraySummary(k2Out, name: 'K-kcp-2'), xray: k2Out, xrayOnly: true),
+      ]);
+      final portB = (await applier.xrayPorts.forNodes([k2]))[k2]!.port;
+      // Fail only candidate B's reload; allow the rollback reload of A to succeed.
+      core.reloadErrors['?'] =
+          '[local_port_unavailable 127.0.0.1:$portB] xray plugin: xray inbound 127.0.0.1:$portB cannot listen: in use';
+      core.beforeReload = () async {
+        // Arm the next reload (restoring A) to clear the injected error.
+        core.beforeReload = () async => core.reloadErrors.clear();
+      };
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(out.issues.single.nodeId, k2);
+      expect(out.recovery!.restored, isTrue);
+      expect(core.loaded, yamlA, reason: 'A restored verbatim');
+      expect(applier.xrayPorts.nodeAt(portB), isNull, reason: 'failed candidate B port discarded');
+      expect(applier.xrayPorts.nodeAt(portA), k1, reason: 'serving deployment A binding must be preserved');
+
+      // Verify restored A still has matching SOCKS5 auth credentials between mihomo proxy and xray inbound.
+      final restoredIn = inboundOf(core.loaded!, 0);
+      final restoredAcc = accountOf(restoredIn);
+      final restoredProxy = proxyNamed(core.loaded!, 'K-kcp');
+      expect(restoredIn['port'], portA);
+      expect(restoredAcc['user'], accA['user']);
+      expect(restoredAcc['pass'], accA['pass']);
+      expect(restoredProxy['port'], portA);
+      expect(restoredProxy['username'], accA['user']);
+      expect(restoredProxy['password'], accA['pass']);
+
+      // Remove K2 and re-apply A: identical x-mimox-xray JSON means Supervisor.Apply skips Xray restart.
+      core.reloadErrors.clear();
+      await repo.deleteNodes([k2]);
+      final reapplied = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(reapplied.ok, isTrue, reason: '${reapplied.error}');
+      expect(jsonEncode(configOf(core.loaded!)[xrayPluginKey]), pluginA,
+          reason: 'identical config keeps exact port and SOCKS5 credentials without restarting Xray');
+    });
+
+    test('post-commit rollBack restores A bindings so re-applying A keeps identical Xray config', () async {
+      final [k1] = await library([xrayOnly(vlessKcp)]);
+      await f.state.setActive(lib);
+      await f.state.connect();
+      final pluginA = jsonEncode(configOf(core.loaded!)[xrayPluginKey]);
+      final portA = inboundOf(core.loaded!, 0)['port'] as int;
+
+      // Switch to profile A (no Xray nodes) and commit B.
+      final outB = await applier.apply(f.ids['A']!, managed: f.state.settings.managed);
+      expect(outB.ok, isTrue);
+      final attemptB = applier.lastAttempt!;
+      expect(attemptB.phase, DeployPhase.committed);
+      // Roll back committed B to previous deployment A (which had k1).
+      final rec = await applier.rollBack(attemptB);
+      expect(rec.restored, isTrue);
+      expect(applier.xrayPorts.nodeAt(portA), k1, reason: 'rollbackable A binding restored to serving');
+
+      // Re-apply lib (A): must still match pluginA byte-for-byte.
+      final reapplied = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(reapplied.ok, isTrue);
+      expect(jsonEncode(configOf(core.loaded!)[xrayPluginKey]), pluginA);
+    });
+
+    test('delete Xray node, deploy without it, then re-add gets a fresh port and credentials', () async {
+      final [k1] = await library([xrayOnly(vlessKcp)]);
+      await f.state.setActive(lib);
+      await f.state.connect();
+      final in1 = inboundOf(core.loaded!, 0);
+      final port1 = in1['port'] as int;
+      final acc1 = accountOf(in1);
+
+      // Delete k1, add a mihomo-only node so lib is still valid, and deploy B (without k1).
+      await repo.deleteNodes([k1]);
+      await library([mihomoOnly()]);
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
+      expect(configOf(core.loaded!)[xrayPluginKey], isNull);
+
+      // Re-add the same Xray node and deploy C: must get a brand new binding (port/creds not reused).
+      final [k1Again] = await library([xrayOnly(vlessKcp)]);
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
+      final in2 = inboundOf(core.loaded!, 0);
+      final port2 = in2['port'] as int;
+      final acc2 = accountOf(in2);
+      expect(port2, isNot(port1), reason: 'old rollbackable port must not be reused for re-added node');
+      expect(acc2['user'], isNot(acc1['user']));
+      expect(acc2['pass'], isNot(acc1['pass']));
+      expect(applier.xrayPorts.nodeAt(port1), isNull, reason: 'old deployment A binding recycled once C committed');
+      expect(applier.xrayPorts.nodeAt(port2), k1Again);
     });
   });
 

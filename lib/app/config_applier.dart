@@ -17,6 +17,7 @@ import '../domain/compile_plan.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
+import '../domain/xray.dart' show XrayEndpoint;
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'runtime_facts.dart';
@@ -102,7 +103,10 @@ class ConfigApplier {
   Deployment? _serving;
 
   /// The core stopped or this process lost track of it.
-  void forgetServing() => _serving = null;
+  void forgetServing() {
+    _serving = null;
+    xrayPorts.releaseDeployments();
+  }
 
   /// The last deployment attempt (also a dry run) and its evidence.
   DeployAttempt? lastAttempt;
@@ -196,8 +200,12 @@ class ConfigApplier {
     List<Map<String, Object?>> extraListeners = const [],
   }) async {
     // ①–⑦ candidate + overrides + static checks
-    final built = await build(profileId, managed: managed, persistOrphans: true, askPlugin: true);
-    if (!built.ok) return built;
+    final (built, xrayBindings) =
+        await _buildInternal(profileId, managed: managed, persistOrphans: true, askPlugin: true);
+    if (!built.ok) {
+      xrayPorts.discardCandidate(xrayBindings.keys);
+      return built;
+    }
     final gen = built.gen!;
     final warnings = built.warnings;
     final logs = built.scriptLogs;
@@ -210,11 +218,13 @@ class ConfigApplier {
     final invalid = await core.validate(yaml);
     if (invalid != null) {
       final failure = CoreFailure.parse(invalid);
+      final issue = _coreIssue(failure, EngineStage.preflight, gen);
+      xrayPorts.discardCandidate(xrayBindings.keys);
       // The plugin was found and is gone now: this attempt fails by name,
       // the next one is built without it.
       if (failure?.code == EngineIssueCode.pluginMissing) xrayPluginFound = false;
       return ApplyOutcome.fail(tr('内核检查'), invalid,
-          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: _coreIssue(failure, EngineStage.preflight, gen));
+          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: issue);
     }
     if (gen.xrayNodeIds.isNotEmpty) xrayPluginFound = true;
 
@@ -249,6 +259,7 @@ class ConfigApplier {
     lastAttempt = attempt;
     if (!wasRunning && startRequest == null) {
       // dry run: validated but not applied
+      xrayPorts.discardCandidate(xrayBindings.keys);
       await _setStatus(rowId, 'validated');
       return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
     }
@@ -257,6 +268,7 @@ class ConfigApplier {
     // Stop before the core is touched.
     final capture = attempt.previousLive;
     if (capture is LiveUnavailable) {
+      xrayPorts.discardCandidate(xrayBindings.keys);
       final why = tr('无法读取正在运行的策略组选择，切换已取消，内核没有改动：{0}', [capture.reason]);
       try {
         await _setStatus(rowId, 'failed', error: why);
@@ -316,6 +328,12 @@ class ConfigApplier {
         _serving = deployment;
         attempt.deployment = deployment;
         attempt.phase = DeployPhase.committed;
+        final activeBindings = {
+          for (final id in gen.xrayRunIds)
+            if (xrayBindings[id] case final e?) id: e,
+        };
+        xrayPorts.commitDeployment(rowId, activeBindings, previousRowId: previous?.rowId);
+        xrayPorts.discardCandidate(xrayBindings.keys.where((id) => !activeBindings.containsKey(id)));
       } catch (e) {
         // The core serves the new config but it could not be recorded:
         // the record and the core must not disagree (P1-01).
@@ -325,7 +343,7 @@ class ConfigApplier {
     if (err != null) {
       api?.close();
       final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start, gen);
-      if (gen.xrayPlugin != null) xrayPorts.reset();
+      xrayPorts.discardCandidate(xrayBindings.keys);
       if (wasRunning && previous != null) {
         // Whatever the core runs now is unproven until the restore is
         // checked. The candidate's 'failed' is recorded in the same
@@ -335,6 +353,7 @@ class ConfigApplier {
         return ApplyOutcome.fail(tr('应用'), err,
             gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
       }
+      xrayPorts.releaseDeployments();
       try {
         await _setStatus(rowId, 'failed', error: err);
       } catch (_) {
@@ -394,6 +413,21 @@ class ConfigApplier {
       bool persistOrphans = false,
       bool compare = true,
       bool askPlugin = false}) async {
+    final (out, _) = await _buildInternal(profileId,
+        managed: managed,
+        overrides: overrides,
+        persistOrphans: persistOrphans,
+        compare: compare,
+        askPlugin: askPlugin);
+    return out;
+  }
+
+  Future<(ApplyOutcome, Map<int, XrayEndpoint>)> _buildInternal(int profileId,
+      {ManagedSettings managed = const ManagedSettings(),
+      List<OverrideItem>? overrides,
+      bool persistOrphans = false,
+      bool compare = true,
+      bool askPlugin = false}) async {
     var input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: !xrayPluginMissing);
     if (askPlugin && xrayPluginFound == null && input.nodes.any((n) => n.xray != null)) {
       // M2-ENG-01: asked before anything below runs (scripts included), so a
@@ -406,6 +440,7 @@ class ConfigApplier {
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;
+    final bindings = xray ?? const <int, XrayEndpoint>{};
     // M2-PLAN-01: the input as the old path is about to use it. Nothing on
     // the shadow side may change or stop the old path: every failure there
     // ends up as the report's error.
@@ -424,13 +459,13 @@ class ConfigApplier {
     // generateConfig below (no await in between): the shadow generates in it.
     final english = L10n.english;
     final tape = ScriptTape();
-    Future<ApplyOutcome> done(ApplyOutcome out) async {
-      if (!compare) return out;
+    Future<(ApplyOutcome, Map<int, XrayEndpoint>)> done(ApplyOutcome out) async {
+      if (!compare) return (out, bindings);
       final seq = ++_shadowSeq;
       lastShadow = null;
       if (!shadowing) {
         _shadowLatest = null;
-        return out;
+        return (out, bindings);
       }
       final oldLayer = out.ok ? null : out.layer;
       ShadowReport failed(Object e) => ShadowReport(inputDigest: '', oldLayer: oldLayer, error: 'shadow: $e');
@@ -462,7 +497,7 @@ class ConfigApplier {
         if (seq == _shadowSeq) lastShadow = r;
         return r;
       });
-      return out;
+      return (out, bindings);
     }
 
     final gen = generateConfig(input, xrayEndpoints: xray);
@@ -647,6 +682,7 @@ class ConfigApplier {
       String? failedError}) async {
     if (!core.isRunning) {
       _serving = null;
+      xrayPorts.releaseDeployments();
       return RecoveryResult.failed(target, tr('内核已经停止'));
     }
     String? err;
@@ -669,9 +705,11 @@ class ConfigApplier {
     if (err != null) {
       api?.close();
       _serving = null;
+      xrayPorts.releaseDeployments();
       return RecoveryResult.failed(target, err);
     }
     _serving = target;
+    xrayPorts.restoreDeployment(target.rowId);
     List<String> issues;
     try {
       // One deadline for every request of the selection restore: past it
