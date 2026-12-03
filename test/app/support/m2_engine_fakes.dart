@@ -48,8 +48,15 @@ class PluginCore extends ScriptedCore {
   int thenFailReloads = 0;
   int _lookups = -1;
 
+  /// Once: the next reload waits for it (a switch held inside the core).
+  Future<void> Function()? beforeReload;
+
   @override
   Future<String?> reload(String configYaml) async {
+    if (beforeReload case final hold?) {
+      beforeReload = null;
+      await hold();
+    }
     if (failReloads == 0) {
       final err = await super.reload(configYaml);
       if (err == null && failAttach && configYaml.contains(xrayPluginKey)) {

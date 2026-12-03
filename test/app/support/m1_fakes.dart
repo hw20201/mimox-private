@@ -68,6 +68,10 @@ class FakeMihomo {
   /// Delay test results by proxy name; any other proxy times out.
   final delayMs = <String, int>{};
 
+  /// Answers the delay tests instead of [delayMs] (null: timeout); a test
+  /// holds one by not completing it yet.
+  Future<int?> Function(String name)? onDelay;
+
   /// Runs after each load: lets a test change what the core reports
   /// (a group missing, another type, a member gone).
   void Function(FakeMihomo m)? afterLoad;
@@ -147,7 +151,8 @@ class FakeMihomo {
         },
       }));
     } else if (path.startsWith('/proxies/') && path.endsWith('/delay')) {
-      final d = delayMs[path.substring('/proxies/'.length, path.length - '/delay'.length)];
+      final name = path.substring('/proxies/'.length, path.length - '/delay'.length);
+      final d = onDelay == null ? delayMs[name] : await onDelay!(name);
       req.response.statusCode = d == null ? 504 : 200;
       req.response.write(jsonEncode(d == null ? {'message': 'timeout'} : {'delay': d}));
     } else if (path.startsWith('/proxies/')) {

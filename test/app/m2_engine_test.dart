@@ -5,6 +5,7 @@
 // availability_test.go): a config with Xray nodes and no plugin gets
 // "[plugin_missing] ...", only after the config itself passed. No real Xray
 // runs here; TestXrayAcceptance is that check, recorded separately.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -435,6 +436,64 @@ void main() {
         expect(applier.serving, isNull, reason: 'nothing claims to know what runs');
         expect((await repo.node(r))!.engine, engineAuto, reason: 'the user\'s choice, not a guess');
       });
+
+      test(
+        'audit round 3, P2-01: nothing deployed, or the old deployment still serves: no reload to undo it',
+        () async {
+          var reapplies = 0;
+          Future<String?> counted() {
+            reapplies++;
+            return reapply();
+          }
+
+          final loaded = core.loaded;
+          // The first write fails, landed or not: nothing was deployed.
+          for (final landed in [false, true]) {
+            reapplies = 0;
+            var first = true;
+            await expectLater(
+              tryOnXray(
+                cands,
+                setEngine: (id, engine) async {
+                  if (landed || !first) await repo.setEngine(id, engine);
+                  if (first) {
+                    first = false;
+                    throw StateError('injected: write');
+                  }
+                },
+                reapply: counted,
+                serving: () => applier.serving,
+                delay: (_) async => 99,
+              ),
+              throwsA(isA<StateError>()),
+            );
+            expect(reapplies, 0, reason: 'landed $landed');
+            expect(core.loaded, loaded);
+            expect((await repo.node(r))!.engine, engineAuto, reason: 'written back as auto, landed $landed');
+          }
+          // The trial is refused before the core is touched, then writing auto
+          // back fails once: the old deployment serves, so no second reload.
+          core.xrayCheck = '[outbound_invalid] xray plugin: outbound: rejected';
+          reapplies = 0;
+          var writes = 0;
+          await expectLater(
+            tryOnXray(
+              cands,
+              setEngine: (id, engine) async {
+                if (writes++ == 1) throw StateError('injected: write back');
+                await repo.setEngine(id, engine);
+              },
+              reapply: counted,
+              serving: () => applier.serving,
+              delay: (_) async => 99,
+            ),
+            throwsA(isA<StateError>()),
+          );
+          expect(reapplies, 1, reason: 'the trial only');
+          expect(core.loaded, loaded);
+          await matches();
+        },
+      );
     });
 
     group('audit round 2, P2-01: the trial was committed, then attaching to it failed', () {
@@ -509,6 +568,157 @@ void main() {
         expect(loadedOnXray(), isTrue);
         expect((await repo.node(r))!.engine, engineAutoXray);
         expect(applier.serving?.yaml, core.loaded);
+      });
+    });
+
+    group('audit round 3, P1-01: the auto engine changes what runs in its turn, on what it tested', () {
+      final hkLink = realityTcp.replaceFirst('#R-reality', '#HK-01');
+      late int hkA, sub, hkB;
+
+      /// The first test of HK-01 (the one each case starts while the
+      /// library, A, serves) waits for [release] and fails; later ones
+      /// answer (B's node in use, the trial on Xray).
+      late Completer<void> asked, release;
+      var hkTests = 0;
+
+      /// The next reload waits until the returned completer completes;
+      /// [entered] completes once it is waiting.
+      Completer<void> holdNextReload(Completer<void> entered) {
+        final go = Completer<void>();
+        core.beforeReload = () {
+          entered.complete();
+          return go.future;
+        };
+        return go;
+      }
+
+      Future<String> engineOf(int id) async => (await repo.node(id))!.engine;
+      bool hkOnXray() => proxyNamed(core.loaded!, 'HK-01')['server'] == '127.0.0.1';
+
+      setUp(() async {
+        [_, hkA] = await library([mihomoOnly(), dual(hkLink)]);
+        sub = await repo.createSubscription(url: 'https://sub.example.com/b', name: 'B');
+        await repo.applySubscriptionContent(sub, FetchResult(body: base64.encode(utf8.encode('$hkLink\n'))));
+        hkB = (await repo.nodesOf(sub)).single.id;
+        asked = Completer();
+        release = Completer();
+        hkTests = 0;
+        f.mihomo.onDelay = (name) async {
+          if (name != 'HK-01') return 50;
+          if (hkTests++ > 0) return 80;
+          asked.complete();
+          await release.future;
+          return null;
+        };
+        f.state.dnsProbeOverride = (h) async => DnsProbeResult(
+          host: h,
+          systemIps: const ['203.0.113.1'],
+          systemError: false,
+          cnDohIps: const ['203.0.113.1'],
+          overseasDohIps: const ['203.0.113.1'],
+          overseasDohReachable: true,
+        );
+        f.state.setUiBackground(true);
+        await serveA();
+        await f.state.setActive(lib);
+        expect(hkOnXray(), isFalse);
+      });
+
+      test('A: the user switches to B, which has its own HK-01, while A\'s test runs', () async {
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        await f.state.setActive(sub);
+        final reloads = core.targets.length;
+        release.complete();
+        await t;
+        expect(applier.serving?.profileId, sub);
+        expect(core.loaded, isNot(contains(xrayPluginKey)), reason: 'nothing deployed on B for A\'s result');
+        expect(core.targets.length, reloads);
+        expect(await engineOf(hkB), engineAuto, reason: 'B\'s HK-01 is not the node A tested');
+        expect(await engineOf(hkA), engineAuto);
+        expect(f.state.delays['HK-01'], isNot(-1), reason: 'A\'s result is not shown as B\'s');
+      });
+
+      test('B: the user locks the node to mihomo while its test runs', () async {
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        await f.state.setNodeEngine(hkA, 'mihomo');
+        final reloads = core.targets.length;
+        release.complete();
+        await t;
+        expect(await engineOf(hkA), 'mihomo');
+        expect(core.targets.length, reloads, reason: 'no second switch');
+        expect(hkOnXray(), isFalse);
+      });
+
+      test('B: the lock was refused by the core and the deployment restored: the stored choice still wins', () async {
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        final row = applier.serving!.rowId;
+        core.failReloads = 1; // the edit's reload; the restore works
+        await f.state.setNodeEngine(hkA, 'mihomo');
+        expect(applier.serving?.rowId, row, reason: 'the deployment the test ran on serves again');
+        final reloads = core.targets.length;
+        release.complete();
+        await t;
+        expect(await engineOf(hkA), 'mihomo', reason: 'read again in its turn, not taken from the index');
+        expect(core.targets.length, reloads, reason: 'no trial');
+        expect(hkOnXray(), isFalse);
+      });
+
+      test('C: the user disconnects while the test runs', () async {
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        await f.state.disconnect();
+        final targets = core.targets.length;
+        release.complete();
+        await t;
+        expect(core.isRunning, isFalse);
+        expect(f.state.api, isNull);
+        expect(applier.serving, isNull, reason: 'no deployment claimed');
+        expect(core.targets.length, targets, reason: 'nothing started or reloaded');
+        expect(await engineOf(hkA), engineAuto);
+      });
+
+      test('D: the switch holds the turn when the result comes: the switch wins, the result is dropped', () async {
+        release.complete();
+        final entered = Completer<void>();
+        final go = holdNextReload(entered);
+        final sw = f.state.setActive(sub);
+        await entered.future; // inside the core; A still serves
+        final t = f.state.testOne('HK-01');
+        // Written just before the auto engine queues behind the switch.
+        while (f.state.delays['HK-01'] != -1) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        go.complete();
+        await sw;
+        final reloads = core.targets.length;
+        await t;
+        expect(applier.serving?.profileId, sub);
+        expect(core.targets.length, reloads, reason: 'no trial on B');
+        expect(core.loaded, isNot(contains(xrayPluginKey)));
+        expect(await engineOf(hkB), engineAuto);
+        expect(await engineOf(hkA), engineAuto);
+      });
+
+      test('D: the auto engine holds the turn when the user switches: its trial on A, then B runs', () async {
+        release.complete();
+        final entered = Completer<void>();
+        final go = holdNextReload(entered);
+        final t = f.state.testOne('HK-01');
+        await entered.future; // the trial is inside the core
+        final sw = f.state.setActive(sub);
+        go.complete();
+        await t;
+        expect(await engineOf(hkA), engineAutoXray, reason: 'tried while A served, and Xray reached it');
+        await sw;
+        expect(f.state.lastError, isNull);
+        expect(f.state.active?.id, sub, reason: 'the user\'s last choice');
+        expect(applier.serving?.profileId, sub);
+        expect(applier.serving?.yaml, core.loaded);
+        expect(core.loaded, isNot(contains(xrayPluginKey)));
+        expect(await engineOf(hkB), engineAuto);
       });
     });
 

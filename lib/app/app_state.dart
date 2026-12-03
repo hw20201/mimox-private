@@ -454,8 +454,10 @@ class AppState extends ChangeNotifier {
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
   /// when [start] is set, otherwise hot-reloads it if it is running.
   /// Generates and runs the active profile. False when the core refused
-  /// it (the previous config keeps running; [lastError] says why).
-  Future<bool> _apply({bool start = false}) async {
+  /// it (the previous config keeps running; [lastError] says why). Then the
+  /// node in use gets one test, unless [checkInUse] is off (the auto
+  /// engine's own trial tests its nodes).
+  Future<bool> _apply({bool start = false, bool checkInUse = true}) async {
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
@@ -500,7 +502,7 @@ class AppState extends ChangeNotifier {
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
     await _syncTun(p.id, plan, tunRules);
-    if (!_autoEngineBusy) unawaited(_checkNodeInUse());
+    if (checkInUse) unawaited(_checkNodeInUse());
     return true;
   }
 
@@ -1079,16 +1081,19 @@ class AppState extends ChangeNotifier {
       }
       return;
     }
+    final at = applier.serving;
     testing.add(g.name);
     notifyListeners();
     try {
       final r = await a.groupDelay(g.name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      // Measured on what ran then; another config may use the same names now.
+      if (!identical(api, a)) return;
       for (final m in g.members) {
         delays[m] = r[m] ?? -1;
       }
       await refreshGroups();
       final failed = [for (final m in g.members) if ((r[m] ?? -1) <= 0) m];
-      await _autoEngine(failed);
+      if (!await _autoEngine(failed, a, at)) return;
       final stillFailed = [for (final m in failed) if ((delays[m] ?? -1) <= 0) m];
       if (stillFailed.isNotEmpty) {
         await _diagnoseFailedNodes(stillFailed, allowAutoSwitch: stillFailed.length == g.members.length);
@@ -1102,13 +1107,15 @@ class AppState extends ChangeNotifier {
   Future<void> testOne(String proxy, {bool autoSwitch = true}) async {
     final a = api;
     if (a == null) return _testOffline([proxy]);
+    final at = applier.serving;
     testing.add(proxy);
     notifyListeners();
     try {
       final d = await a.delay(proxy, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      if (!identical(api, a)) return;
       delays[proxy] = d ?? -1;
       if (autoSwitch && (d ?? -1) <= 0) {
-        await _autoEngine([proxy]);
+        if (!await _autoEngine([proxy], a, at)) return;
         if ((delays[proxy] ?? -1) <= 0) {
           await _diagnoseFailedNodes([proxy], allowAutoSwitch: true);
         }
@@ -1133,7 +1140,6 @@ class AppState extends ChangeNotifier {
   Stream<String> get notices => _notices.stream;
   Stream<DnsAdvisory> get dnsAdvisories => _dnsAdvisories.stream;
 
-  bool _autoEngineBusy = false;
   bool _dnsGuardBusy = false;
   DateTime? _dnsAutoTriedAt;
   final _dnsAdvisedNodeIds = <int>{};
@@ -1149,21 +1155,40 @@ class AppState extends ChangeNotifier {
   /// on the Xray plugin; the ones Xray reaches stay there ('auto:xray'), the
   /// others go back. Users see a dead node, not a core problem, so MimoX
   /// switches for them instead of asking.
-  Future<void> _autoEngine(List<String> failed) async {
-    if (_autoEngineBusy || failed.isEmpty || api == null) return;
-    final now = DateTime.now();
-    final cands = xrayRetryCandidates(failed, nodeByName, _xrayTriedAt,
-        now: now, xrayPluginMissing: applier.xrayPluginMissing);
-    if (cands.isEmpty) return;
-    _autoEngineBusy = true;
-    try {
+  ///
+  /// [failed] were tested through [a] while [at] served. The switch changes
+  /// what runs, so it waits its turn in [_guard] behind whatever the user
+  /// started meanwhile, and then acts only on that same deployment: every
+  /// apply records a new row and attaches a new controller, a disconnect
+  /// forgets both. Its nodes are found by [at]'s names, never by the names
+  /// running now, and read again: an engine chosen meanwhile stays.
+  /// False when the test no longer speaks about what runs.
+  Future<bool> _autoEngine(List<String> failed, MihomoApi a, Deployment? at) async {
+    if (at == null || !identical(api, a)) return identical(api, a);
+    // Nothing worth trying (the in-memory index): no turn to wait for.
+    if (xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing).isEmpty) {
+      return true;
+    }
+    var current = false;
+    await _guard(() async {
+      current = identical(api, a);
+      if (!current || applier.serving?.rowId != at.rowId) return;
+      final idByName = {for (final e in at.nameByNodeId.entries) e.value: e.key};
+      final tested = {
+        for (final name in failed)
+          if (idByName[name] case final id?) name: ?await repo.node(id),
+      };
+      final now = DateTime.now();
+      final cands =
+          xrayRetryCandidates(failed, tested, _xrayTriedAt, now: now, xrayPluginMissing: applier.xrayPluginMissing);
+      if (cands.isEmpty) return;
       for (final n in cands.values) {
         _xrayTriedAt[n.id] = now;
       }
       final ok = await tryOnXray(
         cands,
         setEngine: repo.setEngine,
-        reapply: () async => reapplyResult(await _apply(), lastRecovery, lastError),
+        reapply: () async => reapplyResult(await _apply(checkInUse: false), lastRecovery, lastError),
         serving: () => applier.serving,
         delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
       );
@@ -1171,12 +1196,8 @@ class AppState extends ChangeNotifier {
       dataRevision++;
       if (ok.isNotEmpty) _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]));
       await refreshGroups();
-    } catch (e) {
-      lastError = '$e';
-    } finally {
-      _autoEngineBusy = false;
-      notifyListeners();
-    }
+    });
+    return current;
   }
 
   /// After connecting or switching: the node the main group is using right
@@ -1198,10 +1219,11 @@ class AppState extends ChangeNotifier {
         n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) && !applier.xrayPluginMissing;
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
+    final at = applier.serving;
     final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
-    if ((d ?? -1) > 0) return;
+    if ((d ?? -1) > 0 || !identical(api, a)) return;
     if (xrayEligible) {
-      await _autoEngine([name]);
+      if (!await _autoEngine([name], a, at)) return;
       if ((delays[name] ?? -1) > 0) return;
     }
     if (dnsEligible) {
@@ -1409,13 +1431,15 @@ class AppState extends ChangeNotifier {
 
   /// Tests a set of proxies a few at a time.
   Future<void> testMany(List<String> names) async {
-    if (api == null) return _testOffline(names);
+    final a = api;
+    if (a == null) return _testOffline(names);
+    final at = applier.serving;
     final k = settings.testConcurrency.clamp(1, 64);
     for (var i = 0; i < names.length; i += k) {
       await Future.wait([for (final n in names.skip(i).take(k)) testOne(n, autoSwitch: false)]);
     }
     final failed = [for (final n in names) if ((delays[n] ?? -1) <= 0) n];
-    if (failed.isNotEmpty) await _autoEngine(failed);
+    await _autoEngine(failed, a, at);
   }
 
   // ---------------------------------------------------------------- profiles

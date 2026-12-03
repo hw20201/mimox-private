@@ -54,8 +54,10 @@ Future<Map<String, int>> tryOnXray(
   // restored deployment keeps its row and what it had on Xray.
   final before = serving()?.rowId;
   final onXrayIn = <int, Set<int>>{};
+  var deployed = false;
   Future<String?> deploy(Iterable<Node> onXray) async {
     final ids = {for (final n in onXray) n.id};
+    deployed = true;
     try {
       return await reapply();
     } finally {
@@ -66,8 +68,9 @@ Future<Map<String, int>> tryOnXray(
 
   try {
     for (final n in cands.values) {
-      await setEngine(n.id, engineAutoXray);
+      // Counted before the write: one that threw may still have landed.
       switched.add(n);
+      await setEngine(n.id, engineAutoXray);
     }
     if (await deploy(switched) != null) {
       // The core still runs them on mihomo.
@@ -98,10 +101,12 @@ Future<Map<String, int>> tryOnXray(
     }
     return ok;
   } catch (e, st) {
-    // Back to the auto engine and the core on that. Then the stored engines
-    // follow the deployment that serves: one made here keeps its nodes on
-    // Xray; any other, or an unknown one, has them on auto. Whatever fails
-    // here is reported with the first failure, never dropped.
+    // Back to the auto engine, and the core on that only when a deploy here
+    // may have changed what runs (the one from before is not known to
+    // serve). Then the stored engines follow the deployment that serves:
+    // one made here keeps its nodes on Xray; any other, or an unknown one,
+    // has them on auto. Whatever fails here is reported with the first
+    // failure, never dropped.
     final rollback = <Object>[];
     Future<void> store(Node n, String engine) async {
       try {
@@ -114,12 +119,14 @@ Future<Map<String, int>> tryOnXray(
     for (final n in switched) {
       await store(n, engineAuto);
     }
-    try {
-      if (await deploy(const []) case final failure?) {
-        rollback.add(StateError(tr('改回自动后重新应用没有成功：{0}', [failure])));
+    if (deployed && (before == null || serving()?.rowId != before)) {
+      try {
+        if (await deploy(const []) case final failure?) {
+          rollback.add(StateError(tr('改回自动后重新应用没有成功：{0}', [failure])));
+        }
+      } catch (r) {
+        rollback.add(r);
       }
-    } catch (r) {
-      rollback.add(r);
     }
     final onXray = onXrayIn[serving()?.rowId] ?? const {};
     for (final n in switched) {

@@ -51,6 +51,41 @@ jobs:
         if: runner.os == 'Linux'
         run: go test -race -count=1 -run '^(TestPreflightReportsAMissingPluginWithItsCode|TestCodedFailures|TestPluginProbe|TestValidateChecksXrayInboundsAndApplyManaged|TestValidateWithXrayExplicitBinary)$' ./engine
 
+  xray-real:
+    name: Real Xray acceptance (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: |
+            core/go.sum
+            plugins/xray/go.sum
+      # The plugin as the product ships it (plugins/xray/build.ps1): built
+      # from the xray-core version pinned in plugins/xray/go.mod, its module
+      # hashes (SHA-256) fixed by go.sum and checked by go mod verify.
+      - name: Build the pinned Xray plugin
+        working-directory: plugins/xray
+        run: |
+          go mod download
+          go mod verify
+          CGO_ENABLED=0 go build -trimpath -ldflags '-s -w -buildid=' -o "$RUNNER_TEMP/xray" github.com/xtls/xray-core/main
+          "$RUNNER_TEMP/xray" version | head -n 1
+          sha256sum "$RUNNER_TEMP/xray"
+      # These tests skip without a binary; here a skip fails the job.
+      - name: Real Xray tests
+        working-directory: core
+        shell: bash
+        env:
+          XRAY_BIN: ${{ runner.temp }}/xray
+        run: |
+          go test -count=1 -v -run '^(TestXrayAcceptance|TestPluginProbe|TestRealXrayNamesTheRejectedOutbound)$' ./engine | tee "$RUNNER_TEMP/xray-test.txt"
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/xray-test.txt"; then
+            echo 'a real Xray test was skipped'
+            exit 1
+          fi
+
   flutter:
     name: Flutter Analyze & Test
     runs-on: ubuntu-latest
