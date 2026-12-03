@@ -1,6 +1,8 @@
 // P1-05: "Active" only when every resource is proven to match the request;
 // a resource requested off that is still on or unknown keeps the session
 // degraded, and idle needs every resource proven off.
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/runtime_facts.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
@@ -97,13 +99,13 @@ void main() {
 
     test('a takeover that never completed → unresolved, degraded until the user decides', () async {
       final f = await open(
-          stale: SysProxyRelease.fromJson(const {
+          stale: SysProxyRelease.parse(jsonEncode({
         'outcome': 'unresolved',
         'ours': [],
         'external': [],
         'unknown': ['ProxyEnable', 'ProxyServer'],
         'reason': 'another program changed the system proxy while MimoX was setting it (ProxyServer)',
-      }));
+      })));
       await f.state.connect();
       var facts = f.state.runtimeFacts;
       final c = f.state.sysProxyConflict;

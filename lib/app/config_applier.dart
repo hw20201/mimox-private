@@ -28,9 +28,15 @@ class ApplyOutcome {
         layer = null,
         error = null,
         recovery = null,
-        coreIssue = null;
+        coreIssue = null,
+        cleanupError = null;
   ApplyOutcome.fail(this.layer, this.error,
-      {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.recovery, this.coreIssue})
+      {this.gen,
+      this.warnings = const [],
+      this.scriptLogs = const {},
+      this.recovery,
+      this.coreIssue,
+      this.cleanupError})
       : ok = false;
 
   /// M2-ENG-01: the coded failure the core reported (a missing plugin, a
@@ -48,6 +54,10 @@ class ApplyOutcome {
     final i? => i.explain(gen?.nameByNodeId[i.nodeId]),
     null => error,
   };
+
+  /// A failed cold start whose core could not be confirmed stopped: why
+  /// (next to [error], the start's own failure).
+  final String? cleanupError;
 
   /// Set when a hot reload failed and the previous deployment had to be put
   /// back (runtime contract R1): whether that worked, and why not.
@@ -75,6 +85,10 @@ class ApplyOutcome {
 /// otherwise put back the deployment that was serving before (M1-WIN-01).
 class ConfigApplier {
   ConfigApplier(this.repo, this.core, this.dataDir);
+
+  /// The whole selection restore after a rollback, every request included
+  /// (tests shorten it).
+  Duration selectionRestoreDeadline = const Duration(seconds: 5);
 
   final ProfileRepo repo;
   final CoreController core;
@@ -257,6 +271,8 @@ class ConfigApplier {
     // From here any exception is a failure of this attempt with a possible
     // side effect in the core: it is compensated, never thrown past.
     attempt.phase = DeployPhase.coreChanging;
+    // Desktop: the app's own proxy port too (Android serves through the VPN).
+    final port = Platform.isAndroid ? null : managed.mixedPort;
     try {
       err = wasRunning ? await core.reload(yaml) : await _startAndWait(startRequest!(yaml));
       if (err == null) {
@@ -267,8 +283,6 @@ class ConfigApplier {
           err = tr('控制端点不可用');
         } else {
           api = MihomoApi(ep);
-          // Desktop: the app's own proxy port too (Android serves through the VPN).
-          final port = Platform.isAndroid ? null : managed.mixedPort;
           if (await _healthy(api, mixedPort: port)) {
             attempt.phase = DeployPhase.healthy;
           } else {
@@ -289,6 +303,7 @@ class ConfigApplier {
         yaml: yaml,
         nameByNodeId: gen.nameByNodeId,
         configKeyByNodeId: gen.configKeyByNodeId,
+        mixedPort: port,
       );
       try {
         await db.transaction(() async {
@@ -315,7 +330,7 @@ class ConfigApplier {
         // checked. The candidate's 'failed' is recorded in the same
         // transaction as the restored deployment.
         _serving = null;
-        attempt.recovery = await _restoreFor(attempt, previous, 'failed', err, managed: managed);
+        attempt.recovery = await _restoreFor(attempt, previous, 'failed', err);
         return ApplyOutcome.fail(tr('应用'), err,
             gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
       }
@@ -330,15 +345,19 @@ class ConfigApplier {
         attempt.recovery = const RecoveryResult.noEvidence();
       } else {
         // Cold start failed: never leave the new core running or load any
-        // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态").
-        try {
-          if (core.isRunning) await core.stop();
-        } catch (_) {}
+        // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态"). Stopped is
+        // recorded only once the core is.
         _serving = null;
-        attempt.phase = DeployPhase.stopped;
+        attempt.cleanupError = await _stopAfterFailedStart();
+        attempt.phase = attempt.cleanupError == null ? DeployPhase.stopped : DeployPhase.stopUnconfirmed;
       }
       return ApplyOutcome.fail(tr('应用'), err,
-          gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
+          gen: gen,
+          warnings: warnings,
+          scriptLogs: logs,
+          recovery: attempt.recovery,
+          coreIssue: issue,
+          cleanupError: attempt.cleanupError);
     }
     // The new config is already live and committed above (with x-mimox-select
     // applied inside the core). Synchronizing remaining selections via REST is
@@ -534,26 +553,25 @@ class ConfigApplier {
   /// Rolls back an attempt that was committed but then failed in its caller
   /// (attaching the UI, the system proxy, the TUN): the previous deployment
   /// and its selections come back and the history records the rollback.
-  Future<RecoveryResult> rollBack(DeployAttempt attempt, {ManagedSettings managed = const ManagedSettings()}) async {
+  Future<RecoveryResult> rollBack(DeployAttempt attempt) async {
     final previous = attempt.previous;
     if (previous == null) {
       attempt.recovery = const RecoveryResult.noEvidence();
       return attempt.recovery!;
     }
     _serving = null;
-    attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null, managed: managed);
+    attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null);
     return attempt.recovery!;
   }
 
-  Future<RecoveryResult> _restoreFor(DeployAttempt attempt, Deployment previous, String failedStatus, String? failedError,
-      {ManagedSettings managed = const ManagedSettings()}) async {
+  Future<RecoveryResult> _restoreFor(
+      DeployAttempt attempt, Deployment previous, String failedStatus, String? failedError) async {
     attempt
       ..phase = DeployPhase.rollingBack
       ..failedRowStatus = failedStatus
       ..failedRowError = failedError;
     final r = await restore(previous,
         live: attempt.previousLive,
-        managed: managed,
         failedRowId: attempt.rowId,
         failedStatus: failedStatus,
         failedError: failedError);
@@ -623,7 +641,6 @@ class ConfigApplier {
   /// [RecoveryResult.recordError]: restored but not complete.
   Future<RecoveryResult> restore(Deployment target,
       {LiveCapture live = const LiveNotApplicable(),
-      ManagedSettings managed = const ManagedSettings(),
       int? failedRowId,
       String? failedStatus,
       String? failedError}) async {
@@ -641,8 +658,8 @@ class ConfigApplier {
           err = tr('控制端点不可用');
         } else {
           api = MihomoApi(ep);
-          final port = Platform.isAndroid ? null : managed.mixedPort;
-          if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+          // On the port [target] listens on, not on the current settings'.
+          if (!await _healthy(api, mixedPort: target.mixedPort)) err = tr('内核启动后 5 秒内没有响应');
         }
       }
     } catch (e) {
@@ -656,7 +673,13 @@ class ConfigApplier {
     _serving = target;
     List<String> issues;
     try {
-      issues = await _restoreLiveSelections(api!, target, live);
+      // One deadline for every request of the selection restore: past it
+      // the requests are closed (finally) and the result is unverified, so
+      // a hung controller cannot hold the guard and block a disconnect.
+      issues = await _restoreLiveSelections(api!, target, live).timeout(selectionRestoreDeadline,
+          onTimeout: () => [
+                tr('策略组选择无法核实：{0}', [tr('{0} 秒内没有完成', ['${selectionRestoreDeadline.inSeconds}'])])
+              ]);
     } catch (e) {
       issues = [tr('策略组选择无法核实：{0}', ['$e'])];
     } finally {
@@ -789,20 +812,30 @@ class ConfigApplier {
 
   Future<String?> _startAndWait(StartRequest req) async {
     final done = Completer<String?>();
-    late final StreamSubscription<CoreStatus> sub;
-    sub = core.status.listen((s) {
+    final sub = core.status.listen((s) {
       if (done.isCompleted) return;
       if (s.state == CoreState.running) done.complete(null);
       if (s.state == CoreState.error) done.complete(s.error ?? tr('内核启动失败'));
     });
-    final granted = await core.start(req);
-    if (!granted) {
+    try {
+      if (!await core.start(req)) return tr('没有获得 VPN 权限');
+      return await done.future.timeout(const Duration(seconds: 20), onTimeout: () => tr('内核启动超时'));
+    } finally {
       await sub.cancel();
-      return tr('没有获得 VPN 权限');
     }
-    final r = await done.future.timeout(const Duration(seconds: 20), onTimeout: () => tr('内核启动超时'));
-    await sub.cancel();
-    return r;
+  }
+
+  /// Stops whatever a failed cold start may have brought up: always, since
+  /// a start given up on (timed out, refused late) can still be coming up
+  /// while [CoreController.isRunning] is false. Null once the core is
+  /// confirmed off; otherwise why it is not.
+  Future<String?> _stopAfterFailedStart() async {
+    try {
+      await core.stop();
+    } catch (e) {
+      return tr('停止内核失败：{0}', ['$e']);
+    }
+    return core.isRunning ? tr('内核没有确认退出') : null;
   }
 
   /// Within 5 s overall (each request too: a connected request waiting for

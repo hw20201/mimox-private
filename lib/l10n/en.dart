@@ -1508,4 +1508,9 @@ const en = <String, String>{
   '内核现在运行的配置无法确认：{0}；恢复原来的配置失败：{1}':
       'What the core runs now cannot be confirmed: {0}; putting the previous config back failed: {1}',
   '自动换内核没有完成：{0}；改回时也出错：{1}': 'The automatic engine change did not finish: {0}; changing back failed too: {1}',
+  // ---- M1/M2 final audit
+  '内核没有确认退出': 'The core did not confirm that it exited',
+  '停止内核失败：{0}': 'Stopping the core failed: {0}',
+  '清理：{0}': 'Cleanup: {0}',
+  '{0} 秒内没有完成': 'Not finished within {0} seconds',
 };
