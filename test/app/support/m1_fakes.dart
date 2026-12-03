@@ -439,6 +439,7 @@ Future<M1Fixture> openM1({
   Map<String, String Function(String tag)> profiles = const {},
   Map<String, Object> prefs = const {},
   ScriptedCore Function(FakeMihomo)? makeCore,
+  bool? sessionHostSupported,
 }) async {
   // The test binding answers every HTTP request with 400 otherwise.
   HttpOverrides.global = null;
@@ -463,6 +464,7 @@ Future<M1Fixture> openM1({
     core: core,
     prefs: await SharedPreferences.getInstance(),
     dataDir: dir,
+    sessionHostSupported: sessionHostSupported,
   );
   state.tunService = FakeTun();
   state.settings.mixedPort = proxyPort.port;

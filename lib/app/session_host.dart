@@ -7,9 +7,9 @@
 // effects themselves stay in the existing code (AppState / ConfigApplier),
 // which the host calls through [SessionExecutor].
 //
-// Ownership is exclusive per data directory: a lock file held with an OS
-// lock (another process) and a set of held paths (this process). A second
-// owner gets [AlreadyOwned]. The journal is a JSON file next to the lock,
+// Ownership is exclusive per data directory ([SessionLock]), and one for the
+// host and the old path: the app takes it before its startup recovery, and a
+// second window gets [AlreadyOwned] and writes nothing. The journal is a JSON file next to the lock,
 // written whole to a temporary file and renamed: it survives the process
 // being killed; a power loss is not covered (§4).
 import 'dart:async';
@@ -75,6 +75,9 @@ class HostObservation {
   /// Who the OS read says set the system proxy (`SysProxyOwner` name);
   /// null when it was not read (not supported).
   final String? osProxyOwner;
+
+  /// What a read that failed leaves.
+  static const unknown = HostObservation(core: 'unknown', systemProxy: 'unknown', osProxyOwner: 'unknown');
 
   /// Every resource is known (none `unknown`).
   bool get verified => core != 'unknown' && systemProxy != 'unknown' && osProxyOwner != 'unknown';
@@ -440,10 +443,57 @@ abstract interface class SessionExecutor {
 
 enum _State { serving, draining, gone }
 
-class SessionHost {
-  SessionHost._(this._dir, this._lockPath, this._lock, this._exec, this._clock, this.instanceId, this._retention);
+/// Who writes the session of one data directory (runtime contract §1): a
+/// lock file held with an OS lock (another process) and a set of held paths
+/// (this process). The old path and the session host write under the same
+/// lock: the app takes it before its startup recovery and keeps it while it
+/// runs, whichever of the two writes; a window without it writes nothing.
+class SessionLock {
+  SessionLock._(this.path, this._file);
 
   static final _held = <String>{};
+
+  final String path;
+  final RandomAccessFile _file;
+  var _released = false;
+
+  bool get held => !_released;
+
+  /// [AlreadyOwned] when another window (or this process) holds it.
+  static Future<SessionLock> acquire(Directory dataDir) async {
+    final dir = Directory('${dataDir.path}${Platform.pathSeparator}session');
+    await dir.create(recursive: true);
+    final path = File('${dir.path}${Platform.pathSeparator}host.lock').absolute.path;
+    if (!_held.add(path)) throw const AlreadyOwned('held by this process');
+    RandomAccessFile? f;
+    try {
+      f = await File(path).open(mode: FileMode.append);
+      await f.lock(FileLock.exclusive);
+    } catch (e) {
+      _held.remove(path);
+      try {
+        await f?.close();
+      } catch (_) {}
+      throw AlreadyOwned('$e');
+    }
+    return SessionLock._(path, f);
+  }
+
+  Future<void> release() async {
+    if (_released) return;
+    _released = true;
+    try {
+      await _file.unlock();
+    } catch (_) {}
+    try {
+      await _file.close();
+    } catch (_) {}
+    _held.remove(path);
+  }
+}
+
+class SessionHost {
+  SessionHost._(this._dir, this.lock, this._exec, this._clock, this.instanceId, this._retention);
 
   static const maxPayloadBytes = 4096;
   static const maxQueue = 64;
@@ -453,14 +503,16 @@ class SessionHost {
   static const _maxEvents = 256;
 
   final Directory _dir;
-  final String _lockPath;
-  final RandomAccessFile _lock;
+
+  /// The session's lock: held by the app, which releases it.
+  final SessionLock lock;
   final SessionExecutor _exec;
   final DateTime Function() _clock;
   final String instanceId;
   Duration _retention;
 
   var _state = _State.serving;
+  var _closing = false;
   var _generation = 0;
   var _epoch = '';
   final _receipts = <String, Receipt>{};
@@ -468,12 +520,20 @@ class SessionHost {
   final _handoffs = <HandoffRecord>[];
   HostObservation? _observed;
   String? _currentKey;
+
+  /// A journal write that had to go through did not: the host takes no new
+  /// writes until a later write does (results kept back are then recorded).
   String? journalError;
+
+  /// Results whose journal write failed: not published until written.
+  final _unrecorded = <String, Receipt>{};
 
   final _events = ListQueue<HostEvent>();
   var _seq = 0;
   final _changes = StreamController<HostEvent>.broadcast();
 
+  /// Requests are accepted one at a time, up to their receipt on disk.
+  Future<void> _admitTail = Future<void>.value();
   Future<void> _tail = Future<void>.value();
   var _queued = 0;
   final _waiters = <String, Completer<Receipt>>{};
@@ -482,36 +542,24 @@ class SessionHost {
   @visibleForTesting
   int lateResultsDropped = 0;
 
-  /// Takes the session for [dataDir], recovers what an earlier instance
-  /// left, and reads the resources back.
+  /// Takes the session for [dataDir] under [lock], recovers what an earlier
+  /// instance left, and reads the resources back.
   static Future<SessionHost> open(
     Directory dataDir,
     SessionExecutor exec, {
+    required SessionLock lock,
     DateTime Function()? clock,
     Duration retention = const Duration(minutes: 10),
     String from = 'legacy',
   }) async {
+    if (!lock.held) throw StateError('the session lock is not held');
     final dir = Directory('${dataDir.path}${Platform.pathSeparator}session');
-    await dir.create(recursive: true);
-    final lockPath = File('${dir.path}${Platform.pathSeparator}host.lock').absolute.path;
-    if (!_held.add(lockPath)) throw const AlreadyOwned('held by this process');
-    RandomAccessFile? lock;
-    try {
-      lock = await File(lockPath).open(mode: FileMode.append);
-      await lock.lock(FileLock.exclusive);
-    } catch (e) {
-      _held.remove(lockPath);
-      try {
-        await lock?.close();
-      } catch (_) {}
-      throw AlreadyOwned('$e');
-    }
-    final h = SessionHost._(dir, lockPath, lock, exec, clock ?? DateTime.now, _newId(), retention);
+    final h = SessionHost._(dir, lock, exec, clock ?? DateTime.now, _newId(), retention);
     try {
       await h._load();
       await h._recover(from);
     } catch (_) {
-      await h._release();
+      h._stop();
       rethrow;
     }
     return h;
@@ -563,41 +611,51 @@ class SessionHost {
     }
   }
 
-  Map<String, Object?> _json() => {
+  Map<String, Object?> _json(Map<String, Receipt> extra, HandoffRecord? handoff) => {
     'format': hostJournalFormat,
     'generation': _generation,
     'catalogEpoch': _epoch,
-    'receipts': [for (final r in _receipts.values) r.toJson()],
+    'receipts': [
+      for (final r in {..._receipts, ...extra}.values) r.toJson(),
+    ],
     'tombstones': [
       for (final e in _tombstones.entries) {'key': e.key, 'generation': e.value},
     ],
-    'handoffs': [for (final h in _handoffs) h.toJson()],
+    'handoffs': [
+      for (final h in [..._handoffs, ?handoff]) h.toJson(),
+    ],
   };
 
   Future<void> _saveTail = Future<void>.value();
 
-  /// Writes the whole journal (in order with other writes). Throws when it
-  /// could not be written.
-  Future<void> _save() {
-    final body = jsonEncode(_json());
+  /// Tests: runs before each journal write ([point] names it); throwing
+  /// fails the write, a pending future holds it.
+  @visibleForTesting
+  Future<void> Function(String point)? journalFault;
+
+  /// Writes the whole journal, in order with the other writes, with
+  /// [pending] receipts and [handoff], which the caller publishes once it is
+  /// written. Throws when it could not be written. A write that goes through
+  /// also records, and publishes, the results kept back before.
+  Future<void> _save(String point, {Map<String, Receipt> pending = const {}, HandoffRecord? handoff}) {
+    final carried = Map.of(_unrecorded);
+    final body = jsonEncode(_json({...carried, ...pending}, handoff));
     final run = _saveTail.then((_) async {
+      await journalFault?.call(point);
       final tmp = File('${_journal.path}.tmp');
       await tmp.writeAsString(body, flush: true);
       await tmp.rename(_journal.path);
     });
     _saveTail = run.catchError((_) {});
-    return run;
-  }
-
-  /// [_save] after the request was accepted: a failure is reported in the
-  /// snapshot (after a restart the request reads as interrupted).
-  Future<void> _saveLater() async {
-    try {
-      await _save();
+    return run.then((_) {
       journalError = null;
-    } catch (e) {
-      journalError = '$e';
-    }
+      for (final MapEntry(:key, :value) in carried.entries) {
+        if (identical(_unrecorded[key], value)) {
+          _unrecorded.remove(key);
+          _publish(key, value);
+        }
+      }
+    });
   }
 
   // ------------------------------------------------------------ events
@@ -669,7 +727,8 @@ class SessionHost {
     return (receipt: _receipts[k], expired: _tombstones[k]);
   }
 
-  /// Completes with the receipt once the request has a result.
+  /// Completes with the receipt once its result is recorded; with an error
+  /// when it could not be recorded, or the host is gone.
   Future<Receipt> settled(Receipt r) {
     final k = _keyOf(r.clientId, r.requestId, r.catalogEpoch);
     final now = _receipts[k];
@@ -678,25 +737,41 @@ class SessionHost {
     return (_waiters[k] ??= Completer<Receipt>()).future;
   }
 
-  /// Reads the resources back in the host's loop (after what is queued).
+  /// Reads the resources back in the host's loop (after what is queued),
+  /// and writes the journal again when a write had failed.
   Future<HostSnapshot> refresh() {
     final c = Completer<HostSnapshot>();
     _tail = _tail.then((_) async {
       if (gone) return c.completeError(StateError('host is gone'));
-      try {
-        _observed = await _inZone('observe', _exec.observe);
-        _emit('observed');
-      } catch (e) {
-        _observed = HostObservation(
-          core: _observed?.core ?? 'unknown',
-          systemProxy: 'unknown',
-          osProxyOwner: 'unknown',
-        );
-        _emit('observed', label: '$e');
+      await _readBack('observe');
+      if (journalError != null) {
+        try {
+          await _save('retry');
+        } catch (e) {
+          journalError = '$e';
+        }
       }
       c.complete(inspect());
     });
     return c.future;
+  }
+
+  /// Reads the resources back and keeps what it read; a read that fails
+  /// leaves them unknown (with why).
+  Future<(HostObservation, String?)> _readBack(String label) async {
+    HostObservation o;
+    String? err;
+    try {
+      o = await _inZone(label, _exec.observe);
+    } catch (e) {
+      o = HostObservation.unknown;
+      err = '$e';
+    }
+    if (!gone) {
+      _observed = o;
+      _emit('observed', label: err);
+    }
+    return (o, err);
   }
 
   // ------------------------------------------------------------ write
@@ -713,38 +788,49 @@ class SessionHost {
     return {'profileId': id, 'solo': solo};
   }
 
+  Rejected _no(RejectCode c, [String? why, int? gen]) => Rejected(c, generation: gen ?? _generation, detail: why);
+
+  /// Accepts a request: its receipt is on disk before [Accepted] is
+  /// answered. Requests are taken one at a time: a retry that comes in while
+  /// its request is being accepted waits for that receipt.
   Future<SubmitReply> submit(Envelope e) async {
-    Rejected no(RejectCode c, [String? why, int? gen]) => Rejected(c, generation: gen ?? _generation, detail: why);
-    if (!accepting) return no(RejectCode.notOwner);
-    if (e.clientId.isEmpty || e.requestId.isEmpty) return no(RejectCode.badEnvelope, 'ids');
+    if (!accepting) return _no(RejectCode.notOwner);
+    if (e.clientId.isEmpty || e.requestId.isEmpty) return _no(RejectCode.badEnvelope, 'ids');
     final cmd = HostCommand.parse(e.command);
-    if (cmd == null) return no(RejectCode.unknownCommand, e.command);
+    if (cmd == null) return _no(RejectCode.unknownCommand, e.command);
     final payload = _normalize(cmd, e.payload);
-    if (payload == null) return no(RejectCode.badEnvelope, 'payload');
-    final body = jsonEncode(canonical({'command': cmd.wire, 'payload': payload}));
+    if (payload == null) return _no(RejectCode.badEnvelope, 'payload');
     try {
-      if (utf8.encode(jsonEncode(e.payload)).length > maxPayloadBytes) return no(RejectCode.badEnvelope, 'size');
+      if (utf8.encode(jsonEncode(e.payload)).length > maxPayloadBytes) return _no(RejectCode.badEnvelope, 'size');
     } on JsonUnsupportedObjectError {
-      return no(RejectCode.badEnvelope, 'payload');
+      return _no(RejectCode.badEnvelope, 'payload');
     }
-    if (e.catalogEpoch != _epoch) return no(RejectCode.staleEpoch);
-    final key = _keyOf(e.clientId, e.requestId, e.catalogEpoch);
+    final body = jsonEncode(canonical({'command': cmd.wire, 'payload': payload}));
     final digest = sha256.convert(utf8.encode(body)).toString();
+    final run = _admitTail.then((_) => _admit(e, cmd, payload, digest));
+    _admitTail = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<SubmitReply> _admit(Envelope e, HostCommand cmd, Map<String, Object?> payload, String digest) async {
+    if (!accepting) return _no(RejectCode.notOwner);
+    if (e.catalogEpoch != _epoch) return _no(RejectCode.staleEpoch);
+    final key = _keyOf(e.clientId, e.requestId, e.catalogEpoch);
     // The same request again: its receipt, whatever changed since.
     if (_receipts[key] case final old?) {
-      return old.digest == digest ? Accepted(old, replay: true) : no(RejectCode.idConflict, null, old.generation);
+      return old.digest == digest ? Accepted(old, replay: true) : _no(RejectCode.idConflict, null, old.generation);
     }
-    if (_tombstones[key] case final g?) return no(RejectCode.expired, null, g);
+    if (_tombstones[key] case final g?) return _no(RejectCode.expired, null, g);
+    if (journalError case final j?) return _no(RejectCode.unavailable, 'journal: $j');
     // Only a new request is checked against the current state.
-    if (e.expectedGeneration != _generation) return no(RejectCode.staleGeneration);
-    if (await _exec.unavailable(cmd, payload) case final why?) return no(RejectCode.unavailable, why);
-    // Again after the wait: the same key or another request may have come in.
-    if (!accepting) return no(RejectCode.notOwner);
-    if (_receipts[key] case final old?) {
-      return old.digest == digest ? Accepted(old, replay: true) : no(RejectCode.idConflict, null, old.generation);
-    }
-    if (e.expectedGeneration != _generation) return no(RejectCode.staleGeneration);
-    if (_queued >= maxQueue) return no(RejectCode.unavailable, 'busy');
+    if (e.expectedGeneration != _generation) return _no(RejectCode.staleGeneration);
+    if (await _exec.unavailable(cmd, payload) case final why?) return _no(RejectCode.unavailable, why);
+    // Again after the wait: a hand-back, a restore or a write of the app
+    // may have come in.
+    if (!accepting) return _no(RejectCode.notOwner);
+    if (e.catalogEpoch != _epoch) return _no(RejectCode.staleEpoch);
+    if (e.expectedGeneration != _generation) return _no(RejectCode.staleGeneration);
+    if (_queued >= maxQueue) return _no(RejectCode.unavailable, 'busy');
     final r = Receipt(
       clientId: e.clientId,
       requestId: e.requestId,
@@ -755,19 +841,17 @@ class SessionHost {
       generation: ++_generation,
       acceptedBy: instanceId,
       status: ReceiptStatus.accepted,
-      acceptedAt: _clock().millisecondsSinceEpoch,
+      acceptedAt: _now,
       before: _observed,
     );
-    _receipts[key] = r;
     _compact();
     try {
-      await _save();
+      await _save('accept', pending: {key: r});
     } catch (err) {
-      // Not accepted: no receipt survives a restart. The generation stays
-      // used.
-      _receipts.remove(key);
-      return no(RejectCode.unavailable, 'journal: $err');
+      // Not accepted: no receipt exists. The generation stays used.
+      return _no(RejectCode.unavailable, 'journal: $err');
     }
+    _receipts[key] = r;
     _emit('accepted', r: r);
     _queued++;
     _tail = _tail.then((_) => _run(key, cmd));
@@ -776,33 +860,36 @@ class SessionHost {
 
   Future<void> _run(String key, HostCommand cmd) async {
     _queued--;
-    var r = _receipts[key]!;
     if (gone) return;
+    var r = _receipts[key]!;
+    // Accepted on data that were replaced since, or the app quits: no side
+    // effect at all.
+    final skip = r.catalogEpoch != _epoch
+        ? 'the profile data were restored before its turn; not run'
+        : _closing
+        ? 'the app quit before its turn; not run'
+        : null;
+    if (skip != null) {
+      return _finish(key, r.settle(ReceiptStatus.failed, by: instanceId, at: _now, after: _observed, error: skip));
+    }
     _currentKey = key;
     r = _put(key, r.settle(ReceiptStatus.running, by: instanceId, at: _now));
-    await _saveLater();
     _emit('running', r: r);
     String? err;
-    HostObservation? after;
     try {
       err = await _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload));
     } catch (e) {
       err = '$e';
     }
-    try {
-      after = await _inZone('observe#${r.generation}', _exec.observe);
-    } catch (e) {
-      after = const HostObservation(core: 'unknown', systemProxy: 'unknown', osProxyOwner: 'unknown');
-      err ??= '$e';
-    }
+    final (after, readErr) = await _readBack('observe#${r.generation}');
     if (gone) {
       // This instance no longer owns the session: its result is not written.
       lateResultsDropped++;
       return;
     }
     _currentKey = null;
-    _observed = after;
-    r = _put(
+    err ??= readErr;
+    await _finish(
       key,
       r.settle(
         err == null ? ReceiptStatus.succeeded : ReceiptStatus.failed,
@@ -812,7 +899,25 @@ class SessionHost {
         error: err,
       ),
     );
-    await _saveLater();
+  }
+
+  /// Records a result, then publishes it. When it cannot be written it is
+  /// kept back: not published (a waiter learns it was not recorded), and the
+  /// host takes no new writes until a later write records it.
+  Future<void> _finish(String key, Receipt done) async {
+    try {
+      await _save('settle', pending: {key: done});
+    } catch (e) {
+      _unrecorded[key] = done;
+      journalError = '$e';
+      _waiters.remove(key)?.completeError(HostJournalError('result not recorded: $e'));
+      return;
+    }
+    _publish(key, done);
+  }
+
+  void _publish(String key, Receipt r) {
+    _receipts[key] = r;
     _emit('settled', r: r);
     _waiters.remove(key)?.complete(r);
   }
@@ -837,40 +942,55 @@ class SessionHost {
   Future<T> _inZone<T>(String label, Future<T> Function() body) =>
       runZoned(body, zoneValues: {sessionWriterKey: 'host:$instanceId:$label'});
 
-  /// A write the app makes on its own (editing the running profile, the
-  /// auto engine, restoring a backup): in the same loop, with a generation
-  /// of its own.
+  /// A write the app makes on its own (the system proxy switch, a reload,
+  /// editing the running profile, the auto engine, restoring a backup): in
+  /// the same loop, with a generation of its own written before it runs;
+  /// the resources are read back before it completes.
   Future<T> runInternal<T>(String label, Future<T> Function() body) {
     if (!accepting) return Future.error(StateError('session host is not accepting writes'));
+    if (journalError case final j?) return Future.error(StateError('session host journal: $j'));
     final gen = ++_generation;
-    unawaited(_saveLater());
     _emit('internal', label: label);
     _queued++;
     final c = Completer<T>();
     _tail = _tail.then((_) async {
       _queued--;
-      if (gone) return c.completeError(StateError('session host is gone'));
+      if (gone || _closing) return c.completeError(StateError('session host is ${gone ? 'gone' : 'closing'}'));
       try {
-        c.complete(await _inZone('$label#$gen', body));
+        await _save('internal');
+        final v = await _inZone('$label#$gen', body);
+        await _readBack('observe#$gen');
+        c.complete(v);
       } catch (e, s) {
+        await _readBack('observe#$gen');
         c.completeError(e, s);
       }
     });
     return c.future;
   }
 
-  /// A release that cannot wait for the queue (the core exited, the app
-  /// quits): runs now, under this host.
-  Future<T> emergency<T>(String label, Future<T> Function() body) {
+  /// A release that cannot wait for the queue (the core exited): runs now,
+  /// under this host; the resources are read back after it.
+  Future<T> emergency<T>(String label, Future<T> Function() body) async {
     _emit('emergency', label: label);
-    return _inZone('emergency:$label', body);
+    try {
+      return await _inZone('emergency:$label', body);
+    } finally {
+      if (!gone) await _readBack('observe:$label');
+    }
   }
 
-  /// The profile data were replaced: requests made before can no longer act.
+  /// The profile data are being replaced: requests accepted before no
+  /// longer run, new ones need the new epoch. Not written: the host takes no
+  /// new writes until a later write goes through.
   Future<void> rotateEpoch() async {
     _epoch = _newId();
     _emit('epoch');
-    await _saveLater();
+    try {
+      await _save('epoch');
+    } catch (e) {
+      journalError = '$e';
+    }
   }
 
   // ------------------------------------------------------------ ownership
@@ -882,14 +1002,7 @@ class SessionHost {
       for (final e in _receipts.entries)
         if (!e.value.status.settled) e.key,
     ];
-    HostObservation? obs;
-    String? err;
-    try {
-      obs = await _inZone('recover', _exec.observe);
-    } catch (e) {
-      err = '$e';
-    }
-    _observed = obs;
+    final (obs, err) = await _readBack('recover');
     for (final k in open) {
       _put(
         k,
@@ -902,18 +1015,17 @@ class SessionHost {
         ),
       );
     }
-    _addHandoff(
-      HandoffRecord(
-        at: _now,
-        from: from,
-        to: 'host:$instanceId',
-        generation: _generation,
-        observed: obs,
-        unsettled: open.length,
-        error: err,
-      ),
+    final rec = HandoffRecord(
+      at: _now,
+      from: from,
+      to: 'host:$instanceId',
+      generation: _generation,
+      observed: obs,
+      unsettled: open.length,
+      error: err,
     );
-    await _save();
+    await _save('recover', handoff: rec);
+    _addHandoff(rec);
     _emit('recovered');
   }
 
@@ -924,59 +1036,104 @@ class SessionHost {
     }
   }
 
+  /// Waits for the requests being accepted, then for everything queued
+  /// (what those add included).
+  Future<void> _drain() async {
+    for (;;) {
+      final t = _tail;
+      await _admitTail;
+      await t;
+      if (identical(t, _tail)) return;
+    }
+  }
+
+  int get _unsettled =>
+      _receipts.entries.where((e) => !e.value.status.settled && !_unrecorded.containsKey(e.key)).length;
+
   /// Gives the session back to the old path: stops taking writes, lets
-  /// everything accepted run to its end, reads the resources back, records
-  /// the handoff and releases the lock.
+  /// everything accepted run to its end, reads the resources back and
+  /// records the handoff. When the resources cannot be read or the record
+  /// cannot be written, the host keeps the session (and throws): what it
+  /// accepted is done, its journal and the resources stay as they are.
   Future<HandoffRecord> handBack({String to = 'legacy'}) async {
     if (!accepting) throw StateError('session host is not serving');
     _state = _State.draining;
     _emit('draining');
-    await _tail;
-    HostObservation? obs;
-    String? err;
     try {
-      obs = await _inZone('handback', _exec.observe);
+      await _drain();
+      // The app quits meanwhile: its exit runs as the host's last write.
+      if (_closing) throw StateError('the app quits; the session is not handed back');
+      final (obs, err) = await _readBack('handback');
+      if (err != null || obs.osProxyOwner == 'unknown') {
+        throw StateError('the resources could not be read back: ${err ?? obs}');
+      }
+      final rec = HandoffRecord(
+        at: _now,
+        from: 'host:$instanceId',
+        to: to,
+        generation: _generation,
+        observed: obs,
+        unsettled: _unsettled,
+      );
+      await _save('handoff', handoff: rec);
+      _addHandoff(rec);
+      _emit('handback');
+      _stop();
+      return rec;
     } catch (e) {
-      err = '$e';
+      if (!gone) {
+        _state = _State.serving;
+        _emit('serving', label: '$e');
+      }
+      rethrow;
     }
-    _observed = obs ?? _observed;
-    final rec = HandoffRecord(
-      at: _now,
-      from: 'host:$instanceId',
-      to: to,
-      generation: _generation,
-      observed: obs,
-      unsettled: _receipts.values.where((r) => !r.status.settled).length,
-      error: err,
-    );
-    _addHandoff(rec);
-    await _saveLater();
-    _emit('handback');
-    await _release();
-    return rec;
   }
 
-  /// Lets go of the lock without a handoff (the app ends).
-  Future<void> close() => _release();
+  /// The app quits (with [last], the exit's releases) or ends: no new
+  /// writes; what was accepted and has not started is not run (recorded as
+  /// failed); what runs ends. On a quit [last] then runs as the host's last
+  /// write, the resources are read back and the handoff to `exit` is
+  /// recorded when it can be. The lock stays with the app.
+  Future<void> close({Future<void> Function()? last}) async {
+    if (gone) return;
+    _closing = true;
+    if (_state == _State.serving) _state = _State.draining;
+    _emit('closing');
+    try {
+      await _drain();
+      if (last != null && !gone) await _inZone('exit', last);
+    } finally {
+      if (last != null && !gone) {
+        final (obs, err) = await _readBack('exit');
+        final rec = HandoffRecord(
+          at: _now,
+          from: 'host:$instanceId',
+          to: 'exit',
+          generation: _generation,
+          observed: obs,
+          unsettled: _unsettled,
+          error: err,
+        );
+        try {
+          await _save('handoff', handoff: rec);
+          _addHandoff(rec);
+        } catch (_) {}
+      }
+      _stop();
+    }
+  }
 
   /// The process was killed: nothing more is written by this instance.
   @visibleForTesting
-  Future<void> abandon() => _release();
+  Future<void> abandon() async => _stop();
 
-  Future<void> _release() async {
+  void _stop() {
     if (gone) return;
     _state = _State.gone;
     for (final w in _waiters.values) {
       w.completeError(StateError('session host is gone'));
     }
     _waiters.clear();
-    try {
-      await _lock.unlock();
-    } catch (_) {}
-    try {
-      await _lock.close();
-    } catch (_) {}
-    _held.remove(_lockPath);
-    await _changes.close();
+    unawaited(_changes.close());
   }
 }

@@ -132,7 +132,9 @@ void main() {
     addTearDown(() => mock.server.close(force: true));
 
     final dir = await Directory.systemTemp.createTemp('mimox-lifecycle-');
-    addTearDown(() => dir.delete(recursive: true));
+    // Windows: a write still ending after dispose may hold the session lock;
+    // the folder is a temporary one (as in the M1 fixtures).
+    addTearDown(() => dir.delete(recursive: true).catchError((Object _) => dir));
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final db = AppDb(NativeDatabase.memory());
@@ -179,7 +181,9 @@ void main() {
     addTearDown(() => mock.server.close(force: true));
 
     final dir = await Directory.systemTemp.createTemp('mimox-lightweight-');
-    addTearDown(() => dir.delete(recursive: true));
+    // Windows: a write still ending after dispose may hold the session lock;
+    // the folder is a temporary one (as in the M1 fixtures).
+    addTearDown(() => dir.delete(recursive: true).catchError((Object _) => dir));
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final db = AppDb(NativeDatabase.memory());

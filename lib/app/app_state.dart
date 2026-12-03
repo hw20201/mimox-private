@@ -85,7 +85,9 @@ class AppState extends ChangeNotifier {
       s.sessionHostSupportedOverride = true;
       await settings.prefs.setBool('session.host', true);
     }
-    if (sessionHostSupported != null) s.sessionHostSupportedOverride = sessionHostSupported;
+    // Tests own the session only when they ask (as on CI): two states on one
+    // folder, or a folder deleted after dispose, then stay possible.
+    s.sessionHostSupportedOverride = sessionHostSupported ?? s.sessionHostSupportedOverride ?? false;
     await s._init(checkUpdateNotice: false);
     return s;
   }
@@ -152,13 +154,26 @@ class AppState extends ChangeNotifier {
   bool get running => status.state == CoreState.running;
 
   Future<void> _init({bool checkUpdateNotice = true}) async {
+    // M3-WIN-01: one window writes the session, on the old path or through
+    // the host. Taken before the startup recovery: a second window must not
+    // restore what the first one set.
+    if (sessionHostSupported) {
+      try {
+        _lock = await SessionLock.acquire(dataDir);
+      } catch (e) {
+        sessionHostForeign = e is AlreadyOwned ? e.detail : '$e';
+        lastError = _foreignMessage;
+      }
+    }
     // A backup left behind means the last run crashed with the proxy set.
-    try {
-      _onProxyRelease(await core.restoreStaleSystemProxy());
-    } catch (e) {
-      lastError = tr('系统代理：{0}', ['$e']);
-      // A receipt may be left (unreadable, or the registry refused): not off.
-      if (core.supportsSystemProxy) _sysProxyUnsure = tr('系统代理没有确认恢复：{0}', ['$e']);
+    if (sessionHostForeign == null) {
+      try {
+        _onProxyRelease(await core.restoreStaleSystemProxy());
+      } catch (e) {
+        lastError = tr('系统代理：{0}', ['$e']);
+        // A receipt may be left (unreadable, or the registry refused): not off.
+        if (core.supportsSystemProxy) _sysProxyUnsure = tr('系统代理没有确认恢复：{0}', ['$e']);
+      }
     }
     // No receipt does not mean no system proxy: read what the OS has.
     await _observeSystemProxyNow();
@@ -183,7 +198,7 @@ class AppState extends ChangeNotifier {
       }());
     }
     // M3-WIN-01, off by default: the session host takes the session over.
-    if (settings.sessionHost) await enableSessionHost();
+    if (settings.sessionHost && _lock != null) await enableSessionHost();
     if (checkUpdateNotice) {
       _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
       unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
@@ -438,17 +453,37 @@ class AppState extends ChangeNotifier {
       }));
 
   Future<void> setSystemProxy(bool on) async {
+    if (sessionHostForeign != null) return _report(StateError(_foreignMessage));
     settings.systemProxy = on;
     await _hostWrite('systemProxySwitch', _syncSystemProxy);
   }
 
-  /// App exit: restore the system proxy first, then stop the core.
-  Future<void> shutdown() => _hostWrite('shutdown', now: true, () async {
-        await _stopTun();
-        await _releaseSystemProxy();
-        // Exit goes on even if the core did not confirm that it stopped.
-        if (core.isRunning || core.exitUnconfirmed) await core.stop().catchError((Object e) => lastError = '$e');
-      });
+  /// App exit: what runs now ends first and nothing queued starts; then the
+  /// system proxy is restored and the core stopped, by whichever of the old
+  /// path and the host writes the session. A window that does not own the
+  /// session leaves it alone.
+  Future<void> shutdown() async {
+    if (sessionHostForeign != null) return;
+    _closing = true;
+    Future<void> release() async {
+      await _stopTun();
+      await _releaseSystemProxy();
+      // Exit goes on even if the core did not confirm that it stopped.
+      if (core.isRunning || core.exitUnconfirmed) await core.stop().catchError((Object e) => lastError = '$e');
+    }
+
+    if (_host case final h? when !h.gone) return h.close(last: release);
+    await _guardTail;
+    await release();
+  }
+
+  /// Set by [shutdown]: no write starts any more.
+  var _closing = false;
+
+  void _report(Object e) {
+    lastError = e is StateError ? e.message : '$e';
+    notifyListeners();
+  }
 
   // ---------------------------------------------------------------- run
 
@@ -459,16 +494,19 @@ class AppState extends ChangeNotifier {
   /// queue, or in the session host's loop while the host owns the session
   /// (M3-WIN-01), never in both.
   Future<void> _guard(Future<void> Function() body, {String label = 'app'}) =>
-      _route(body, (h) => h.runInternal(label, () => _guarded(body)));
+      _route(body, (h) => h.runInternal(label, () => _guarded(body)).catchError(_report));
 
   /// Runs [body] on the old path, or [hosted] while the host owns the
   /// session. Decided when it is its turn: a write queued on the old path
-  /// before the host took over goes to the host.
+  /// before the host took over goes to the host. Nothing starts once the
+  /// app quits or this state is disposed.
   Future<void> _route(Future<void> Function() body, Future<void> Function(SessionHost) hosted) {
+    if (_closing || _disposed) return Future<void>.value();
     if (_handingBack case final h?) return h.then((_) => _route(body, hosted));
     if (_host case final h? when h.accepting) return hosted(h);
     if (sessionHostForeign != null) return _guarded(() async => throw StateError(_foreignMessage));
     final run = _guardTail.then((_) => switch (_host) {
+          _ when _closing || _disposed => null,
           final h? when h.accepting => hosted(h),
           _ => _guarded(body),
         });
@@ -501,8 +539,11 @@ class AppState extends ChangeNotifier {
   /// Set while the host gives the session back: writes wait for the old path.
   Future<void>? _handingBack;
 
-  /// Another MimoX process owns this data directory's session: this one
-  /// writes nothing (AlreadyOwned).
+  /// The session's lock (Windows): held while this window owns the session.
+  SessionLock? _lock;
+
+  /// Another MimoX window owns this data directory's session: this one
+  /// writes nothing, the startup recovery included (AlreadyOwned).
   String? sessionHostForeign;
   String get _foreignMessage => tr('另一个 MimoX 窗口正在管理连接，这个窗口不会改动连接：{0}', [sessionHostForeign ?? '']);
 
@@ -527,20 +568,19 @@ class AppState extends ChangeNotifier {
   Future<bool> enableSessionHost() async {
     if (_handingBack case final b?) await b;
     if (_host case final h? when h.accepting) return true;
-    if (!sessionHostSupported) return false;
+    final lock = _lock;
+    if (lock == null) {
+      if (sessionHostForeign != null) _report(StateError(_foreignMessage));
+      return false;
+    }
     final done = Completer<bool>();
     // In the old queue: nothing of the old path runs while the host opens.
     final run = _guardTail.then((_) async {
       try {
-        final h = await SessionHost.open(dataDir, _HostExecutor(this));
+        final h = await SessionHost.open(dataDir, _HostExecutor(this), lock: lock);
         _host = h;
-        sessionHostForeign = null;
         lastHandoff = h.handoffs.last;
         done.complete(true);
-      } on AlreadyOwned catch (e) {
-        sessionHostForeign = e.detail;
-        lastError = _foreignMessage;
-        done.complete(false);
       } catch (e) {
         lastError = tr('单一宿主没有启用：{0}', ['$e']);
         done.complete(false);
@@ -553,29 +593,35 @@ class AppState extends ChangeNotifier {
 
   /// Gives the session back to the old path: the host stops taking writes,
   /// finishes what it accepted, reads the resources back and records it.
+  /// When it cannot, the host keeps the session (null, and [lastError]).
   Future<HandoffRecord?> disableSessionHost() async {
     final h = _host;
     if (h == null || !h.accepting) return null;
     final back = Completer<void>();
     _handingBack = back.future;
     try {
-      return lastHandoff = await h.handBack();
-    } finally {
+      final rec = lastHandoff = await h.handBack();
       _host = null;
+      return rec;
+    } catch (e) {
+      lastError = tr('单一宿主没有交回，仍由它管理连接：{0}', ['$e']);
+      return null;
+    } finally {
       _handingBack = null;
       back.complete();
       notifyListeners();
     }
   }
 
-  /// The switch in settings: kept, and applied now.
+  /// The switch in settings: applied now, and kept as it then is.
   Future<void> setSessionHost(bool on) async {
-    settings.sessionHost = on;
+    if (sessionHostForeign != null) return _report(StateError(_foreignMessage));
     if (on) {
       await enableSessionHost();
     } else {
       await disableSessionHost();
     }
+    settings.sessionHost = _host?.accepting ?? false;
   }
 
   /// A user command through the host: submitted, then awaited to its end.
@@ -587,8 +633,15 @@ class AppState extends ChangeNotifier {
   /// current state, so a click overtaken by one of the app's own writes is
   /// submitted again as a new request (clients outside the window keep the
   /// generation they read).
-  Future<void> _submit(SessionHost h, HostCommand c, Map<String, Object?> payload, Future<void> Function() body) async {
+  Future<void> _submit(
+    SessionHost h,
+    HostCommand c,
+    Map<String, Object?> payload,
+    Future<void> Function() body,
+    int epoch,
+  ) async {
     final submitted = _submitTail.then((_) async {
+      if (epoch != _dataEpoch) return null;
       SubmitReply reply;
       var tries = 0;
       do {
@@ -607,14 +660,21 @@ class AppState extends ChangeNotifier {
     _submitTail = submitted.then((_) {}, onError: (_) {});
     final reply = await submitted;
     switch (reply) {
+      case null:
+        lastError = _restoredMessage;
       case Accepted(:final receipt):
         try {
-          await h.settled(receipt);
+          final done = await h.settled(receipt);
+          // Not run by the host (the data were restored, the app quits): the
+          // executor said nothing, the receipt does.
+          if (done.status != ReceiptStatus.succeeded) {
+            lastError ??= epoch != _dataEpoch ? _restoredMessage : tr('命令没有执行：{0}', [done.error ?? done.status.name]);
+          }
         } catch (e) {
           lastError = '$e';
         }
       case Rejected(code: RejectCode.notOwner):
-        return _command(c, payload, body);
+        return _command(c, payload, body, epoch: epoch);
       case Rejected r:
         lastError = tr('命令没有被接受：{0}', ['$r']);
     }
@@ -622,19 +682,33 @@ class AppState extends ChangeNotifier {
   }
 
   /// The user command [c]: submitted to the host while it owns the session
-  /// (with a receipt), otherwise [body] in the old queue.
-  Future<void> _command(HostCommand c, Map<String, Object?> payload, Future<void> Function() body) =>
-      _route(body, (h) => _submit(h, c, payload, body));
+  /// (with a receipt), otherwise [body] in the old queue. Made on the
+  /// profile data of [epoch] (now, by default): it does not run once they
+  /// were restored.
+  Future<void> _command(HostCommand c, Map<String, Object?> payload, Future<void> Function() body, {int? epoch}) {
+    final at = epoch ?? _dataEpoch;
+    Future<void> current() async {
+      if (at != _dataEpoch) throw StateError(_restoredMessage);
+      await body();
+    }
 
-  /// Writes outside [_guard] (the switch in settings, the core exiting,
-  /// quitting): in the host's loop while it owns the session; [now] for the
-  /// releases that cannot wait for its queue.
-  Future<T> _hostWrite<T>(String label, Future<T> Function() body, {bool now = false}) {
+    return _route(current, (h) => _submit(h, c, payload, body, at));
+  }
+
+  /// Restores of the profile data, counted ([_command]).
+  var _dataEpoch = 0;
+  String get _restoredMessage => tr('资料已经恢复，恢复前点下的这个操作没有执行');
+
+  /// Writes outside [_guard] (the switch in settings, the core exiting): in
+  /// the host's loop while it owns the session; [now] for the releases that
+  /// cannot wait for its queue.
+  Future<void> _hostWrite(String label, Future<void> Function() body, {bool now = false}) {
+    if (!now && (_closing || _disposed)) return Future<void>.value();
     final h = _host;
     if (h == null || h.gone) return body();
     if (now) return h.emergency(label, body);
     if (_handingBack case final b?) return b.then((_) => _hostWrite(label, body));
-    return h.runInternal(label, body);
+    return h.runInternal(label, body).catchError(_report);
   }
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
@@ -1339,6 +1413,7 @@ class AppState extends ChangeNotifier {
   /// it: a failed attempt leaves it running something unknown, which is not
   /// taken for what was measured.
   bool _stillRuns(_Measured m) =>
+      !_disposed &&
       identical(api, m.api) &&
       switch (m.at) {
         final at? => applier.serving?.rowId == at.rowId,
@@ -2367,6 +2442,10 @@ class AppState extends ChangeNotifier {
 
   /// Replaces everything with the backup. The core is stopped first.
   Future<void> restore(BackupContents c) => _guard(() async {
+        // Requests made before the restore can no longer act (§2
+        // catalogEpoch), on either path.
+        _dataEpoch++;
+        await _host?.rotateEpoch();
         repo.invalidateInFlight();
         await _releaseSystemProxy();
         await _stopTun(force: true);
@@ -2377,8 +2456,6 @@ class AppState extends ChangeNotifier {
         await ensureGeodata(mihomoHome(this));
         await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
         repo.invalidateInFlight();
-        // Requests made before the restore can no longer act (§2 catalogEpoch).
-        await _host?.rotateEpoch();
         if (core is AndroidCore) {
           await (core as AndroidCore).clearSnapshot();
         }
@@ -2485,9 +2562,24 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  /// Set by [dispose]: background work (diagnoses, probes) stops acting
+  /// and notifying, and no write starts.
+  var _disposed = false;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
   @override
   void dispose() {
-    unawaited(_host?.close());
+    if (_disposed) return;
+    _disposed = true;
+    final (h, lock) = (_host, _lock);
+    unawaited(() async {
+      await h?.close();
+      await lock?.release();
+    }());
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();

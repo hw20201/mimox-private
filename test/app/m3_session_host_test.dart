@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/app_state.dart';
+import 'package:mimox/app/dns_guard.dart' show DnsProbeResult;
 import 'package:mimox/app/session_host.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
 import 'package:mimox/data/db.dart';
@@ -29,6 +30,9 @@ class _Exec implements SessionExecutor {
   Completer<void>? gate;
   String? failWith;
 
+  /// The next reads fail.
+  bool observeFails = false;
+
   @override
   Future<String?> unavailable(HostCommand c, Map<String, Object?> p) async =>
       c == HostCommand.switchProfile && !profiles.contains(p['profileId']) ? 'no profile' : null;
@@ -46,6 +50,7 @@ class _Exec implements SessionExecutor {
   @override
   Future<HostObservation> observe() async {
     observes++;
+    if (observeFails) throw const FileSystemException('injected: read denied');
     return HostObservation(
       core: core,
       deploymentId: core == 'on' ? 'd1' : null,
@@ -65,9 +70,14 @@ Future<Directory> _dir() async {
   return d;
 }
 
+/// A host under a lock of its own, as the app holds it; both let go at the end.
 Future<SessionHost> _open(Directory d, SessionExecutor e, {DateTime Function()? clock, Duration? retention}) async {
-  final h = await SessionHost.open(d, e, clock: clock, retention: retention ?? const Duration(minutes: 10));
-  addTearDown(h.close);
+  final lock = await SessionLock.acquire(d);
+  final h = await SessionHost.open(d, e, lock: lock, clock: clock, retention: retention ?? const Duration(minutes: 10));
+  addTearDown(() async {
+    await h.close();
+    await lock.release();
+  });
   return h;
 }
 
@@ -258,7 +268,7 @@ void main() {
       final d = await _dir();
       final e = _Exec();
       final gate = e.gate = Completer<void>();
-      final h = await SessionHost.open(d, e);
+      final h = await _open(d, e);
       final r = _accepted(await h.submit(_env(h, 'r1', 'connect')));
       final j = _journal(d);
       expect(j['generation'], 1);
@@ -267,6 +277,7 @@ void main() {
       gate.complete();
       await h.settled(r);
       await h.handBack();
+      await h.lock.release();
       final h2 = await _open(d, _Exec());
       expect(h2.generation, 1);
       expect(h2.instanceId, isNot(h.instanceId));
@@ -279,13 +290,14 @@ void main() {
       final d = await _dir();
       final e1 = _Exec();
       final gate = e1.gate = Completer<void>();
-      final h1 = await SessionHost.open(d, e1);
+      final h1 = await _open(d, e1);
       final env = _env(h1, 'r1', 'switch', payload: {'profileId': 2});
       final running = h1.changes.firstWhere((e) => e.kind == 'running');
       final r = _accepted(await h1.submit(env));
       await running;
       expect(e1.runs, ['switch2'], reason: 'it started');
       await h1.abandon(); // the process is killed
+      await h1.lock.release();
 
       final e2 = _Exec()..core = 'on';
       final h2 = await _open(d, e2);
@@ -324,10 +336,11 @@ void main() {
     test('a cursor of the old instance, or one older than the kept events, needs a snapshot; '
         'the snapshot cursor then watches on', () async {
       final d = await _dir();
-      final h1 = await SessionHost.open(d, _Exec());
+      final h1 = await _open(d, _Exec());
       await h1.settled(_accepted(await h1.submit(_env(h1, 'r1', 'connect'))));
       final oldCursor = h1.inspect().cursor;
       await h1.handBack();
+      await h1.lock.release();
 
       final h2 = await _open(d, _Exec()..core = 'on');
       final w = h2.watch(oldCursor);
@@ -341,7 +354,7 @@ void main() {
       final r = _accepted(await h2.submit(_env(h2, 'r2', 'disconnect', generation: snap.generation)));
       await h2.settled(r);
       final ev = h2.watch(snap.cursor) as HostEvents;
-      expect(ev.events.map((e) => e.kind), ['accepted', 'running', 'settled']);
+      expect(ev.events.map((e) => e.kind), ['accepted', 'running', 'observed', 'settled']);
       expect(ev.events.every((e) => e.instanceId == h2.instanceId), isTrue);
 
       // Many events later the old position is gone from the buffer.
@@ -352,11 +365,15 @@ void main() {
       expect(h2.watch(h2.inspect().cursor), isA<HostEvents>().having((e) => e.events, 'events', isEmpty));
     });
 
-    test('a second owner of the same data directory gets AlreadyOwned until the first gives it back', () async {
+    test('a second owner of the same data directory gets AlreadyOwned until the first lets go of the lock; '
+        'a hand-back keeps it with the old path', () async {
       final d = await _dir();
-      final h1 = await SessionHost.open(d, _Exec());
-      await expectLater(SessionHost.open(d, _Exec()), throwsA(isA<AlreadyOwned>()));
+      final lock = await SessionLock.acquire(d);
+      await expectLater(SessionLock.acquire(d), throwsA(isA<AlreadyOwned>()));
+      final h1 = await SessionHost.open(d, _Exec(), lock: lock);
       await h1.handBack();
+      await expectLater(SessionLock.acquire(d), throwsA(isA<AlreadyOwned>()), reason: 'the old path owns it');
+      await lock.release();
       final h2 = await _open(d, _Exec());
       expect(h2.accepting, isTrue);
     });
@@ -365,9 +382,10 @@ void main() {
       final d = await _dir();
       await Directory('${d.path}/session').create();
       final f = File('${d.path}/session/host.json')..writeAsStringSync('{"format":2,"generation":9}');
-      await expectLater(SessionHost.open(d, _Exec()), throwsA(isA<HostJournalError>()));
+      final lock = await SessionLock.acquire(d);
+      await expectLater(SessionHost.open(d, _Exec(), lock: lock), throwsA(isA<HostJournalError>()));
       expect(f.readAsStringSync(), '{"format":2,"generation":9}');
-      // The lock was given back.
+      await lock.release();
       await f.writeAsString(
         '{"format":1,"generation":9,"catalogEpoch":"e","receipts":[],"tombstones":[],"handoffs":[]}',
       );
@@ -604,6 +622,324 @@ void main() {
       expect(s.lastHandoff?.observed?.core, 'on', reason: 'A was running when the host took over');
     });
   });
+
+  // Review of PR #6, round 1. Each test failed on dd8f695.
+  group('review 1', () {
+    Future<void> until(bool Function() ok) async {
+      for (var i = 0; i < 500 && !ok(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(ok(), isTrue, reason: 'timed out waiting');
+    }
+
+    /// The next journal write fails: its temporary file is a directory.
+    Future<Directory> blockJournal(Directory d) async {
+      final tmp = '${d.path}/session/host.json.tmp';
+      await until(() => !File(tmp).existsSync()); // a write in flight ends first
+      return Directory(tmp)..createSync(recursive: true);
+    }
+
+    // ---------------------------------------------------------- 1. one owner
+
+    for (final hostOn in [false, true]) {
+      test('1: host ${hostOn ? 'on' : 'off'}: a second window owns nothing; its startup, the proxy switch '
+          'and quitting make no system proxy call; the first window keeps writing', () async {
+        final f = await _hosted(proxy: true, enable: hostOn);
+        final s1 = f.state;
+        await s1.setActive(f.ids['A']!);
+        await s1.connect();
+        expect(f.core.osServer, isNotNull);
+
+        final mihomo = await FakeMihomo.start();
+        addTearDown(() => mihomo.server.close(force: true));
+        // What a crash would leave looks the same from here: a receipt to restore.
+        final core2 = _AttributingCore(mihomo)
+          ..proxySupported = true
+          ..stale = SysProxyRelease.restored;
+        final s2 = await AppState.openForTest(
+          db: AppDb(NativeDatabase.memory()),
+          core: core2,
+          prefs: await SharedPreferences.getInstance(),
+          dataDir: s1.dataDir,
+          sessionHostSupported: true,
+        );
+        addTearDown(s2.dispose);
+        expect(s2.sessionHostForeign, isNotNull);
+        await s2.setSystemProxy(false);
+        await s2.setSystemProxy(true);
+        await s2.shutdown();
+        expect(core2.calls, isEmpty, reason: 'startup recovery, the switch and quitting');
+        expect(s1.settings.systemProxy, isTrue, reason: 'the shared setting is not changed either');
+
+        await s1.disconnect();
+        expect(f.core.writes.map((w) => w.op).last, 'stop');
+        expect(f.core.osServer, isNull);
+      });
+    }
+
+    // ---------------------------------------------------------- 2. order
+
+    for (final hostOn in [false, true]) {
+      test('2: host ${hostOn ? 'on' : 'off'}: quitting during connect releases after what connect set; '
+          'nothing is left set or running', () async {
+        final f = await _hosted(proxy: true, enable: hostOn);
+        final s = f.state;
+        await s.setActive(f.ids['A']!);
+        final gate = f.core.startGate = Completer<void>();
+        final c = s.connect();
+        await until(() => f.core.writes.isNotEmpty);
+        final q = s.shutdown();
+        await pumpEventQueue();
+        gate.complete();
+        await Future.wait([c, q]);
+        expect(f.core.writes.map((w) => w.op), ['start:A', 'proxy:set', 'proxy:release', 'stop']);
+        expect(f.core.osServer, isNull);
+        expect(f.core.isRunning, isFalse);
+        if (hostOn) {
+          expect(f.core.writes.every((w) => w.writer != null), isTrue, reason: f.core.writes.join('\n'));
+        }
+      });
+    }
+
+    test(
+      '2: turning the host off and quitting at once: the exit still releases, as the last write of the host',
+      () async {
+        final f = await _hosted(proxy: true);
+        final s = f.state;
+        final h = s.sessionHost!;
+        await s.setActive(f.ids['A']!);
+        await s.connect();
+        await Future.wait([s.setSessionHost(false), s.shutdown()]);
+        expect(f.core.osServer, isNull);
+        expect(f.core.isRunning, isFalse);
+        expect(f.core.writes.map((w) => w.op), ['start:A', 'proxy:set', 'proxy:release', 'stop']);
+        expect(f.core.writes.every((w) => w.writer?.startsWith('host:${h.instanceId}:') ?? false), isTrue);
+        expect(h.handoffs.last.to, 'exit');
+      },
+    );
+
+    test('2: a request being accepted when the hand-back starts runs before it, never after', () async {
+      final e = _Exec();
+      final d = await _dir();
+      final h = await _open(d, e);
+      final hold = Completer<void>();
+      h.journalFault = (_) => hold.future;
+      final sub = h.submit(_env(h, 'r1', 'connect'));
+      await pumpEventQueue();
+      h.journalFault = null;
+      final back = h.handBack();
+      await pumpEventQueue();
+      hold.complete();
+      final reply = await sub;
+      final rec = await back;
+      if (reply case Accepted(:final receipt)) {
+        expect(e.runs, ['connect']);
+        expect(h.getResult('c1', 'r1', receipt.catalogEpoch).receipt?.status, ReceiptStatus.succeeded);
+      } else {
+        expect(_rejected(reply).code, RejectCode.notOwner);
+        expect(e.runs, isEmpty);
+      }
+      expect(rec.unsettled, 0);
+      final left = [for (final r in _journal(d)['receipts'] as List) (r as Map)['status']];
+      expect(left.where((s) => s == 'accepted' || s == 'running'), isEmpty);
+    });
+
+    test('2: the resources cannot be read back at the hand-back: the host keeps the session', () async {
+      final e = _Exec();
+      final h = await _open(await _dir(), e);
+      e.observeFails = true;
+      await expectLater(h.handBack(), throwsA(anything));
+      expect(h.accepting, isTrue);
+      e.observeFails = false;
+      await h.settled(_accepted(await h.submit(_env(h, 'r1', 'connect'))));
+      expect(e.runs, ['connect']);
+      expect((await h.handBack()).verified, isTrue);
+    });
+
+    test(
+      '2: the OS read fails at the hand-back through the app: the host keeps the session and the switch stays on',
+      () async {
+        final f = await _hosted(proxy: true);
+        final s = f.state;
+        final h = s.sessionHost!;
+        await s.setActive(f.ids['A']!);
+        await s.connect();
+        f.core.observeFails = true;
+        await s.setSessionHost(false);
+        expect(s.sessionHost, same(h));
+        expect(h.accepting, isTrue);
+        expect(s.settings.sessionHost, isTrue);
+        expect(s.lastError, isNotNull);
+        await s.disconnect();
+        expect(f.core.writes.last.writer, startsWith('host:${h.instanceId}:'));
+        f.core.observeFails = false;
+        await s.setSessionHost(false);
+        expect(s.sessionHost, isNull);
+      },
+    );
+
+    test('2: the journal cannot be written at the hand-back: the host keeps the session', () async {
+      final d = await _dir();
+      final h = await _open(d, _Exec());
+      final block = await blockJournal(d);
+      await expectLater(h.handBack(), throwsA(anything));
+      expect(h.accepting, isTrue);
+      block.deleteSync();
+      final rec = await h.handBack();
+      expect((_journal(d)['handoffs'] as List).last, containsPair('from', 'host:${h.instanceId}'));
+      expect(rec.to, 'legacy');
+    });
+
+    // ---------------------------------------------------------- 3. persistence
+
+    test('3: concurrent retries wait for the persisted receipt; the accept write fails: none is accepted', () async {
+      final d = await _dir();
+      final h = await _open(d, _Exec());
+      final env = _env(h, 'r1', 'connect');
+      final block = await blockJournal(d);
+      final replies = await Future.wait([h.submit(env), h.submit(env)]);
+      expect(replies.whereType<Accepted>(), isEmpty, reason: '$replies');
+      expect(h.getResult('c1', 'r1', env.catalogEpoch).receipt, isNull);
+      block.deleteSync();
+    });
+
+    test('3: a concurrent retry answers once the receipt is on disk, with that receipt', () async {
+      final d = await _dir();
+      final e = _Exec();
+      final h = await _open(d, e);
+      final env = _env(h, 'r1', 'connect');
+      final hold = Completer<void>();
+      h.journalFault = (_) => hold.future;
+      final a = h.submit(env);
+      await pumpEventQueue();
+      h.journalFault = null;
+      var retried = false;
+      final b = h.submit(env).whenComplete(() => retried = true);
+      await pumpEventQueue();
+      expect(retried, isFalse, reason: 'the receipt is not on disk yet');
+      hold.complete();
+      final (ra, rb) = (_accepted(await a), await b);
+      expect(rb, isA<Accepted>().having((x) => x.replay, 'replay', isTrue));
+      expect(_accepted(rb).generation, ra.generation);
+      await h.settled(ra);
+      expect(e.runs, ['connect']);
+    });
+
+    test('3: the result is published only once it is on disk; a later write records it', () async {
+      final d = await _dir();
+      final e = _Exec()..gate = Completer<void>();
+      final h = await _open(d, e);
+      final gate = e.gate!;
+      final r = _accepted(await h.submit(_env(h, 'r1', 'connect')));
+      await pumpEventQueue();
+      final block = await blockJournal(d);
+      gate.complete();
+      await expectLater(h.settled(r), throwsA(anything));
+      expect(h.getResult('c1', 'r1', r.catalogEpoch).receipt?.status.settled, isFalse);
+      expect(((_journal(d)['receipts'] as List).single as Map)['status'], 'accepted');
+      expect(h.inspect().journalError, isNotNull);
+      expect(_rejected(await h.submit(_env(h, 'r2', 'disconnect'))).code, RejectCode.unavailable);
+
+      block.deleteSync();
+      await h.refresh();
+      expect(h.getResult('c1', 'r1', r.catalogEpoch).receipt?.status, ReceiptStatus.succeeded);
+      expect(((_journal(d)['receipts'] as List).single as Map)['status'], 'succeeded');
+      expect(h.inspect().journalError, isNull);
+      await h.settled(_accepted(await h.submit(_env(h, 'r3', 'disconnect'))));
+      expect(e.runs, ['connect', 'disconnect']);
+    });
+
+    // ---------------------------------------------------------- 4. epoch, read-back
+
+    test('4: a request accepted before the profile data were restored has no side effect', () async {
+      final e = _Exec();
+      final h = await _open(await _dir(), e);
+      final gate = Completer<void>();
+      final restore = h.runInternal('restore', () async {
+        await gate.future;
+        await h.rotateEpoch();
+      });
+      final r = _accepted(await h.submit(_env(h, 's', 'switch', payload: {'profileId': 1})));
+      gate.complete();
+      await restore;
+      final done = await h.settled(r);
+      expect(done.status, ReceiptStatus.failed);
+      expect(done.error, contains('restored'));
+      expect(e.runs, isEmpty);
+    });
+
+    for (final hostOn in [false, true]) {
+      test(
+        '4: host ${hostOn ? 'on' : 'off'}: a click made while a restore waits its turn does not run after it',
+        () async {
+          final f = await _hosted(enable: hostOn);
+          final s = f.state;
+          final backup = await s.readBackupBytes(await (await s.exportBackup()).readAsBytes());
+          await s.setActive(f.ids['A']!);
+          final gate = f.core.startGate = Completer<void>();
+          final c = s.connect();
+          await until(() => f.core.writes.isNotEmpty);
+          final restore = s.restore(backup);
+          final b = s.setActive(f.ids['B']!); // on the data the window shows
+          await pumpEventQueue();
+          gate.complete();
+          await Future.wait([c, restore, b]);
+          expect(f.core.writes.map((w) => w.op), isNot(anyOf(contains('start:B'), contains('reload:B'))));
+          expect(s.active?.id, isNot(f.ids['B']));
+          expect(s.lastError, contains('资料已经恢复'));
+        },
+      );
+    }
+
+    test('4: after the system proxy switch and a reload, Inspect and Watch show the new read-back', () async {
+      final f = await _hosted(proxy: true);
+      final s = f.state;
+      final h = s.sessionHost!;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      expect(h.inspect().observed?.systemProxy, 'on');
+      var cursor = h.inspect().cursor;
+      await s.setSystemProxy(false);
+      expect(h.inspect().observed?.systemProxy, 'off');
+      expect((h.watch(cursor) as HostEvents).events.map((e) => e.kind), contains('observed'));
+
+      f.core.osServer = '10.0.0.1:3128'; // another program
+      cursor = h.inspect().cursor;
+      await s.reapply();
+      expect(h.inspect().observed?.osProxyOwner, 'external');
+      expect((h.watch(cursor) as HostEvents).events.map((e) => e.kind), contains('observed'));
+    });
+
+    // ---------------------------------------------------------- 5. lifecycle
+
+    test('5: a background diagnosis that ends after the app state is disposed notifies and writes nothing', () async {
+      final f = await openM1(profiles: {'A': (t) => simpleProfile(t).replaceFirst('127.0.0.1', 'node.example.com')});
+      final s = f.state;
+      f.mihomo.onDelay = (_) async => null; // the node in use fails its test
+      final probing = Completer<void>();
+      final hold = Completer<void>();
+      s.dnsProbeOverride = (host) async {
+        if (!probing.isCompleted) probing.complete();
+        await hold.future;
+        return DnsProbeResult(
+          host: host,
+          systemIps: const ['203.0.113.1'],
+          systemError: false,
+          cnDohIps: const ['203.0.113.1'],
+          overseasDohIps: const ['203.0.113.1'],
+          overseasDohReachable: true,
+        );
+      };
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      await probing.future.timeout(const Duration(seconds: 5));
+      final writes = f.core.targets.length;
+      s.dispose();
+      hold.complete();
+      await pumpEventQueue();
+      expect(f.core.targets.length, writes);
+    });
+  });
 }
 
 /// The scripted core, recording which writer made each OS change.
@@ -611,6 +947,12 @@ class _AttributingCore extends ScriptedCore {
   _AttributingCore(super.mihomo);
 
   final writes = <({String op, String? writer})>[];
+
+  /// Every system proxy call, writes or not (a second window must make none).
+  final calls = <String>[];
+
+  /// Holds the next start until completed.
+  Completer<void>? startGate;
   var _inFlight = 0;
   var maxConcurrent = 0;
 
@@ -628,17 +970,39 @@ class _AttributingCore extends ScriptedCore {
   }
 
   @override
-  Future<bool> start(StartRequest req) => _w('start:${tagOf(req.configYaml)}', () => super.start(req));
+  Future<bool> start(StartRequest req) => _w('start:${tagOf(req.configYaml)}', () async {
+    final g = startGate;
+    startGate = null;
+    if (g != null) await g.future;
+    return super.start(req);
+  });
   @override
   Future<String?> reload(String configYaml) => _w('reload:${tagOf(configYaml)}', () => super.reload(configYaml));
   @override
   Future<void> stop() => isRunning ? _w('stop', super.stop) : super.stop();
   @override
-  Future<void> setSystemProxy(bool enabled, {int port = 7890}) =>
-      _w('proxy:set', () => super.setSystemProxy(enabled, port: port));
+  Future<void> setSystemProxy(bool enabled, {int port = 7890}) {
+    calls.add('set');
+    return _w('proxy:set', () => super.setSystemProxy(enabled, port: port));
+  }
+
   @override
-  Future<SysProxyRelease> releaseSystemProxy() =>
-      receipt ? _w('proxy:release', super.releaseSystemProxy) : super.releaseSystemProxy();
+  Future<SysProxyRelease> releaseSystemProxy() {
+    calls.add('release');
+    return receipt ? _w('proxy:release', super.releaseSystemProxy) : super.releaseSystemProxy();
+  }
+
+  @override
+  Future<SysProxyRelease> restoreStaleSystemProxy() {
+    calls.add('restoreStale');
+    return super.restoreStaleSystemProxy();
+  }
+
+  @override
+  Future<SysProxyRelease> repairSystemProxy({required bool restoreOriginal}) {
+    calls.add('repair');
+    return super.repairSystemProxy(restoreOriginal: restoreOriginal);
+  }
 }
 
 class _Hosted {
@@ -655,8 +1019,8 @@ Future<_Hosted> _hosted({bool proxy = false, bool enable = true}) async {
   final f = await openM1(
     prefs: {'desktop.sysProxy': proxy},
     makeCore: (m) => _AttributingCore(m)..proxySupported = proxy,
+    sessionHostSupported: true,
   );
-  f.state.sessionHostSupportedOverride = true;
   await f.state.disableSessionHost(); // the suite may run with it on already
   if (enable) expect(await f.state.enableSessionHost(), isTrue);
   return _Hosted(f);
