@@ -1375,6 +1375,65 @@ void main() {
       expect(s.sessionHost!.handoffs.last.observed?.systemProxy, 'off');
     });
   });
+
+  group('review 5', () {
+    /// The old path's system proxy release has started and not ended.
+    bool oldPathReleasing(_Hosted f, Completer<void> gate) =>
+        !gate.isCompleted && f.core.writes.any((w) => w.op == 'proxy:release' && w.writer == null);
+
+    test('the core exits while the host being enabled reads back: once enabled, no release runs on the old path; '
+        'the record holds the OS at the handoff and the release is the host\'s', () async {
+      final f = await _hosted(proxy: true, enable: false);
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final read = f.core.observeGate = Completer<void>();
+      final release = f.core.releaseGate = Completer<void>();
+      addTearDown(() {
+        if (!read.isCompleted) read.complete();
+        if (!release.isCompleted) release.complete();
+      });
+      final enabled = s.enableSessionHost();
+      await f.core.observing.future;
+      await f.core.crash();
+      await pumpEventQueue();
+      read.complete();
+      expect(await enabled, isTrue);
+      expect(oldPathReleasing(f, release), isFalse, reason: 'the host took over while the old path released');
+      final h = s.sessionHost!;
+      expect(h.handoffs.last.observed?.systemProxy, f.core.osServer == null ? 'off' : 'on');
+      expect(h.handoffs.last.observed?.core, 'off');
+      await until(() => f.core.writes.any((w) => w.op == 'proxy:release'));
+      expect(f.core.writes.where((w) => w.op == 'proxy:release').single.writer, startsWith('host:${h.instanceId}:'));
+      release.complete();
+      await until(() => f.core.osServer == null);
+      await h.refresh();
+      expect(h.inspect().observed?.systemProxy, 'off');
+    });
+
+    test('the core exited and the old path is releasing when the host is enabled: '
+        'the host waits for the release and records the read after it', () async {
+      final f = await _hosted(proxy: true, enable: false);
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final release = f.core.releaseGate = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      await f.core.crash();
+      await until(() => f.core.writes.any((w) => w.op == 'proxy:release'));
+      var opened = false;
+      final enabled = s.enableSessionHost().then((ok) => opened = ok);
+      await pumpEventQueue();
+      expect(opened, isFalse, reason: 'the host waits for the release the old path started');
+      release.complete();
+      expect(await enabled, isTrue);
+      expect(f.core.writes.where((w) => w.op == 'proxy:release').single.writer, isNull);
+      expect(f.core.osServer, isNull);
+      expect(s.sessionHost!.handoffs.last.observed?.systemProxy, 'off');
+    });
+  });
 }
 
 /// The scripted core, recording which writer made each OS change.
