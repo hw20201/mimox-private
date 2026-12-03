@@ -187,7 +187,6 @@ class AppState extends ChangeNotifier {
 
   void _onStatus(CoreStatus s) {
     status = s;
-    if (s.state == CoreState.running) _coreExitUnconfirmed = false;
     if (s.state == CoreState.error && s.error != null) lastError = s.error;
     if (s.state == CoreState.running && api == null && !busy) {
       // Started without this UI: the quick settings tile, at boot, or the
@@ -426,20 +425,7 @@ class AppState extends ChangeNotifier {
     await _stopTun();
     await _releaseSystemProxy();
     // Exit goes on even if the core did not confirm that it stopped.
-    if (core.isRunning) await _stopCore().catchError((Object e) => lastError = '$e');
-  }
-
-  /// Set when a stop could not confirm the core exited; cleared once a core
-  /// is seen running again. Until then the core is unknown, not off.
-  var _coreExitUnconfirmed = false;
-
-  Future<void> _stopCore() async {
-    try {
-      await core.stop();
-    } catch (_) {
-      _coreExitUnconfirmed = true;
-      rethrow;
-    }
+    if (core.isRunning || core.exitUnconfirmed) await core.stop().catchError((Object e) => lastError = '$e');
   }
 
   // ---------------------------------------------------------------- run
@@ -721,9 +707,11 @@ class AppState extends ChangeNotifier {
         _captureProblem = null;
         await _stopTun();
         try {
-          await _stopCore();
+          await core.stop();
         } finally {
-          // The handles are gone either way; the error reaches lastError.
+          // The app lets go of what served either way; a core whose exit is
+          // not seen keeps its process (exitUnconfirmed) for the retry, and
+          // the error reaches lastError.
           applier.forgetServing();
           lastRecovery = null;
           _detach();
@@ -1562,11 +1550,12 @@ class AppState extends ChangeNotifier {
   RuntimeFacts get runtimeFacts {
     final coreState = switch (status.state) {
       _ when _recovering => ResourceState.unknown,
+      // Until the core shows the exit (or a core runs again): it may still run.
+      _ when core.exitUnconfirmed => ResourceState.unknown,
       CoreState.starting => ResourceState.starting,
       CoreState.stopping => ResourceState.stopping,
       CoreState.running when lastRecovery?.attempted == true && !lastRecovery!.restored => ResourceState.unknown,
       CoreState.running when applier.lastAttempt?.phase == DeployPhase.rollbackFailed => ResourceState.unknown,
-      _ when _coreExitUnconfirmed || applier.lastAttempt?.phase == DeployPhase.stopUnconfirmed => ResourceState.unknown,
       CoreState.running => ResourceState.on,
       _ => core.isRunning ? ResourceState.unknown : ResourceState.off,
     };
@@ -2009,8 +1998,8 @@ class AppState extends ChangeNotifier {
         repo.invalidateInFlight();
         await _releaseSystemProxy();
         await _stopTun(force: true);
-        if (core.isRunning) {
-          await _stopCore();
+        if (core.isRunning || core.exitUnconfirmed) {
+          await core.stop();
           _detach();
         }
         await ensureGeodata(mihomoHome(this));
