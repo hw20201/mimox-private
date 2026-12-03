@@ -17,6 +17,7 @@ class GenNode {
     this.stale = false,
     this.xray,
     this.unavailable,
+    this.configKey,
   });
   final int id;
   final ProxyMap spec;
@@ -31,6 +32,10 @@ class GenNode {
   /// this reason instead of running the node somewhere the user did not
   /// choose (mihomo for a node locked to Xray, a direct connection, ...).
   final EngineIssue? unavailable;
+
+  /// The identity of the stored node this input was made from
+  /// (ProfileRepo's nodeConfigKey), carried to [GenResult.configKeyByNodeId].
+  final Object? configKey;
 }
 
 class GenGroup {
@@ -148,6 +153,9 @@ class GenResult {
   final nameByNodeId = <int, String>{};
   final nodeIdByName = <String, int>{};
 
+  /// Node id → [GenNode.configKey] of the input each proxy was written from.
+  final configKeyByNodeId = <int, Object>{};
+
   /// Additions whose target group no longer exists (SPEC §3.4 orphaned).
   final orphanedAdditionIds = <int>[];
 
@@ -222,6 +230,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
     taken.add(name);
     r.nameByNodeId[n.id] = name;
     r.nodeIdByName[name] = n.id;
+    if (n.configKey case final k?) r.configKeyByNodeId[n.id] = k;
     if (n.unavailable case final issue?) {
       r.errors.add(GenIssue(tr('托管层'), issue.explain(name)));
       r.engineIssues.add(issue);

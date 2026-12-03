@@ -287,6 +287,7 @@ class ConfigApplier {
         contentHash: hash,
         yaml: yaml,
         nameByNodeId: Map.of(gen.nameByNodeId),
+        configKeyByNodeId: Map.of(gen.configKeyByNodeId),
       );
       try {
         await db.transaction(() async {

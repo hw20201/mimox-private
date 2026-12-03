@@ -30,6 +30,7 @@ class Deployment {
     required this.contentHash,
     required this.yaml,
     this.nameByNodeId = const {},
+    this.configKeyByNodeId = const {},
   });
 
   /// `applied_configs.id` of the row recorded for this load.
@@ -41,6 +42,19 @@ class Deployment {
   /// Node id → generated proxy name in [yaml], to compare the stored
   /// choices (by node id) with what the core selects (by name).
   final Map<int, String> nameByNodeId;
+
+  /// Node id → identity of the stored node its proxy in [yaml] was
+  /// generated from (ProfileRepo nodeConfigKey), fixed when the config was
+  /// generated: what this deployment runs, whatever the rows say later.
+  final Map<int, Object> configKeyByNodeId;
+
+  /// The node [name] stands for in [yaml]; null for a group or a built-in.
+  int? nodeIdOf(String name) {
+    for (final e in nameByNodeId.entries) {
+      if (e.value == name) return e.key;
+    }
+    return null;
+  }
 
   @override
   String toString() => 'Deployment(row $rowId, profile $profileId)';

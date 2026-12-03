@@ -749,6 +749,7 @@ class ProfileRepo {
       stale: n.stale,
       xray: run is OnXray ? run.outbound : null,
       unavailable: run is EngineBlocked ? run.issue : null,
+      configKey: nodeConfigKey(n),
     );
   }
 
@@ -1558,3 +1559,10 @@ class _ShadowRun {
   RefreshShadow finish(OldRefreshOutcome old) => RefreshShadow(
       ticket: ticket, verdict: verdict, old: old, preflight: preflight, actual: actual, error: error);
 }
+
+/// What a deployment of node [n] runs: the stored fields its proxy and its
+/// backend are generated from (not its favourite, hidden or order flags).
+/// Equal keys, the same proxy on the same backend. Taken from the row the
+/// generator input is built from ([gen.GenNode.configKey]), so a deployment
+/// knows what it runs without reading the database again.
+Object nodeConfigKey(Node n) => (n.type, n.upstreamName, n.engine, n.mihomoSpec, n.xrayOutbound, n.userPatch);
