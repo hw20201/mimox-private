@@ -333,6 +333,8 @@ class AppState extends ChangeNotifier {
   /// do so is reported as unknown, never as off.
   Future<void> _releaseSystemProxyNow({bool keepProblem = false}) async {
     try {
+      // A receipt that proves nothing throws (SysProxyRelease.parse): the
+      // hold below is dropped only on a receipt.
       _onProxyRelease(await core.releaseSystemProxy());
       _sysProxyPort = null;
       _sysProxyUnsure = null;

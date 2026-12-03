@@ -221,6 +221,10 @@ class ScriptedCore extends CoreController {
   /// What the next release reports while a receipt exists.
   SysProxyRelease releaseResult = SysProxyRelease.restored;
 
+  /// When set, the release's output as `mimox-core sysproxy restore`
+  /// prints it, read through [SysProxyRelease.parse] like DesktopCore does.
+  String? releaseOutput;
+
   @override
   bool get supportsSystemProxy => proxySupported;
 
@@ -300,6 +304,11 @@ class ScriptedCore extends CoreController {
     if (releaseFailures > 0) {
       releaseFailures--;
       throw const FileSystemException('injected: registry access denied');
+    }
+    if (releaseOutput case final out?) {
+      final r = SysProxyRelease.parse(out);
+      if (!r.needsDecision) receipt = false;
+      return r;
     }
     if (!receipt) return SysProxyRelease.nothing;
     final r = releaseResult;

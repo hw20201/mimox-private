@@ -263,11 +263,7 @@ class DesktopCore extends CoreController {
     if (r.exitCode != 0) {
       throw Exception('sysproxy failed: ${r.stdout}${r.stderr}'.trim());
     }
-    for (final line in const LineSplitter().convert('${r.stdout}')) {
-      final t = line.trim();
-      if (t.startsWith('{')) return SysProxyRelease.fromJson(Map<String, Object?>.from(jsonDecode(t) as Map));
-    }
-    return SysProxyRelease.restored;
+    return SysProxyRelease.parse('${r.stdout}');
   }
 
   @override
