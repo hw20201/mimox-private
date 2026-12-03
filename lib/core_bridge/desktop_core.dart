@@ -106,26 +106,41 @@ class DesktopCore extends CoreController {
       _proc = proc;
 
       final ready = Completer<String>();
+      final stdoutDone = Completer<void>();
       final stderrTail = <String>[];
-      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
-        if (!ready.isCompleted) {
-          if (line.startsWith('READY ')) ready.complete(line.substring(6).trim());
-          if (line.startsWith('ERROR ')) ready.completeError(line.substring(6));
-          return;
-        }
-        // "RELOADED#<id>" / "ERROR#<id> <msg>": only that request.
-        final ok = RegExp(r'^RELOADED#(\d+)$').firstMatch(line);
-        final bad = RegExp(r'^ERROR#(\d+) ?(.*)$').firstMatch(line);
-        final id = int.tryParse((ok ?? bad)?.group(1) ?? '');
-        if (id == null) return;
-        _replies.remove(id)?.complete(bad?.group(2));
-      });
+      proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen(
+        (line) {
+          if (!ready.isCompleted) {
+            if (line.startsWith('READY ')) ready.complete(line.substring(6).trim());
+            if (line.startsWith('ERROR ')) ready.completeError(line.substring(6));
+            return;
+          }
+          // "RELOADED#<id>" / "ERROR#<id> <msg>": only that request.
+          final ok = RegExp(r'^RELOADED#(\d+)$').firstMatch(line);
+          final bad = RegExp(r'^ERROR#(\d+) ?(.*)$').firstMatch(line);
+          final id = int.tryParse((ok ?? bad)?.group(1) ?? '');
+          if (id == null) return;
+          _replies.remove(id)?.complete(bad?.group(2));
+        },
+        onDone: () {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+        onError: (_) {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+      );
       proc.stderr.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
         stderrTail.add(line);
         if (stderrTail.length > 20) stderrTail.removeAt(0);
       });
+      var started = false;
       // The one place the handle is let go: the process is seen to exit.
-      unawaited(proc.exitCode.then((code) {
+      unawaited(proc.exitCode.then((code) async {
+        if (!started && !ready.isCompleted) {
+          // Wait briefly for stdout to flush a final `ERROR ...` line written
+          // right before exit so structured failure codes are not lost.
+          await stdoutDone.future.timeout(const Duration(milliseconds: 200), onTimeout: () {});
+        }
         if (!identical(_proc, proc)) return;
         final asked = _ending;
         _proc = null;
@@ -140,11 +155,21 @@ class DesktopCore extends CoreController {
           if (!c.isCompleted) c.complete('core exited');
         }
         _replies.clear();
-        // Asked to end (a stop, a kill): stopped as asked, whatever the code.
-        _emit(code == 0 || asked ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'core exited with code $code'));
+        if (started) {
+          // Asked to end (a stop, a kill): stopped as asked, whatever the code.
+          _emit(code == 0 || asked ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'core exited with code $code'));
+        } else if (asked) {
+          // READY failed and _end killed the process; exit is now confirmed.
+          _emit(CoreStatus.idle);
+        }
+        // Otherwise the process exited before READY: start()'s catch block
+        // emits CoreStatus(CoreState.error, error: why) with the structured
+        // ERROR line instead of racing with a generic exit-code error.
       }));
 
       final addr = await ready.future.timeout(const Duration(seconds: 15));
+      if (!identical(_proc, proc)) throw StateError('core exited before ready');
+      started = true;
       final i = addr.lastIndexOf(':');
       _endpoint = TcpEndpoint(addr.substring(0, i), int.parse(addr.substring(i + 1)), secret);
       _emit(const CoreStatus(CoreState.running));

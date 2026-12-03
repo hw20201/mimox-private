@@ -335,4 +335,21 @@ void main() {
     expect(f.state.runtimeFacts.core, ResourceState.on);
     expect(f.state.runtimeFacts.outcome, SessionOutcome.active);
   });
+
+  test('immediate non-zero exit right after ERROR preserves the structured ERROR message', () async {
+    final f = await _open();
+    final port = f.state.settings.mixedPort;
+    f.next = () {
+      final p = _FakeProcess(firstLine: 'ERROR [local_port_unavailable 127.0.0.1:$port] port in use');
+      // Simulate real mimox-core exiting immediately after flushing ERROR to stdout.
+      p.exit(1);
+      return p;
+    };
+
+    await f.state.connect();
+    await expectOffIdle(f.state);
+    expect(f.state.lastError, contains('127.0.0.1:$port'));
+    expect(f.state.lastError, isNot(contains('core exited with code 1')));
+    expect(f.state.applier.lastAttempt?.phase, DeployPhase.stopped);
+  });
 }
