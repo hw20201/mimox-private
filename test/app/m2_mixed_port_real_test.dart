@@ -143,14 +143,22 @@ void main() {
     final idA = await repo.createLocalProfile('A', _profile('A'));
     final idB = await repo.createLocalProfile('B', _profile('B'));
 
+    // Keep the test strictly offline: disable mihomo DNS fallback-filter GeoIP
+    // so validate/start never attempts to download geoip.metadb from the internet.
+    ManagedSettings managed(int port) => ManagedSettings(
+          mixedPort: port,
+          dns: const {'enable': false},
+          dnsForce: true,
+        );
+
     // 1. Cold start on externally occupied mixed-port must fail with localPortUnavailable (mihomo).
     final failCold = await applier.apply(
       idA,
-      managed: ManagedSettings(mixedPort: occupant.port),
+      managed: managed(occupant.port),
       startRequest: (yaml) => StartRequest(configYaml: yaml),
     );
     expect(failCold.ok, isFalse, reason: 'external process owns port ${occupant.port}');
-    expect(failCold.issues, isNotEmpty);
+    expect(failCold.issues, isNotEmpty, reason: 'layer=${failCold.layer} error=${failCold.error}');
     expect(failCold.issues.single.code, EngineIssueCode.localPortUnavailable);
     expect(failCold.issues.single.backend, Backend.mihomo);
     expect(failCold.issues.single.resource, '127.0.0.1:${occupant.port}');
@@ -161,7 +169,7 @@ void main() {
     final portA = await _freePort();
     final okA = await applier.apply(
       idA,
-      managed: ManagedSettings(mixedPort: portA),
+      managed: managed(portA),
       startRequest: (yaml) => StartRequest(configYaml: yaml),
     );
     expect(okA.ok, isTrue, reason: '${okA.error}');
@@ -185,7 +193,7 @@ void main() {
     // 3. Switch to B targeting externally occupied port fails and rolls back to A on portA.
     final failB = await applier.apply(
       idB,
-      managed: ManagedSettings(mixedPort: occupant.port),
+      managed: managed(occupant.port),
     );
     expect(failB.ok, isFalse, reason: 'B targets externally occupied port ${occupant.port}');
     expect(failB.issues.single.code, EngineIssueCode.localPortUnavailable);
