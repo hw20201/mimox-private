@@ -71,8 +71,14 @@ class _ScriptedCore extends CoreController {
   @override
   bool get isRunning => _running;
 
+  /// Like DesktopCore: a stop that threw still holds the process.
+  bool _exitPending = false;
+  @override
+  bool get exitUnconfirmed => _exitPending;
+
   @override
   Future<bool> start(StartRequest req) async {
+    if (_exitPending) await stop();
     final tag = _tagOf(req.configYaml) ?? '?';
     targets.add('start:$tag');
     final err = startErrors[tag];
@@ -93,11 +99,13 @@ class _ScriptedCore extends CoreController {
   Future<void> stop() async {
     targets.add('stop');
     if (stopThrows != null) {
-      _running = false; // like DesktopCore: the handle is dropped before the exit is awaited
+      _running = false; // like DesktopCore: no endpoint while the exit is awaited
+      _exitPending = true;
       throw stopThrows!;
     }
     if (stopIgnored) return;
     _running = false;
+    _exitPending = false;
     loaded = null;
     _ctrl.add(CoreStatus.idle);
   }
