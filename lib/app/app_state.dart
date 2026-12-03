@@ -46,7 +46,7 @@ import 'settings.dart';
 import '../l10n/l10n.dart';
 
 /// What a delay test measured on ([AppState._measuring]).
-typedef _Measured = ({MihomoApi api, Deployment? at, Map<int, Object> nodes});
+typedef _Measured = ({MihomoApi api, Deployment? at});
 
 /// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
 class AppState extends ChangeNotifier {
@@ -1095,20 +1095,20 @@ class AppState extends ChangeNotifier {
       }
       return;
     }
-    final m = _measuring(a, g.members);
+    final m = _measuring(a);
     testing.add(g.name);
     notifyListeners();
     try {
+      // One native request for the group; each answer is then kept only for
+      // the node it speaks about ([_results]).
       final r = await a.groupDelay(g.name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
-      // Measured on what ran then; another config may use the same names now.
-      if (!_stillRuns(m)) return;
-      for (final name in g.members) {
-        delays[name] = r[name] ?? -1;
-      }
+      final mine = await _results(m, {for (final name in g.members) name: r[name] ?? -1});
+      if (mine == null) return;
       await refreshGroups();
-      final failed = [for (final name in g.members) if ((r[name] ?? -1) <= 0) name];
-      if (failed.isEmpty || !await _autoEngine(failed, m)) return;
-      await _diagnoseFailedNodes(failed, m, allowAutoSwitch: failed.length == g.members.length);
+      final failed = [for (final e in mine.entries) if (e.value <= 0) e.key];
+      if (failed.isEmpty) return;
+      final left = await _autoEngine(failed, m);
+      if (left != null) await _diagnoseFailedNodes(left, m, allowAutoSwitch: failed.length == g.members.length);
     } finally {
       testing.remove(g.name);
       notifyListeners();
@@ -1118,37 +1118,58 @@ class AppState extends ChangeNotifier {
   Future<void> testOne(String proxy) async {
     final a = api;
     if (a == null) return _testOffline([proxy]);
-    final m = _measuring(a, [proxy]);
-    final r = await _measure(m, [proxy]);
-    if (r == null || r[proxy]! > 0) return;
-    if (await _autoEngine([proxy], m)) await _diagnoseFailedNodes([proxy], m, allowAutoSwitch: true);
+    final m = _measuring(a);
+    final d = (await _measure(m, [proxy]))?[proxy];
+    if (d == null || d > 0) return;
+    final left = await _autoEngine([proxy], m);
+    if (left != null) await _diagnoseFailedNodes(left, m, allowAutoSwitch: true);
   }
 
-  /// What a delay test measures: through controller [api], the deployment
-  /// it reached ([at], null when this process did not deploy it), and the
-  /// tested nodes as that deployment runs them (by id, [nodeConfigKey]).
-  _Measured _measuring(MihomoApi a, Iterable<String> names) => (
-        api: a,
-        at: applier.serving,
-        nodes: {
-          for (final name in names)
-            if (nodeByName[name] case final n?) n.id: nodeConfigKey(n),
-        },
-      );
+  /// What a delay test measures on: controller [api] and the deployment it
+  /// reached ([at]; null when what runs was not deployed by this process).
+  _Measured _measuring(MihomoApi a) => (api: a, at: applier.serving);
 
   /// [m] still speaks about what runs: the same controller on the same
   /// deployment (every apply attaches a new one, a disconnect drops both).
   bool _stillRuns(_Measured m) => identical(api, m.api) && applier.serving?.rowId == m.at?.rowId;
 
-  /// Node [id] as stored now, when it is still the one [m] tested.
-  Future<Node?> _testedNode(_Measured m, int id) async {
-    final n = await repo.node(id);
-    return n != null && nodeConfigKey(n) == m.nodes[id] ? n : null;
+  /// Of [names], the nodes stored now as [m]'s deployment runs them under
+  /// those names: the same node, with the identity it was generated with
+  /// (Deployment.configKeyByNodeId, fixed from the generator's input). The
+  /// one rule for which node a result belongs to; empty on a deployment not
+  /// made here, where nothing proves what runs.
+  Future<Map<String, Node>> _tested(_Measured m, Iterable<String> names) async {
+    final at = m.at;
+    if (at == null) return const {};
+    final ids = {for (final name in names) name: ?at.nodeIdOf(name)};
+    if (ids.isEmpty) return const {};
+    final rows = await (db.select(db.nodes)..where((n) => n.id.isIn(ids.values))).get();
+    final byId = {for (final r in rows) r.id: r};
+    return {
+      for (final e in ids.entries)
+        if (byId[e.value] case final n? when nodeConfigKey(n) == at.configKeyByNodeId[e.value]) e.key: n,
+    };
   }
 
-  /// Tests [names] through [m]; their delays (-1: failed) when [m] still
-  /// speaks about what runs once they answered, else null and nothing is
-  /// recorded.
+  /// Results [r] measured through [m], recorded and returned for the names
+  /// they speak about: a node only as [_tested] (another config stored under
+  /// its name gets none); a name that is no node of the deployment (a group,
+  /// a built-in), or any name on a deployment not made here, as measured.
+  /// Null, nothing recorded, once [m] no longer runs.
+  Future<Map<String, int>?> _results(_Measured m, Map<String, int> r) async {
+    if (!_stillRuns(m)) return null;
+    final nodes = await _tested(m, r.keys);
+    if (!_stillRuns(m)) return null;
+    final at = m.at;
+    final mine = {
+      for (final e in r.entries)
+        if (at == null || at.nodeIdOf(e.key) == null || nodes.containsKey(e.key)) e.key: e.value,
+    };
+    delays.addAll(mine);
+    return mine;
+  }
+
+  /// Tests [names] through [m] ([_results]).
   Future<Map<String, int>?> _measure(_Measured m, Iterable<String> names) async {
     if (!_stillRuns(m)) return null;
     final batch = names.toList();
@@ -1158,10 +1179,7 @@ class AppState extends ChangeNotifier {
       final ds = await Future.wait([
         for (final n in batch) m.api.delay(n, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
       ]);
-      if (!_stillRuns(m)) return null;
-      final r = {for (final (i, n) in batch.indexed) n: ds[i] ?? -1};
-      delays.addAll(r);
-      return r;
+      return await _results(m, {for (final (i, n) in batch.indexed) n: ds[i] ?? -1});
     } finally {
       testing.removeAll(batch);
       notifyListeners();
@@ -1201,35 +1219,36 @@ class AppState extends ChangeNotifier {
   /// [failed] failed when measured by [m]. The switch changes what runs, so
   /// it waits its turn in [_guard] behind whatever the user started
   /// meanwhile, and then acts only while [m] still speaks about what runs
-  /// ([_stillRuns]), on a deployment this process made. Its nodes are found
-  /// by that deployment's names, never by the names running now, and read
-  /// again: a node changed since its test (its engine, its proxy) is left
-  /// as the user made it, the old result says nothing about it.
+  /// ([_stillRuns]), on nodes stored as that deployment runs them
+  /// ([_tested], read again in the turn): a node changed since, or one
+  /// the deployment has no identity for, is left as the user made it.
   ///
-  /// True when, afterwards, [m] still speaks about what runs and [failed]
-  /// still fail there: nothing was deployed. False when what runs changed
-  /// (another deployment, a disconnect, a trial of this turn) or the turn
-  /// failed ([lastError]): nothing more may be concluded from the test.
-  Future<bool> _autoEngine(List<String> failed, _Measured m) async {
-    if (!_stillRuns(m)) return false;
-    // Nothing worth trying (the in-memory index): no turn to wait for.
-    if (m.at == null ||
-        xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing).isEmpty) {
-      return true;
+  /// Returns the names of [failed] a diagnosis may still act on: nodes as
+  /// [m]'s deployment runs them, still failing there, nothing deployed
+  /// since. Null when nothing more may be concluded from the test: what
+  /// runs changed (another deployment, a disconnect, a trial of this turn)
+  /// or the turn failed ([lastError]). On a deployment not made here
+  /// nothing is moved and [failed] go on as they are, to a diagnosis that
+  /// only advises.
+  Future<List<String>?> _autoEngine(List<String> failed, _Measured m) async {
+    if (!_stillRuns(m)) return null;
+    if (m.at == null) return failed;
+    final nodes = await _tested(m, failed);
+    if (!_stillRuns(m)) return null;
+    // Nothing worth trying: no turn to wait for.
+    if (xrayRetryCandidates([...nodes.keys], nodes, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing)
+        .isEmpty) {
+      return [...nodes.keys];
     }
-    var still = false;
+    List<String>? left;
     await _guard(() async {
       if (!_stillRuns(m)) return;
-      final idByName = {for (final e in m.at!.nameByNodeId.entries) e.value: e.key};
-      final tested = {
-        for (final name in failed)
-          if (idByName[name] case final id?) name: ?await _testedNode(m, id),
-      };
+      final nodes = await _tested(m, failed);
       final now = DateTime.now();
       final cands =
-          xrayRetryCandidates(failed, tested, _xrayTriedAt, now: now, xrayPluginMissing: applier.xrayPluginMissing);
+          xrayRetryCandidates([...nodes.keys], nodes, _xrayTriedAt, now: now, xrayPluginMissing: applier.xrayPluginMissing);
       if (cands.isEmpty) {
-        still = true;
+        left = [...nodes.keys];
         return;
       }
       for (final n in cands.values) {
@@ -1250,7 +1269,7 @@ class AppState extends ChangeNotifier {
       if (ok.isNotEmpty) _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]));
       await refreshGroups();
     });
-    return still;
+    return left;
   }
 
   /// After connecting or switching: the node the main group is using right
@@ -1272,11 +1291,11 @@ class AppState extends ChangeNotifier {
         n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) && !applier.xrayPluginMissing;
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
-    final m = _measuring(a, [name!]);
-    final d = await a.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+    final m = _measuring(a);
+    final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
     if ((d ?? -1) > 0 || !_stillRuns(m)) return;
-    if (xrayEligible && !await _autoEngine([name], m)) return;
-    if (dnsEligible) await _diagnoseFailedNodes([name], m, allowAutoSwitch: true);
+    final left = await _autoEngine([name], m);
+    if (dnsEligible && left != null) await _diagnoseFailedNodes(left, m, allowAutoSwitch: true);
   }
 
   List<String> _runningProxyServerNameservers() {
@@ -1296,56 +1315,67 @@ class AppState extends ChangeNotifier {
   ///   automatically on an unflipped network, emits a one-time actionable
   ///   [DnsAdvisory] prompting the user to set a chained front proxy.
   ///
-  /// [failed] failed when measured by [m]. The probe runs outside [_guard];
-  /// the trial and the way back each wait their turn there and act only on
-  /// what they still own: the trial on what [m] measured (the node as it
-  /// was tested, on a deployment this process made) with the DNS setting
-  /// read here, the way back on that trial while it runs with its setting.
-  /// A change the user made meanwhile is never overwritten.
+  /// [failed] failed when measured by [m]. The node diagnosed is the one
+  /// [m]'s deployment runs ([_tested]): its id, protocol, host and
+  /// config are of that deployment. The probe runs outside [_guard]; the
+  /// trial and the way back each wait their turn there. Every step, and the
+  /// result (a kept preset, an advisory), needs what the diagnosis speaks
+  /// about to still serve: the deployment [m] measured or one this
+  /// diagnosis deployed in its place, with the DNS setting it runs with,
+  /// and the node unchanged. A change the user made meanwhile is never
+  /// overwritten, and an advisory about something that no longer runs is
+  /// not shown. A deployment not made here is only advised about.
   Future<void> _diagnoseFailedNodes(List<String> failed, _Measured m, {required bool allowAutoSwitch}) async {
     if (demoMode || _dnsGuardBusy || !running || failed.isEmpty || !_stillRuns(m)) return;
-
-    (String name, Node node, String host)? pick;
-    for (final name in failed) {
-      final n = nodeByName[name];
-      if (n == null) continue;
-      final host = bareDomainHostForNode(n);
-      if (host == null) continue;
-      final proto = n.type.toLowerCase();
-      final highPriority = proto == 'wireguard' || proto == 'openvpn' || isLikelyCommercialVpnHost(host);
-      pick ??= (name, n, host);
-      if (highPriority) {
-        pick = (name, n, host);
-        break;
-      }
-    }
-    if (pick == null) return;
-    final (nodeName, node, host) = pick;
-
-    final psn = _runningProxyServerNameservers();
-    final isSystemOnly = psn.length == 1 && psn.first == 'system';
-    final usingCustomCnDoh = !isSystemOnly &&
-        psn.any((s) => s.contains('223.5.5.5') || s.contains('223.6.6.6') || s.contains('doh.pub') || s.contains('119.29.29.29'));
-    final now = DateTime.now();
-    final cooldownOk = _dnsAutoTriedAt == null || now.difference(_dnsAutoTriedAt!) >= const Duration(minutes: 10);
-    // What runs must be known to be changed automatically (an adopted or
-    // unknown deployment is only diagnosed).
-    final canAutoSwitch = allowAutoSwitch && m.at != null && settings.dnsYaml == null && isSystemOnly && cooldownOk;
-
-    if (!canAutoSwitch && _dnsAdvisedNodeIds.contains(node.id)) return;
-
-    final hasFrontCandidates = nodeByName.values.any(
-      (other) => other.id != node.id && other.type.toLowerCase() != 'http',
-    );
-
     _dnsGuardBusy = true;
     try {
+      // On a deployment not made here the stored node is all there is.
+      Future<Node?> diagnosed(String name) async => m.at == null ? nodeByName[name] : (await _tested(m, [name]))[name];
+
+      (String name, Node node, String host)? pick;
+      for (final name in failed) {
+        final n = await diagnosed(name);
+        if (n == null) continue;
+        final host = bareDomainHostForNode(n);
+        if (host == null) continue;
+        final proto = n.type.toLowerCase();
+        final highPriority = proto == 'wireguard' || proto == 'openvpn' || isLikelyCommercialVpnHost(host);
+        pick ??= (name, n, host);
+        if (highPriority) {
+          pick = (name, n, host);
+          break;
+        }
+      }
+      if (pick == null || !_stillRuns(m)) return;
+      final (nodeName, node, host) = pick;
+
+      final psn = _runningProxyServerNameservers();
+      final isSystemOnly = psn.length == 1 && psn.first == 'system';
+      final usingCustomCnDoh = !isSystemOnly &&
+          psn.any((s) => s.contains('223.5.5.5') || s.contains('223.6.6.6') || s.contains('doh.pub') || s.contains('119.29.29.29'));
+      final now = DateTime.now();
+      final cooldownOk = _dnsAutoTriedAt == null || now.difference(_dnsAutoTriedAt!) >= const Duration(minutes: 10);
+      // What runs must be known to be changed automatically (an adopted or
+      // unknown deployment is only diagnosed).
+      final canAutoSwitch = allowAutoSwitch && m.at != null && settings.dnsYaml == null && isSystemOnly && cooldownOk;
+
+      if (!canAutoSwitch && _dnsAdvisedNodeIds.contains(node.id)) return;
+
+      final hasFrontCandidates = nodeByName.values.any(
+        (other) => other.id != node.id && other.type.toLowerCase() != 'http',
+      );
+
       final prevDnsYaml = settings.dnsYaml;
       var triedPreset = false;
-      // The trial deployed here while it runs: its row, its controller and
-      // the DNS setting it runs with.
-      ({int row, MihomoApi? api, String? dns})? trial;
-      bool trialRuns(({int row, MihomoApi? api, String? dns})? t) => t != null && applier.serving?.rowId == t.row;
+      // What the diagnosis speaks about: the deployment [m] measured, then
+      // each one it deploys in its place, with the DNS setting it runs with.
+      ({int? row, MihomoApi? api, String? dns}) own = (row: m.at?.rowId, api: m.api, dns: prevDnsYaml);
+      bool owns() => identical(api, own.api) && applier.serving?.rowId == own.row && settings.dnsYaml == own.dns;
+      Future<bool> stillAbout() async {
+        if (!owns()) return false;
+        final n = await diagnosed(nodeName);
+        return n != null && n.id == node.id && bareDomainHostForNode(n) == host && owns();
+      }
       final outcome = await runDnsGuard(
         nodeName: nodeName,
         node: node,
@@ -1358,15 +1388,16 @@ class AppState extends ChangeNotifier {
         applyPreset: (preset) async {
           var ok = false;
           await _guard(() async {
-            final t = trial;
+            if (!await stillAbout()) return;
             if (preset == null) {
-              trial = null;
-              if (!trialRuns(t) || settings.dnsYaml != t!.dns) return;
+              // The way back: only from a trial of this diagnosis.
+              if (own.dns == prevDnsYaml) return;
               settings.dnsYaml = prevDnsYaml;
               ok = await _apply(checkInUse: false);
+              if (ok) own = (row: applier.serving?.rowId, api: api, dns: prevDnsYaml);
               return;
             }
-            if (!_stillRuns(m) || settings.dnsYaml != prevDnsYaml || await _testedNode(m, node.id) == null) return;
+            if (own.dns != prevDnsYaml) return;
             triedPreset = true;
             // Only change `proxy-server-nameserver` (node endpoint resolution);
             // never overwrite `direct-nameserver` / `nameserver` so domestic
@@ -1385,29 +1416,31 @@ class AppState extends ChangeNotifier {
               ok = await _apply(checkInUse: false) && _runningProxyServerNameservers().join() != 'system';
             } finally {
               if (ok) {
-                trial = (row: applier.serving!.rowId, api: api, dns: value);
+                own = (row: applier.serving?.rowId, api: api, dns: value);
               } else {
                 // Refused, without effect, or thrown: the setting is the
                 // user's again, and so is what runs if a deployment with
                 // the trial setting was committed.
                 settings.dnsYaml = prevDnsYaml;
-                if (applier.serving?.rowId != row) await _apply(checkInUse: false);
+                if (applier.serving?.rowId != row) {
+                  await _apply(checkInUse: false);
+                  own = (row: applier.serving?.rowId, api: api, dns: prevDnsYaml);
+                }
               }
             }
           });
           return ok;
         },
-        // Through the trial's own controller, while it runs.
-        delay: (name) async {
-          final t = trial;
-          if (!trialRuns(t)) return null;
-          return t!.api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
-        },
+        // Through the controller of what the diagnosis speaks about.
+        delay: (name) async =>
+            owns() ? own.api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs) : null,
       );
 
       if (triedPreset) _dnsAutoTriedAt = DateTime.now();
-
-      if (outcome.switchedPreset != null && trialRuns(trial)) {
+      // The probe ran outside the queue: what it found is shown only about
+      // what still runs.
+      if (!await stillAbout()) return;
+      if (outcome.switchedPreset != null) {
         delays[nodeName] = outcome.delayMs!;
         await refreshGroups();
         final msg = outcome.switchedPreset == DnsPreset.overseasDoh
@@ -1511,7 +1544,7 @@ class AppState extends ChangeNotifier {
   Future<void> testMany(List<String> names) async {
     final a = api;
     if (a == null) return _testOffline(names);
-    final m = _measuring(a, names);
+    final m = _measuring(a);
     final k = settings.testConcurrency.clamp(1, 64);
     final failed = <String>[];
     for (var i = 0; i < names.length; i += k) {

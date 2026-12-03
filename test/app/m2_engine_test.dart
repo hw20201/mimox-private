@@ -11,7 +11,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
-import 'package:mimox/app/dns_guard.dart' show DnsProbeResult;
+import 'package:mimox/app/dns_guard.dart' show DnsAdvisory, DnsProbeResult;
 import 'package:mimox/app/config_applier.dart';
 import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart' show Node;
@@ -807,6 +807,112 @@ void main() {
           expect(f.state.delays['HK-01'], isNull, reason: 'A\'s late result does not land on B');
         },
       );
+
+      // ---------------------------------------------------------- round 5
+
+      /// Hosts the DNS guard probed.
+      List<String> recordProbes() {
+        final hosts = <String>[];
+        f.state.dnsProbeOverride = (h) async {
+          hosts.add(h);
+          return DnsProbeResult(
+            host: h,
+            systemIps: const ['203.0.113.1'],
+            systemError: false,
+            cnDohIps: const ['203.0.113.1'],
+            overseasDohIps: const ['203.0.113.1'],
+            overseasDohReachable: true,
+          );
+        };
+        return hosts;
+      }
+
+      Future<Map<String, Object?>> muxed() async =>
+          Map<String, Object?>.from(jsonDecode((await repo.node(hkA))!.xrayOutbound!) as Map)
+            ..['mux'] = {'enabled': true, 'concurrency': 4};
+
+      /// The edit is refused and A restored on its row; then a favourite or
+      /// hidden flag reloads the index, which now holds the edit; then a new
+      /// test of HK-01 fails on A.
+      Future<List<String>> refusedEditIndexedThenTested(Future<void> Function() edit) async {
+        final hosts = recordProbes();
+        final row = applier.serving!.rowId;
+        core.failReloads = 1;
+        await edit();
+        expect(applier.serving?.rowId, row, reason: 'A serves again');
+        await f.state.reloadNodeIndex();
+        expect(
+          nodeConfigKey(f.state.nodeByName['HK-01']!),
+          nodeConfigKey((await repo.node(hkA))!),
+          reason: 'the index holds the stored edit, not what runs',
+        );
+        expect(
+          applier.serving!.configKeyByNodeId[hkA],
+          isNot(nodeConfigKey((await repo.node(hkA))!)),
+          reason: 'the deployment still knows it runs A',
+        );
+        final reloads = core.targets.length;
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        release.complete();
+        await t;
+        expect(core.targets.length, reloads, reason: 'no switch of the stored edit on A\'s result');
+        expect(await engineOf(hkA), engineAuto);
+        expect(f.state.delays['HK-01'], isNull, reason: 'A\'s result is not shown for the stored edit');
+        return hosts;
+      }
+
+      test('round 5, P1-01 A: Xray outbound edit refused, index reloaded, a new test on A', () async {
+        final out = await muxed();
+        final hosts = await refusedEditIndexedThenTested(() => f.state.saveXrayOutbound(hkA, out));
+        expect(hosts, isEmpty, reason: 'no diagnosis of the stored edit on A\'s result');
+      });
+
+      test(
+        'round 5, P1-01 B and F: mihomo spec edit to another server refused, index reloaded, a new test on A',
+        () async {
+          final spec = Map<String, Object?>.from(jsonDecode((await repo.node(hkA))!.mihomoSpec!) as Map);
+          final hosts = await refusedEditIndexedThenTested(
+            () => f.state.change(() => repo.saveNodeSpec(hkA, {...spec, 'server': 'r2.example.com'})),
+          );
+          expect(f.state.nodeByName['HK-01']!.mihomoSpec, contains('r2.example.com'));
+          expect(hosts, isEmpty, reason: 'neither the new host nor the old one is diagnosed for the edit');
+        },
+      );
+
+      test(
+        'round 5, P1-01 C: the edit deployed: the deployment holds it, and its failed test moves it to Xray',
+        () async {
+          final out = await muxed();
+          await f.state.saveXrayOutbound(hkA, out);
+          final stored = (await repo.node(hkA))!;
+          expect(applier.serving!.configKeyByNodeId[hkA], nodeConfigKey(stored));
+          final reloads = core.targets.length;
+          final t = f.state.testOne('HK-01');
+          await asked.future;
+          release.complete();
+          await t;
+          expect(core.targets.length, greaterThan(reloads), reason: 'tried on Xray');
+          expect(await engineOf(hkA), engineAutoXray);
+          expect(hkOnXray(), isTrue);
+        },
+      );
+
+      test('round 5, P2-01 D: a group test while a node edit is refused: only unchanged nodes keep results', () async {
+        final g = f.state.groups.firstWhere((g) => g.members.contains('HK-01') && g.members.contains('M-socks'));
+        final out = await muxed();
+        final t = f.state.testGroup(g);
+        await asked.future;
+        core.failReloads = 1;
+        await f.state.saveXrayOutbound(hkA, out);
+        final reloads = core.targets.length;
+        release.complete();
+        await t;
+        expect(f.state.delays['HK-01'], isNull, reason: 'A\'s result is not written for the stored edit');
+        expect(f.state.delays['M-socks'], 50, reason: 'unchanged, as deployed');
+        expect(core.targets.length, reloads, reason: 'no switch of the stored edit');
+        expect(await engineOf(hkA), engineAuto);
+      });
     });
 
     group('audit round 4, P1-02: the DNS guard reconfigures in its turn, only what it still owns', () {
@@ -977,6 +1083,105 @@ void main() {
         expect(applier.serving?.profileId, lib);
         expect(applier.serving?.yaml, core.loaded);
         expect(f.state.lastError, isNull);
+      });
+
+      // ---------------------------------------------------------- round 5
+
+      /// The user's own DNS with a mainland DoH; the probe (held) then finds
+      /// it disagreeing with an overseas DoH that answers: an advisory, no
+      /// preset trial (the setting is the user's).
+      Future<List<DnsAdvisory>> customDnsAdvised() async {
+        f.state.settings.dnsYaml = 'proxy-server-nameserver: [https://223.5.5.5/dns-query]';
+        await f.state.reapply();
+        expect(runningPsn(), ['https://223.5.5.5/dns-query']);
+        f.state.dnsProbeOverride = (h) async {
+          probing.complete();
+          await probed.future;
+          return DnsProbeResult(
+            host: h,
+            systemIps: const ['198.18.0.1'],
+            systemError: false,
+            cnDohIps: const ['198.18.0.1'],
+            overseasDohIps: const ['93.184.215.14'],
+            overseasDohReachable: true,
+          );
+        };
+        final shown = <DnsAdvisory>[];
+        f.state.dnsAdvisories.listen(shown.add);
+        return shown;
+      }
+
+      test('round 5: custom DNS, nothing interferes: the advisory is shown', () async {
+        final shown = await customDnsAdvised();
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        probed.complete();
+        await t;
+        await Future<void>.delayed(Duration.zero); // the broadcast stream delivers
+        expect(shown.map((a) => a.host), ['d.example.com']);
+      });
+
+      test('round 5, P2-02 A and E: the user switches to B during the probe: no advisory about A', () async {
+        final shown = await customDnsAdvised();
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        await f.state.setActive(sub);
+        final reloads = core.targets.length;
+        final dns = f.state.settings.dnsYaml;
+        probed.complete();
+        await t;
+        await Future<void>.delayed(Duration.zero);
+        expect(shown, isEmpty);
+        expect(f.state.settings.dnsYaml, dns);
+        expect(core.targets.length, reloads, reason: 'B untouched');
+        expect(applier.serving?.profileId, sub);
+      });
+
+      test('round 5, P2-02 B: the user changes the DNS setting during the probe: no advisory on the old one', () async {
+        final shown = await customDnsAdvised();
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        f.state.settings.dnsYaml = mine;
+        probed.complete();
+        await t;
+        await Future<void>.delayed(Duration.zero);
+        expect(shown, isEmpty);
+        expect(f.state.settings.dnsYaml, mine);
+      });
+
+      test('round 5, P2-02 C: the diagnosed node is edited, refused, A restored: no advisory about the edit', () async {
+        final shown = await customDnsAdvised();
+        final d = (await repo.nodesOf(lib)).firstWhere((n) => n.upstreamName == 'D-socks');
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        final row = applier.serving!.rowId;
+        core.failReloads = 1;
+        await f.state.change(
+          () => repo.saveNodeSpec(d.id, {
+            ...jsonDecode(d.mihomoSpec!) as Map<String, Object?>,
+            'server': 'd2.example.com',
+          }),
+        );
+        expect(applier.serving?.rowId, row);
+        probed.complete();
+        await t;
+        await Future<void>.delayed(Duration.zero);
+        expect(shown, isEmpty);
+      });
+
+      test('round 5, F: a node stored otherwise than deployed is not diagnosed at all', () async {
+        final d = (await repo.nodesOf(lib)).firstWhere((n) => n.upstreamName == 'D-socks');
+        core.failReloads = 1;
+        await f.state.change(
+          () => repo.saveNodeSpec(d.id, {
+            ...jsonDecode(d.mihomoSpec!) as Map<String, Object?>,
+            'server': 'd2.example.com',
+          }),
+        );
+        await f.state.reloadNodeIndex();
+        await f.state.testOne('D-socks');
+        expect(probing.isCompleted, isFalse, reason: 'no probe of d2 (stored) for a result about d (deployed)');
+        expect(f.state.settings.dnsYaml, isNull);
       });
     });
 

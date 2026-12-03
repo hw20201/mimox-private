@@ -150,6 +150,15 @@ class FakeMihomo {
           'GLOBAL': {'name': 'GLOBAL', 'type': 'Selector', 'all': _order, 'now': _order.firstOrNull},
         },
       }));
+    } else if (path.startsWith('/group/') && path.endsWith('/delay')) {
+      // Each member answered as by its own test; timeouts are left out.
+      final name = path.substring('/group/'.length, path.length - '/delay'.length);
+      final out = <String, int>{};
+      for (final m in (_groups[name]?['all'] as List? ?? const [])) {
+        final d = onDelay == null ? delayMs['$m'] : await onDelay!('$m');
+        if (d != null) out['$m'] = d;
+      }
+      req.response.write(jsonEncode(out));
     } else if (path.startsWith('/proxies/') && path.endsWith('/delay')) {
       final name = path.substring('/proxies/'.length, path.length - '/delay'.length);
       final d = onDelay == null ? delayMs[name] : await onDelay!(name);
