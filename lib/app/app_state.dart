@@ -583,8 +583,19 @@ class AppState extends ChangeNotifier {
     // queued behind another one uses the host that one opened.
     final run = _guardTail.then((_) async {
       if (_host case final h? when h.accepting) return done.complete(true);
+      if (_closing || _disposed) return done.complete(false);
       try {
         final h = await SessionHost.open(dataDir, _HostExecutor(this), lock: lock);
+        // The app quit or was disposed while the host opened: it is not
+        // installed; it gives the session back when it still can write.
+        if (_closing || _disposed) {
+          try {
+            await h.handBack();
+          } catch (_) {
+            await h.close();
+          }
+          return done.complete(false);
+        }
         _host = h;
         lastHandoff = h.handoffs.last;
         done.complete(true);

@@ -448,6 +448,10 @@ enum _State { serving, draining, gone }
 /// (this process). The old path and the session host write under the same
 /// lock: the app takes it before its startup recovery and keeps it while it
 /// runs, whichever of the two writes; a window without it writes nothing.
+///
+/// The host's journal writes and side effects run through [write]: letting
+/// the lock go waits for those running and refuses any later one, so an
+/// instance that lost the lock writes nothing after the next owner has it.
 class SessionLock {
   SessionLock._(this.path, this._file);
 
@@ -455,9 +459,21 @@ class SessionLock {
 
   final String path;
   final RandomAccessFile _file;
-  var _released = false;
+  Future<void>? _release;
+  final _writes = <Future<void>>{};
 
-  bool get held => !_released;
+  /// Held, and not being let go.
+  bool get held => _release == null;
+
+  /// Runs [body] as a write under this lock; refused once [release] began.
+  Future<T> write<T>(Future<T> Function() body) {
+    if (!held) return Future.error(StateError('the session lock was let go'));
+    final run = Future.sync(body);
+    final ended = run.then<void>((_) {}, onError: (_) {});
+    _writes.add(ended);
+    ended.whenComplete(() => _writes.remove(ended));
+    return run;
+  }
 
   /// [AlreadyOwned] when another window (or this process) holds it.
   static Future<SessionLock> acquire(Directory dataDir) async {
@@ -479,9 +495,15 @@ class SessionLock {
     return SessionLock._(path, f);
   }
 
-  Future<void> release() async {
-    if (_released) return;
-    _released = true;
+  /// Lets the lock go once the writes running under it ended.
+  Future<void> release() => _release ??= _letGo(wait: true);
+
+  /// The process was killed: the OS lets the lock go whatever still runs.
+  @visibleForTesting
+  Future<void> drop() => _release ??= _letGo(wait: false);
+
+  Future<void> _letGo({required bool wait}) async {
+    if (wait) await Future.wait(_writes.toList());
     try {
       await _file.unlock();
     } catch (_) {}
@@ -651,10 +673,12 @@ class SessionHost {
       final carried = Map.of(_unrecorded);
       try {
         final body = jsonEncode(_json({...carried, ...pending}, handoff, epoch ?? _epoch));
-        await journalFault?.call(point);
-        final tmp = File('${_journal.path}.tmp');
-        await tmp.writeAsString(body, flush: true);
-        await tmp.rename(_journal.path);
+        await lock.write(() async {
+          await journalFault?.call(point);
+          final tmp = File('${_journal.path}.tmp');
+          await tmp.writeAsString(body, flush: true);
+          await tmp.rename(_journal.path);
+        });
       } catch (e) {
         if (keep) {
           _unrecorded.addAll(pending);
@@ -894,7 +918,7 @@ class SessionHost {
     _emit('running', r: r);
     String? err;
     try {
-      err = await _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload));
+      err = await lock.write(() => _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload)));
     } catch (e) {
       err = '$e';
     }
@@ -971,7 +995,7 @@ class SessionHost {
       if (gone || _closing) return c.completeError(StateError('session host is ${gone ? 'gone' : 'closing'}'));
       try {
         await _commit('internal');
-        final v = await _inZone('$label#$gen', body);
+        final v = await lock.write(() => _inZone('$label#$gen', body));
         await _readBack('observe#$gen');
         c.complete(v);
       } catch (e, s) {
@@ -993,7 +1017,7 @@ class SessionHost {
     _releasesStarted++;
     final run = () async {
       try {
-        return await _inZone('emergency:$label', body);
+        return await lock.write(() => _inZone('emergency:$label', body));
       } finally {
         if (!gone) await _readBack('observe:$label');
       }
@@ -1086,30 +1110,32 @@ class SessionHost {
     final done = Completer<void>();
     _handingBack = done.future;
     try {
-      HostObservation obs;
-      String? err;
       for (;;) {
         await _drain();
         // The app quits meanwhile: its exit runs as the host's last write.
         if (_closing) throw StateError('the app quits; the session is not handed back');
         final started = _releasesStarted;
-        (obs, err) = await _readBack('handback');
+        final (obs, err) = await _readBack('handback');
         // A release came in while reading: read again after it.
-        if (started == _releasesStarted) break;
+        if (started != _releasesStarted) continue;
+        if (err != null || !obs.verified) throw StateError('the resources could not be read back: ${err ?? obs}');
+        final rec = HandoffRecord(
+          at: _now,
+          from: 'host:$instanceId',
+          to: to,
+          generation: _generation,
+          observed: obs,
+          unsettled: _unsettled,
+        );
+        await _commit('handoff', handoff: rec);
+        // A release came in while the record was written: the old path does
+        // not take over before it ends; the record is made again after it
+        // (the last record is the one that holds).
+        if (started != _releasesStarted) continue;
+        _emit('handback');
+        _stop();
+        return rec;
       }
-      if (err != null || !obs.verified) throw StateError('the resources could not be read back: ${err ?? obs}');
-      final rec = HandoffRecord(
-        at: _now,
-        from: 'host:$instanceId',
-        to: to,
-        generation: _generation,
-        observed: obs,
-        unsettled: _unsettled,
-      );
-      await _commit('handoff', handoff: rec);
-      _emit('handback');
-      _stop();
-      return rec;
     } catch (e) {
       if (!gone && !_closing) {
         _state = _State.serving;
@@ -1138,7 +1164,7 @@ class SessionHost {
     if (gone) return false;
     try {
       await _drain();
-      if (last != null && !gone) await _inZone('exit', last);
+      if (last != null && !gone) await lock.write(() => _inZone('exit', last));
     } finally {
       if (last != null && !gone) {
         final (obs, err) = await _readBack('exit');

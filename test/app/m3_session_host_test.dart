@@ -107,6 +107,27 @@ Rejected _rejected(SubmitReply r) => switch (r) {
   Accepted() => throw TestFailure('accepted'),
 };
 
+/// Waits until [ok] holds (bounded).
+Future<void> until(bool Function() ok) async {
+  for (var i = 0; i < 500 && !ok(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+  expect(ok(), isTrue, reason: 'timed out waiting');
+}
+
+/// Holds the first journal write at [point] until `release` completes;
+/// `reached` completes when it is held.
+({Completer<void> reached, Completer<void> release}) holdAt(SessionHost h, String point) {
+  final reached = Completer<void>();
+  final release = Completer<void>();
+  h.journalFault = (p) async {
+    if (p != point || reached.isCompleted) return;
+    reached.complete();
+    await release.future;
+  };
+  return (reached: reached, release: release);
+}
+
 Map<String, Object?> _journal(Directory d) =>
     jsonDecode(File('${d.path}/session/host.json').readAsStringSync()) as Map<String, Object?>;
 
@@ -297,7 +318,7 @@ void main() {
       await running;
       expect(e1.runs, ['switch2'], reason: 'it started');
       await h1.abandon(); // the process is killed
-      await h1.lock.release();
+      await h1.lock.drop();
 
       final e2 = _Exec()..core = 'on';
       final h2 = await _open(d, e2);
@@ -625,13 +646,6 @@ void main() {
 
   // Review of PR #6, round 1. Each test failed on dd8f695.
   group('review 1', () {
-    Future<void> until(bool Function() ok) async {
-      for (var i = 0; i < 500 && !ok(); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
-      expect(ok(), isTrue, reason: 'timed out waiting');
-    }
-
     /// The next journal write fails: its temporary file is a directory.
     Future<Directory> blockJournal(Directory d) async {
       final tmp = '${d.path}/session/host.json.tmp';
@@ -942,35 +956,15 @@ void main() {
   });
 
   group('review 2', () {
-    Future<void> until(bool Function() ok) async {
-      for (var i = 0; i < 500 && !ok(); i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 2));
-      }
-      expect(ok(), isTrue, reason: 'timed out waiting');
-    }
-
     String? onDisk(Directory d, String requestId) => [
       for (final r in _journal(d)['receipts'] as List)
         if ((r as Map)['requestId'] == requestId) r['status'] as String,
     ].firstOrNull;
 
-    /// Holds the first journal write at [point] until `release` completes;
-    /// `reached` completes when it is held.
-    ({Completer<void> reached, Completer<void> release}) holdAt(SessionHost h, String point) {
-      final reached = Completer<void>();
-      final release = Completer<void>();
-      h.journalFault = (p) async {
-        if (p != point || reached.isCompleted) return;
-        reached.complete();
-        await release.future;
-      };
-      return (reached: reached, release: release);
-    }
-
     /// The next instance on [d], after [h] was killed.
     Future<SessionHost> restart(Directory d, SessionHost h) async {
       await h.abandon();
-      await h.lock.release();
+      await h.lock.drop();
       return _open(d, _Exec());
     }
 
@@ -1204,6 +1198,123 @@ void main() {
       await dir.delete(recursive: true);
     });
   });
+
+  group('review 3', () {
+    String? journalText(Directory d) {
+      final f = File('${d.path}/session/host.json');
+      return f.existsSync() ? f.readAsStringSync() : null;
+    }
+
+    /// The held hand-back record is on disk (published after the write;
+    /// not polled from the file, which a Windows rename would trip over).
+    bool handedOnDisk(SessionHost h) => h.handoffs.last.to == 'legacy';
+
+    // ---------------------------------------------------------- 1. release during the record
+
+    test('1: a core-exit release starting while the hand-back is written: the hand-back waits for it '
+        'and its record holds the read after it', () async {
+      final d = await _dir();
+      final e = _Exec()..core = 'on';
+      final h = await _open(d, e);
+      final hold = holdAt(h, 'handoff');
+      var handed = false;
+      final back = h.handBack().then((r) {
+        handed = true;
+        return r;
+      });
+      await hold.reached.future;
+      final gate = Completer<void>();
+      final release = h.emergency('coreExited', () async {
+        await gate.future;
+        e.core = 'off';
+      });
+      hold.release.complete();
+      await until(() => handedOnDisk(h));
+      await pumpEventQueue();
+      expect(handed, isFalse, reason: 'the old path cannot write while the release runs');
+      expect(h.gone, isFalse);
+      gate.complete();
+      await release;
+      final rec = await back;
+      expect(rec.observed?.core, 'off');
+      final last = (_journal(d)['handoffs'] as List).last as Map;
+      expect(last['to'], 'legacy');
+      expect((last['observed'] as Map)['core'], 'off');
+    });
+
+    test('1: through the app: the core exits while the hand-back is written; '
+        'the old path takes over only after the host released, with the read after it', () async {
+      final f = await _hosted(proxy: true);
+      final s = f.state;
+      final h = s.sessionHost!;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final hold = holdAt(h, 'handoff');
+      final off = s.setSessionHost(false);
+      await hold.reached.future;
+      final gate = f.core.releaseGate = Completer<void>();
+      await f.core.crash();
+      await until(() => f.core.writes.any((w) => w.op == 'proxy:release'));
+      hold.release.complete();
+      await until(() => handedOnDisk(h));
+      await pumpEventQueue();
+      expect(s.sessionHost, same(h), reason: 'the release still runs under the host');
+      expect(h.gone, isFalse);
+      gate.complete();
+      await off;
+      expect(s.sessionHost, isNull);
+      expect(f.core.osServer, isNull);
+      expect(f.core.writes.where((w) => w.op == 'proxy:release').single.writer, startsWith('host:${h.instanceId}:'));
+      final last = (_journal(s.dataDir)['handoffs'] as List).last as Map;
+      expect(last['to'], 'legacy');
+      expect((last['observed'] as Map)['systemProxy'], 'off');
+    });
+
+    // ---------------------------------------------------------- 2. enable vs exit, dispose, lock
+
+    test('2: disposed while the host being enabled reads back: after closed another owner gets the lock; '
+        'the old instance installs no host, writes no journal and makes no system call', () async {
+      final f = await _hosted(proxy: true, enable: false);
+      final s = f.state;
+      final journal = journalText(s.dataDir);
+      final calls = f.core.calls.length;
+      final gate = f.core.observeGate = Completer<void>();
+      final enabled = s.enableSessionHost();
+      await f.core.observing.future;
+      s.dispose();
+      await s.closed;
+      final next = await SessionLock.acquire(s.dataDir);
+      addTearDown(next.release);
+      gate.complete();
+      expect(await enabled, isFalse);
+      await pumpEventQueue();
+      expect(s.sessionHost, isNull);
+      expect(journalText(s.dataDir), journal, reason: 'the journal is the next owner\'s now');
+      expect(f.core.calls.skip(calls), isNot(anyOf(contains('set'), contains('release'))));
+    });
+
+    test('2: quitting while the host being enabled reads back: the exit releases once, on the old path, '
+        'and no host is left serving', () async {
+      final f = await _hosted(proxy: true, enable: false);
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final gate = f.core.observeGate = Completer<void>();
+      final enabled = s.enableSessionHost();
+      await f.core.observing.future;
+      final quit = s.shutdown();
+      await pumpEventQueue();
+      gate.complete();
+      await quit;
+      expect(await enabled, isFalse);
+      expect(s.sessionHost, isNull);
+      expect(f.core.osServer, isNull);
+      expect(f.core.isRunning, isFalse);
+      final release = f.core.writes.where((w) => w.op == 'proxy:release' || w.op == 'stop').toList();
+      expect(release.map((w) => w.op), ['proxy:release', 'stop']);
+      expect(release.map((w) => w.writer), everyElement(isNull), reason: 'no host owned the session at the exit');
+    });
+  });
 }
 
 /// The scripted core, recording which writer made each OS change.
@@ -1223,6 +1334,17 @@ class _AttributingCore extends ScriptedCore {
 
   /// The core exit is not confirmed (the process was not seen to end).
   bool unconfirmed = false;
+
+  /// Holds the next system proxy release until completed.
+  Completer<void>? releaseGate;
+
+  /// Holds the next read of the OS system proxy until completed;
+  /// [observing] completes when it is held.
+  Completer<void>? observeGate;
+  Completer<void> observing = Completer<void>();
+
+  /// The core process ends by itself (not asked to).
+  Future<void> crash() => super.stop();
 
   @override
   bool get exitUnconfirmed => unconfirmed;
@@ -1269,7 +1391,24 @@ class _AttributingCore extends ScriptedCore {
   @override
   Future<SysProxyRelease> releaseSystemProxy() {
     calls.add('release');
-    return receipt ? _w('proxy:release', super.releaseSystemProxy) : super.releaseSystemProxy();
+    return receipt
+        ? _w('proxy:release', () async {
+            final g = releaseGate;
+            releaseGate = null;
+            if (g != null) await g.future;
+            return super.releaseSystemProxy();
+          })
+        : super.releaseSystemProxy();
+  }
+
+  @override
+  Future<SysProxyObservation?> observeSystemProxy() async {
+    if (observeGate case final g?) {
+      observeGate = null;
+      if (!observing.isCompleted) observing.complete();
+      await g.future;
+    }
+    return super.observeSystemProxy();
   }
 
   @override
