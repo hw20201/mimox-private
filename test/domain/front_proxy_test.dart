@@ -5,6 +5,7 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
+import 'package:mimox/app/runtime_facts.dart' show Deployment;
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/domain/engine_policy.dart';
@@ -392,10 +393,12 @@ $_testCaPem
       final cleanNode = editedOffXray.copyWith(userPatch: const Value(null));
       final engines = <int, String>{1: engineAuto};
       var calls = 0;
+      // The trial deployment, which runs V1 on Xray, serves once applied.
+      final trial = Deployment(rowId: 1, profileId: 1, contentHash: '', yaml: '', xrayNodeIds: {1});
       await tryOnXray(
         {'V1': cleanNode},
         setEngine: (id, e) async => engines[id] = e,
-        serving: () => null,
+        serving: () => calls == 0 ? null : trial,
         reapply: () async => (++calls) == 1 ? null : 'refused', // 1st apply succeeds, rollback fails
         delay: (_) async => -1,
       );

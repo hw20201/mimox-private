@@ -34,9 +34,11 @@ class Deployment {
     required this.yaml,
     Map<int, String> nameByNodeId = const {},
     Map<int, NodeConfigKey> configKeyByNodeId = const {},
+    Set<int> xrayNodeIds = const {},
     this.mixedPort,
   })  : nameByNodeId = Map.unmodifiable(nameByNodeId),
-        configKeyByNodeId = Map.unmodifiable(configKeyByNodeId);
+        configKeyByNodeId = Map.unmodifiable(configKeyByNodeId),
+        xrayNodeIds = Set.unmodifiable(xrayNodeIds);
 
   /// `applied_configs.id` of the row recorded for this load.
   final int rowId;
@@ -54,6 +56,10 @@ class Deployment {
   /// what this deployment runs, whatever the rows say later. A node without
   /// a key is not trackable.
   final Map<int, NodeConfigKey> configKeyByNodeId;
+
+  /// The nodes [yaml] runs on the Xray plugin (GenResult.xrayNodeIds): the
+  /// backend each node actually got, whatever its stored engine asked for.
+  final Set<int> xrayNodeIds;
 
   /// The node [name] stands for in [yaml]; null for a group or a built-in.
   int? nodeIdOf(String name) {

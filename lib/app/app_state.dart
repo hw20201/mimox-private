@@ -1295,19 +1295,22 @@ class AppState extends ChangeNotifier {
       for (final n in cands.values) {
         _xrayTriedAt[n.id] = now;
       }
-      final ok = await tryOnXray(
+      final trial = await tryOnXray(
         cands,
         setEngine: repo.setEngine,
         reapply: () async => reapplyResult(await _apply(checkInUse: false), lastRecovery, lastError),
         serving: () => applier.serving,
         delay: (name) async => api?.delay(name, url: m.url, timeoutMs: m.timeoutMs),
       );
-      // Tried on both engines: what Xray reached, and failed on both.
+      // Tried again: what Xray reached, what the trial still ran on mihomo
+      // and reached, and failed on both.
       for (final name in cands.keys) {
-        delays[name] = ok[name] ?? -1;
+        delays[name] = trial.onXray[name] ?? trial.onMihomo[name] ?? -1;
       }
       dataRevision++;
-      if (ok.isNotEmpty) _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]));
+      if (trial.onXray.isNotEmpty) {
+        _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [trial.onXray.keys.join('」「')]));
+      }
       await refreshGroups();
     });
     return left;

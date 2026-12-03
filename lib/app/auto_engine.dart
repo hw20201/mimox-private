@@ -28,42 +28,50 @@ Map<String, Node> xrayRetryCandidates(
   };
 }
 
+/// What a [tryOnXray] trial found, by node name: the delays of the nodes
+/// it left on Xray, and of the ones its deployment ran on mihomo after all
+/// (the plugin found missing during the trial).
+typedef XrayTrial = ({Map<String, int> onXray, Map<String, int> onMihomo});
+
 /// Moves [cands] to Xray ([engineAutoXray]), re-applies, tests them again,
 /// and moves the ones Xray does not reach back to [engineAuto] (one more
-/// re-apply only if any went back). Returns the delays of the nodes that
-/// stay on Xray, by name.
+/// re-apply only if any went back).
 ///
 /// [reapply] answers null when the new deployment runs, why not when it
 /// failed and the one that ran before still runs ([reapplyResult]); it
 /// throws when what runs is unknown, and may throw after the new deployment
 /// was committed (attaching to it failed). So what runs is read from
 /// [serving], the applier's committed deployment (null: unknown), not from
-/// how [reapply] ended. The stored engines always end up matching what runs, or, when that
-/// is unknown, the user's choice ([engineAuto]) with every failure reported
-/// ([AutoEngineRollbackError], [AutoEngineUnknownState]).
-Future<Map<String, int>> tryOnXray(
+/// how [reapply] ended, and which nodes run on Xray from that deployment's
+/// own record ([Deployment.xrayNodeIds]), not from what was asked: a node
+/// the trial deployment ran on mihomo was never moved, stays [engineAuto]
+/// and is no Xray result. The stored engines always end up matching what
+/// runs, or, when that is unknown, the user's choice ([engineAuto]) with
+/// every failure reported ([AutoEngineRollbackError],
+/// [AutoEngineUnknownState]).
+Future<XrayTrial> tryOnXray(
   Map<String, Node> cands, {
   required Future<void> Function(int id, String engine) setEngine,
   required Future<String?> Function() reapply,
   required Deployment? Function() serving,
   required Future<int?> Function(String name) delay,
 }) async {
-  if (cands.isEmpty) return const {};
+  const none = (onXray: <String, int>{}, onMihomo: <String, int>{});
+  if (cands.isEmpty) return none;
   final switched = <Node>[];
-  // The nodes on Xray in each deployment made here, by its applied_configs
-  // row: it counts once the applier serves it, whatever failed after. A
-  // restored deployment keeps its row and what it had on Xray.
+  // The deployments made here, by applied_configs row: one counts once the
+  // applier serves it, whatever failed after. A restored deployment keeps
+  // its row.
   final before = serving()?.rowId;
-  final onXrayIn = <int, Set<int>>{};
+  final madeHere = <int>{};
   var deployed = false;
-  Future<String?> deploy(Iterable<Node> onXray) async {
-    final ids = {for (final n in onXray) n.id};
+  Future<String?> deploy() async {
     deployed = true;
     try {
       return await reapply();
     } finally {
       final row = serving()?.rowId;
-      if (row != null && row != before) onXrayIn.putIfAbsent(row, () => ids);
+      if (row != null && row != before) madeHere.add(row);
     }
   }
 
@@ -73,41 +81,47 @@ Future<Map<String, int>> tryOnXray(
       switched.add(n);
       await setEngine(n.id, engineAutoXray);
     }
-    if (await deploy(switched) != null) {
+    if (await deploy() != null) {
       // The core still runs them on mihomo.
       for (final n in switched) {
         await setEngine(n.id, engineAuto);
       }
-      return const {};
+      return none;
     }
+    final trial = serving();
     final names = cands.keys.toList();
     final results = await Future.wait([for (final name in names) delay(name)]);
-    final ok = <String, int>{};
+    final onXray = <String, int>{}, onMihomo = <String, int>{};
     final reverted = <Node>[];
     for (final (i, name) in names.indexed) {
       final d = results[i];
-      if (d != null && d > 0) {
-        ok[name] = d;
+      final node = cands[name]!;
+      final reached = d != null && d > 0;
+      if (trial == null || !trial.xrayNodeIds.contains(node.id)) {
+        // Not on Xray in what runs: nothing moved, nothing to re-apply.
+        await setEngine(node.id, engineAuto);
+        if (reached && trial != null) onMihomo[name] = d;
+      } else if (reached) {
+        onXray[name] = d;
       } else {
-        final node = cands[name]!;
         await setEngine(node.id, engineAuto);
         reverted.add(node);
       }
     }
-    if (reverted.isNotEmpty && await deploy([for (final n in switched) if (!reverted.contains(n)) n]) != null) {
+    if (reverted.isNotEmpty && await deploy() != null) {
       // The trial deployment still runs: the stored engines say so.
       for (final n in reverted) {
         await setEngine(n.id, engineAutoXray);
       }
     }
-    return ok;
+    return (onXray: onXray, onMihomo: onMihomo);
   } catch (e, st) {
     // Back to the auto engine, and the core on that only when a deploy here
     // may have changed what runs (the one from before is not known to
     // serve). Then the stored engines follow the deployment that serves:
-    // one made here keeps its nodes on Xray; any other, or an unknown one,
-    // has them on auto. Whatever fails here is reported with the first
-    // failure, never dropped.
+    // one made here keeps on Xray what it runs there; any other, or an
+    // unknown one, has them on auto. Whatever fails here is reported with
+    // the first failure, never dropped.
     final rollback = <Object>[];
     Future<void> store(Node n, String engine) async {
       try {
@@ -122,14 +136,15 @@ Future<Map<String, int>> tryOnXray(
     }
     if (deployed && (before == null || serving()?.rowId != before)) {
       try {
-        if (await deploy(const []) case final failure?) {
+        if (await deploy() case final failure?) {
           rollback.add(StateError(tr('改回自动后重新应用没有成功：{0}', [failure])));
         }
       } catch (r) {
         rollback.add(r);
       }
     }
-    final onXray = onXrayIn[serving()?.rowId] ?? const {};
+    final now = serving();
+    final onXray = now != null && madeHere.contains(now.rowId) ? now.xrayNodeIds : const <int>{};
     for (final n in switched) {
       if (onXray.contains(n.id)) await store(n, engineAutoXray);
     }

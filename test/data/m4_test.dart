@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/app/config_applier.dart';
+import 'package:mimox/app/runtime_facts.dart' show Deployment;
 import 'package:mimox/app/xray_ports.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
@@ -151,18 +152,25 @@ void main() {
     expect(cands.keys, ['reality-vision', 'trojan-tls']);
 
     var applies = 0;
+    // Each build stands for a deployment that runs what it generated.
+    Deployment? built;
     final ok = await tryOnXray(
       cands,
       setEngine: repo.setEngine,
-      serving: () => applier.serving,
+      serving: () => built,
       reapply: () async {
         applies++;
-        return (await applier.build(lib)).ok ? null : 'not built';
+        final gen = (await applier.build(lib)).gen;
+        if (gen == null || !gen.ok) return 'not built';
+        built = Deployment(
+            rowId: applies, profileId: lib, contentHash: '', yaml: gen.yaml!, xrayNodeIds: gen.xrayNodeIds);
+        return null;
       },
       // Xray reaches reality-vision but not trojan-tls.
       delay: (name) async => name == 'reality-vision' ? 180 : null,
     );
-    expect(ok, {'reality-vision': 180});
+    expect(ok.onXray, {'reality-vision': 180});
+    expect(ok.onMihomo, isEmpty);
     expect(applies, 2); // once to try, once to move trojan-tls back
     expect((await repo.node(ids[0]))!.engine, engineAutoXray);
     expect((await repo.node(ids[1]))!.engine, engineAuto);

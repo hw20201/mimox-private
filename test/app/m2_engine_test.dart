@@ -384,7 +384,7 @@ void main() {
           serving: () => applier.serving,
           delay: (_) async => 99,
         );
-        expect(ok, isEmpty);
+        expect(ok.onXray, isEmpty);
         expect((await repo.node(r))!.engine, engineAuto);
         await matches();
       });
@@ -400,7 +400,7 @@ void main() {
             return null;
           },
         );
-        expect(ok, isEmpty);
+        expect(ok.onXray, isEmpty);
         expect(applier.lastAttempt?.recovery?.restored, isTrue);
         expect((await repo.node(r))!.engine, engineAutoXray, reason: 'the trial deployment runs');
         await matches();
@@ -562,6 +562,32 @@ void main() {
         expect((await repo.node(r))!.engine, engineAutoXray);
         expect(applier.serving?.yaml, core.loaded);
       });
+    });
+
+    // M1/M2 final audit, item 5: the trial's write-back and notice follow
+    // the backend the deployment actually gave each node.
+    test('plugin unknown, found missing in the trial, mihomo answers the second test: auto, no Xray notice', () async {
+      var tests = 0;
+      f.mihomo.onDelay = (name) async => name != 'R-reality' ? 50 : (++tests == 1 ? null : 90);
+      final [_, r] = await library([mihomoOnly(), dual(realityTcp)]);
+      core.plugin = false;
+      f.state.setUiBackground(true);
+      await serveA();
+      await f.state.setActive(lib);
+      expect(applier.xrayPluginFound, isNull, reason: 'nothing ran on Xray yet: never asked');
+      final notices = <String>[];
+      f.state.notices.listen(notices.add);
+
+      await f.state.testOne('R-reality');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(applier.xrayPluginMissing, isTrue, reason: 'the trial found it missing');
+      expect(applier.serving?.yaml, core.loaded);
+      expect(proxyNamed(core.loaded!, 'R-reality')['server'], 'r.example.com', reason: 'the trial ran it on mihomo');
+      expect(tests, 2, reason: 'tested again after the trial deployment');
+      expect((await repo.node(r))!.engine, engineAuto, reason: 'never stored as moved to Xray');
+      expect(notices.where((n) => n.contains('Xray')), isEmpty);
+      expect(f.state.delays['R-reality'], 90, reason: 'mihomo reached it the second time');
     });
 
     group('audit round 3, P1-01: the auto engine changes what runs in its turn, on what it tested', () {
