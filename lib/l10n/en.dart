@@ -1481,6 +1481,7 @@ const en = <String, String>{
   '节点「{0}」既没有 mihomo 配置也没有 Xray 出站，没有后端能运行它':
       'Node "{0}" has neither a mihomo config nor an Xray outbound: no backend can run it',
   '删除这个节点后重新导入': 'Delete this node and import it again',
+  '后端：无　阶段：{0}': 'Backend: none  Stage: {0}',
   // ---- M2-ENG-01 audit round 1
   '检查节点': 'node check',
   '启动前检查': 'preflight',

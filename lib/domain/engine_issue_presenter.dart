@@ -55,10 +55,13 @@ extension EngineIssueText on EngineIssue {
   };
 
   /// Everything the user needs, one line each: what failed (on which node or
-  /// resource), on which backend and where, and what to do.
+  /// resource), on which backend and where, and what to do. With no
+  /// runnable backend no backend is named: none was chosen to run it.
   String explain([String? node]) => [
     describe(node),
-    tr('后端：{0}　阶段：{1}', [backend.label, stage.label]),
+    code == EngineIssueCode.noRunnableBackend
+        ? tr('后端：无　阶段：{0}', [stage.label])
+        : tr('后端：{0}　阶段：{1}', [backend.label, stage.label]),
     if (resource != null) tr('资源：{0}', [resource]),
     tr('建议：{0}', [action]),
   ].join('\n');

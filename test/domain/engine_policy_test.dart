@@ -141,4 +141,19 @@ void main() {
       expect((without as EngineBlocked).issue.code, EngineIssueCode.noRunnableBackend);
     }
   });
+
+  // Round 12 (P3): no runnable backend names no backend, whatever the lock.
+  test('the diagnosis of a node no backend can run names no backend', () {
+    for (final engine in [engineAuto, engineAutoXray, 'mihomo', 'xray']) {
+      final text = (decideEngine(NodeCapability(id: 7, engine: engine)) as EngineBlocked).issue.explain('N');
+      expect(text.split('\n'), [
+        '节点「N」既没有 mihomo 配置也没有 Xray 出站，没有后端能运行它',
+        '后端：无　阶段：检查节点',
+        '建议：删除这个节点后重新导入',
+      ], reason: engine);
+    }
+    // Every other issue still names its backend.
+    final locked = (decideEngine(cap(tcp, 'xray', xray: false)) as EngineBlocked).issue.explain('N');
+    expect(locked, contains('后端：Xray　阶段：检查节点'));
+  });
 }
