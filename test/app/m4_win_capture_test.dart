@@ -66,6 +66,12 @@ void main() {
     svc.fails = true;
     final back = await f.state.disableSessionHost();
     expect(back?.observed?.capture, 'unknown');
+    expect(
+      back?.observed?.captureEvidence,
+      contains('injected: no answer'),
+      reason: 'the evidence is recorded with it',
+    );
+    expect(HostObservation.fromJson(back?.observed?.toJson())?.captureEvidence, back?.observed?.captureEvidence);
     expect(f.state.sessionHost, isNull);
   });
 

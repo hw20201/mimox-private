@@ -69,6 +69,7 @@ class HostObservation {
     required this.systemProxy,
     this.osProxyOwner,
     this.capture,
+    this.captureEvidence,
   });
 
   /// `ResourceState` names.
@@ -89,6 +90,10 @@ class HostObservation {
   /// decide [verified] yet.
   final String? capture;
 
+  /// What [capture] was decided on: the decoded service reply, or why
+  /// there was none (`TunService.decodeCapture`).
+  final String? captureEvidence;
+
   /// What a read that failed leaves.
   static const unknown = HostObservation(core: 'unknown', systemProxy: 'unknown', osProxyOwner: 'unknown');
 
@@ -101,6 +106,7 @@ class HostObservation {
     'systemProxy': systemProxy,
     'osProxyOwner': osProxyOwner,
     if (capture != null) 'capture': capture,
+    if (captureEvidence != null) 'captureEvidence': captureEvidence,
   };
 
   static HostObservation? fromJson(Object? j) => j is Map
@@ -110,6 +116,7 @@ class HostObservation {
           systemProxy: '${j['systemProxy']}',
           osProxyOwner: j['osProxyOwner'] as String?,
           capture: j['capture'] as String?,
+          captureEvidence: j['captureEvidence'] as String?,
         )
       : null;
 

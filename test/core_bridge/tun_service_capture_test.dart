@@ -1,6 +1,7 @@
-// M4-WIN-01: how the session host's read of the service's capture is
-// classified, and that it is bounded. `mimox-core svc` is a fake process;
-// nothing talks to a real service.
+// M4-WIN-01: the session host's read of the service's capture. The decoding
+// boundary keeps what each state was decided on; starting `mimox-core svc`,
+// its exit, reading its output and reaping it share one budget. The process
+// is a fake; nothing talks to a real service.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,12 +9,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/core_bridge/tun_service.dart';
 
-/// A `mimox-core svc` that prints [out] and exits with [code], or never
-/// exits by itself when [code] is null ([endsOnKill]: until it is killed).
+/// A `mimox-core svc` that prints [out] and exits with [code] after
+/// [exitAfter], or never by itself when [code] is null ([endsOnKill]: not
+/// even when killed). [closeOut] false keeps its output open after exit (a
+/// child holding it).
 class _Proc implements Process {
-  _Proc(String out, int? code, {this.endsOnKill = true}) {
+  _Proc(String out, int? code, {Duration exitAfter = Duration.zero, this.endsOnKill = true, bool closeOut = true}) {
     _out.add(utf8.encode(out));
-    if (code != null) _end(code);
+    if (code != null) Timer(exitAfter, () => _end(code, closeOut: closeOut));
   }
 
   final bool endsOnKill;
@@ -22,9 +25,9 @@ class _Proc implements Process {
   var killed = 0;
   var reaped = false;
 
-  void _end(int code) {
+  void _end(int code, {bool closeOut = true}) {
     if (_exit.isCompleted) return;
-    _out.close();
+    if (closeOut) _out.close();
     _exit.complete(code);
   }
 
@@ -40,7 +43,10 @@ class _Proc implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     killed++;
-    if (endsOnKill) _end(1);
+    if (endsOnKill) {
+      if (!_out.isClosed) _out.close();
+      _end(1);
+    }
     return true;
   }
 
@@ -50,52 +56,156 @@ class _Proc implements Process {
   int get pid => 1;
 }
 
-Future<String> _read(_Proc p, {Duration budget = const Duration(seconds: 5)}) =>
-    TunService(startProcess: (exe, args) async => p).captureState(budget: budget);
+TunService _svc(_Proc p, {Duration startAfter = Duration.zero}) =>
+    TunService(startProcess: (exe, args) => Future.delayed(startAfter, () => p));
+
+const _short = Duration(milliseconds: 100);
 
 void main() {
-  for (final (name, out, code, want) in [
-    ('nothing captured', '{"ok":true,"running":false,"version":5}', 0, 'off'),
-    ('TUN', '{"ok":true,"running":true,"version":5}', 0, 'tun'),
-    ('process proxy', '{"ok":true,"running":false,"proxify":true,"version":5}', 0, 'proxify'),
-    ('the service reports an error but still its state', '{"ok":false,"running":true,"error":"x"}', 0, 'tun'),
-    ('the pipe does not exist', '{"ok":false,"error":"service not running","absent":true}', 3, 'off'),
-    (
-      'the pipe refused (access denied)',
-      '{"ok":false,"error":"open \\\\\\\\.\\\\pipe\\\\x: Access is denied."}',
-      3,
-      'unknown',
-    ),
-    ('an older core: unreachable without saying why', '{"ok":false,"error":"service not running"}', 3, 'unknown'),
-    ('the command failed', 'ERROR access is denied', 1, 'unknown'),
-    ('not JSON', 'garbage', 0, 'unknown'),
-    ('not a status', '{"ok":true}', 0, 'unknown'),
-    ('a status of the wrong type', '{"ok":true,"running":"yes"}', 0, 'unknown'),
-  ]) {
-    test('$name: $want', () async {
-      expect(await _read(_Proc('$out\n', code)), want);
+  group('the decoding boundary', () {
+    for (final (name, code, out, state, evidence) in [
+      (
+        'nothing captured',
+        0,
+        '{"ok":true,"running":false,"version":5}',
+        'off',
+        'status: running=false proxify=false version=5',
+      ),
+      ('TUN', 0, '{"ok":true,"running":true,"version":5}', 'tun', 'status: running=true proxify=false version=5'),
+      (
+        'process proxy',
+        0,
+        '{"ok":true,"running":false,"proxify":true,"version":5}',
+        'proxify',
+        'status: running=false proxify=true version=5',
+      ),
+      (
+        'an error with the state',
+        0,
+        '{"ok":false,"running":true,"error":"x"}',
+        'tun',
+        'status: running=true proxify=false version=null',
+      ),
+      (
+        'the pipe does not exist',
+        3,
+        '{"ok":false,"error":"service not running","absent":true}',
+        'off',
+        'exit 3: the service pipe does not exist',
+      ),
+      (
+        'the pipe refused',
+        3,
+        '{"ok":false,"error":"open pipe: Access is denied."}',
+        'unknown',
+        'exit 3: open pipe: Access is denied.',
+      ),
+      ('an older core', 3, '{"ok":false,"error":"service not running"}', 'unknown', 'exit 3: service not running'),
+      ('the command failed', 1, 'ERROR access is denied', 'unknown', 'exit 1, not a reply: ERROR access is denied'),
+      ('not JSON', 0, 'garbage', 'unknown', 'exit 0, not a reply: garbage'),
+      ('not a status', 0, '{"ok":true}', 'unknown', 'exit 0, not a status: {"ok":true}'),
+      (
+        'a status of the wrong type',
+        0,
+        '{"ok":true,"running":"yes"}',
+        'unknown',
+        'exit 0, not a status: {"ok":true,"running":"yes"}',
+      ),
+      (
+        'the last line counts',
+        0,
+        'warming up\n{"ok":true,"running":true}\n',
+        'tun',
+        'status: running=true proxify=false version=null',
+      ),
+    ]) {
+      test('$name: $state', () {
+        final r = TunService.decodeCapture(code, out);
+        expect(r.state, state);
+        expect(r.evidence, evidence);
+      });
+    }
+
+    test('a long reply is cut in the evidence', () {
+      final r = TunService.decodeCapture(0, 'x' * 1000);
+      expect(r.state, 'unknown');
+      expect(r.evidence.length, 160);
     });
+  });
+
+  group('one budget for start, exit, output and reaping', () {
+    test('an answer within the budget', () async {
+      final p = _Proc('{"ok":true,"running":true,"version":5}\n', 0);
+      final r = await _svc(p).captureState(budget: const Duration(seconds: 5));
+      expect(r.state, 'tun');
+      expect(p.killed, 0);
+    });
+
+    test('mimox-core cannot be started: unknown, with the reason', () async {
+      final s = TunService(
+        startProcess: (exe, args) async => throw const ProcessException('mimox-core', [], 'not found'),
+      );
+      final r = await s.captureState(budget: _short);
+      expect(r.state, 'unknown');
+      expect(r.evidence, contains('not started'));
+    });
+
+    test('a start slower than the budget: unknown, and the late process is killed', () async {
+      final p = _Proc('', null);
+      final r = await _svc(p, startAfter: const Duration(milliseconds: 150)).captureState(budget: _short);
+      expect(r.state, 'unknown');
+      expect(r.evidence, contains('not started within'));
+      await until(() => p.reaped);
+      expect(p.killed, 1);
+      expect(p.reaped, isTrue);
+    });
+
+    test('start and exit each within the budget but not together: killed, reaped, unknown', () async {
+      late _Proc p;
+      final s = TunService(
+        startProcess: (exe, args) => Future.delayed(
+          const Duration(milliseconds: 500),
+          () => p = _Proc('{"ok":true,"running":true}\n', 0, exitAfter: const Duration(milliseconds: 500)),
+        ),
+      );
+      final r = await s.captureState(budget: const Duration(seconds: 1));
+      expect(r.state, 'unknown');
+      expect(r.evidence, startsWith('no answer within 1000 ms'));
+      expect(p.killed, 1);
+      expect(p.reaped, isTrue);
+    });
+
+    test('no exit within the budget: killed and reaped within it', () async {
+      final p = _Proc('', null);
+      final clock = Stopwatch()..start();
+      final r = await _svc(p).captureState(budget: _short);
+      expect(r.state, 'unknown');
+      expect(r.evidence, 'no answer within 100 ms');
+      expect(p.killed, 1);
+      expect(p.reaped, isTrue);
+      expect(clock.elapsed, lessThan(const Duration(seconds: 1)));
+    });
+
+    test('exited but its output held open: killed, unknown', () async {
+      final p = _Proc('{"ok":true,"running":true}\n', 0, closeOut: false);
+      final r = await _svc(p).captureState(budget: _short);
+      expect(r.state, 'unknown');
+      expect(p.killed, 1);
+    });
+
+    test('a process that does not end even when killed: the read still ends with the budget', () async {
+      final p = _Proc('', null, endsOnKill: false);
+      final clock = Stopwatch()..start();
+      final r = await _svc(p).captureState(budget: _short);
+      expect(r.state, 'unknown');
+      expect(r.evidence, 'no answer within 100 ms; not reaped');
+      expect(clock.elapsed, lessThan(const Duration(seconds: 1)));
+    });
+  });
+}
+
+Future<void> until(bool Function() ok) async {
+  for (var i = 0; i < 200 && !ok(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
   }
-
-  test('mimox-core cannot be started: unknown', () async {
-    final s = TunService(
-      startProcess: (exe, args) async => throw const ProcessException('mimox-core', [], 'not found'),
-    );
-    expect(await s.captureState(), 'unknown');
-  });
-
-  test('no answer within the budget: the process is killed and reaped, unknown', () async {
-    final p = _Proc('', null);
-    expect(await _read(p, budget: const Duration(milliseconds: 50)), 'unknown');
-    expect(p.killed, 1);
-    expect(p.reaped, isTrue);
-  });
-
-  test('a process that does not end even when killed is not waited for forever', () async {
-    final p = _Proc('', null, endsOnKill: false);
-    final sw = Stopwatch()..start();
-    expect(await _read(p, budget: const Duration(milliseconds: 50)), 'unknown');
-    expect(p.killed, 1);
-    expect(sw.elapsed, lessThan(const Duration(seconds: 2)));
-  });
 }
