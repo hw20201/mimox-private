@@ -173,4 +173,16 @@ func TestPluginVersionProbeCodes(t *testing.T) {
 	if err := ValidateWithXray(dir, unkBin, []byte(withXray)); err != nil {
 		t.Fatalf("unknown real config compatibility path failed: %v", err)
 	}
+
+	// Structural errors (mihomo or Xray outbound structure) still fail BEFORE
+	// plugin incompatibility is reported, so subscription content checks never
+	// accept broken configs even when the local plugin is incompatible.
+	brokenMihomo := strings.Replace(withXray, "MATCH,DIRECT", "MATCH,NO-SUCH-TARGET", 1)
+	if err := ValidateWithXray(dir, oldBin, []byte(brokenMihomo)); err == nil || errors.As(err, &ce) {
+		t.Fatalf("broken mihomo config with incompatible plugin = %v, want structural error", err)
+	}
+	brokenXray := strings.Replace(withXray, "listen: 127.0.0.1", "listen: 0.0.0.0", 1)
+	if err := ValidateWithXray(dir, oldBin, []byte(brokenXray)); err == nil || errors.As(err, &ce) {
+		t.Fatalf("broken xray config with incompatible plugin = %v, want structural error", err)
+	}
 }

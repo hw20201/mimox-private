@@ -350,6 +350,36 @@ void main() {
       expect(core.checked.length, greaterThanOrEqualTo(2),
           reason: 'plugin probe ran AND real config preflight still ran');
     });
+
+    test('P1-2: valid subscription updates despite incompatible local plugin; structural errors rejected; deploy still refuses',
+        () async {
+      const incompatErr =
+          '[plugin_incompatible 1.8.24] xray plugin: xray plugin version is incompatible: found 1.8.24, requires >=25.1.1 <27.0.0';
+      core.pluginProbeAnswer = incompatErr;
+      core.xrayCheck = incompatErr;
+      await serveA();
+
+      final sub = await repo.createSubscription(url: 'https://sub.example.com/incompat', name: 'S-incompat');
+      // 1. Valid subscription with Xray nodes updates cleanly even when local plugin is incompatible.
+      final validBody = base64.encode(utf8.encode('$vlessKcp\n$vlessXhttp\n'));
+      await repo.applySubscriptionContent(sub, FetchResult(body: validBody));
+      final nodes = await repo.nodesOf(sub);
+      expect(nodes, hasLength(2));
+
+      // 2. Structural error in subscription content is STILL rejected despite incompatible local plugin.
+      core.xrayCheck = 'mihomo parse error: invalid proxy config';
+      await expectLater(
+        () => repo.applySubscriptionContent(sub, FetchResult(body: validBody)),
+        throwsA(isA<ProfileRejected>()),
+      );
+
+      // 3. Deploying the updated subscription still refuses Xray-only nodes due to incompatible plugin.
+      core.xrayCheck = incompatErr;
+      final out = await applier.apply(sub, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(out.issues, anyElement(predicate<EngineIssue>((i) => i.code == EngineIssueCode.pluginIncompatible)));
+      expect(tagOf(core.loaded!), 'A', reason: 'A keeps serving when deploy refuses incompatible plugin');
+    });
   });
 
   group('DATA-05: the plugin cannot listen on its port', () {

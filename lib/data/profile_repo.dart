@@ -641,8 +641,14 @@ class ProfileRepo {
       final v = validator;
       if (v != null) {
         final err = await v(candidate.yaml!);
-        // The core reports a missing plugin only after the config passed.
-        if (err != null && CoreFailure.parse(err)?.code != EngineIssueCode.pluginMissing) {
+        // The core checks mihomo YAML and Xray outbound structure before
+        // probing the local plugin binary; missing/incompatible local plugin
+        // is a deployment concern, not a subscription content defect.
+        final code = CoreFailure.parse(err)?.code;
+        if (err != null &&
+            code != EngineIssueCode.pluginMissing &&
+            code != EngineIssueCode.pluginIncompatible &&
+            code != EngineIssueCode.pluginVersionUnknown) {
           throw ProfileRejected([tr('内核校验失败：{0}', [err])]);
         }
       }
