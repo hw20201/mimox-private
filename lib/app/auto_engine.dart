@@ -1,5 +1,6 @@
 import '../data/db.dart';
 import '../data/profile_repo.dart';
+import '../domain/engine_policy.dart';
 import '../l10n/l10n.dart';
 import 'runtime_facts.dart' show Deployment, RecoveryResult;
 

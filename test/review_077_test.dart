@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/core_bridge/tun_service.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
+import 'package:mimox/domain/engine_policy.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/domain/generator.dart';
 

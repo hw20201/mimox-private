@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/data/profile_repo.dart';
+import 'package:mimox/domain/engine_policy.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/ui/node_page.dart';
 import 'package:mimox/ui/theme.dart';

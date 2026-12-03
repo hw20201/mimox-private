@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
+import 'package:mimox/domain/engine_policy.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/node_builder.dart';

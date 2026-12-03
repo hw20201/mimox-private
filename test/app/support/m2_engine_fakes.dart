@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:mimox/core_bridge/mihomo_api.dart' show ControllerEndpoint;
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
+import 'package:mimox/domain/engine_policy.dart';
 import 'package:mimox/domain/clash_profile.dart' show tryLoadYamlMap;
 import 'package:mimox/domain/engine_capability.dart';
 import 'package:mimox/domain/generator.dart';

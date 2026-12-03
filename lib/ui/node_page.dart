@@ -7,17 +7,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../app/app_state.dart';
 import '../app/providers.dart';
 import '../data/db.dart';
-import '../data/profile_repo.dart'
-    show
-        xrayOf,
-        isAutoEngine,
-        engineAuto,
-        engineAutoXray,
-        engineRun,
-        EngineRun,
-        OnMihomo,
-        OnXray,
-        EngineBlocked;
+import '../data/profile_repo.dart' show xrayOf, isAutoEngine, engineRun;
+import '../domain/engine_policy.dart' show engineAuto, engineAutoXray, EngineRun, OnMihomo, OnXray, EngineBlocked;
 import '../domain/share_link.dart';
 import '../domain/xray.dart';
 import '../domain/yaml_writer.dart';

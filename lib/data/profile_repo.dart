@@ -10,6 +10,7 @@ import '../domain/catalog_ledger.dart';
 import '../domain/borrow.dart';
 import '../domain/clash_profile.dart';
 import '../domain/engine_capability.dart';
+import '../domain/engine_policy.dart';
 import '../domain/generator.dart' as gen;
 import '../domain/import_analyzer.dart';
 import '../domain/member_ref.dart';
@@ -1378,139 +1379,25 @@ NodeFingerprint _fingerprintOf(ProxyMap p) => fingerprint(p);
 XrayOutbound? xrayOf(Node n) =>
     n.xrayOutbound == null ? null : Map<String, Object?>.from(jsonDecode(n.xrayOutbound!) as Map);
 
-/// F-PRX-12 engine of a node (`nodes.engine`):
-/// - `auto` (default): MimoX picks. Xray when mihomo cannot run the node or
-///   the node uses a transport Xray runs better ([xrayPreferred]); else mihomo.
-/// - `auto:xray`: auto, and MimoX found that mihomo cannot reach the node
-///   while Xray can (AppState auto fallback).
-/// - `mihomo` / `xray`: the user chose.
-const engineAuto = 'auto', engineAutoXray = 'auto:xray';
-
 bool isAutoEngine(Node n) => isAutoChoice(n.engine);
-
-/// An engine value that leaves the choice to MimoX (`auto`, `auto:xray`).
-bool isAutoChoice(String engine) => engine.startsWith('auto');
 
 /// True when the Xray plugin runs this node (SPEC §6.4).
 bool runsOnXray(Node n) => engineRun(n) is OnXray;
 
-/// How a node runs (M2-ENG-01): on mihomo, on the Xray plugin, or nowhere.
-sealed class EngineRun {
-  const EngineRun();
-}
+/// What the stored node [n] offers the backends ([decideEngine]'s input).
+NodeCapability capabilityOf(Node n) => NodeCapability(
+      id: n.id,
+      engine: n.engine,
+      mihomoSpec: n.mihomoSpec == null ? null : Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map),
+      userPatch: n.userPatch == null ? null : Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map),
+      xray: xrayOf(n),
+    );
 
-class OnMihomo extends EngineRun {
-  const OnMihomo();
-}
-
-class OnXray extends EngineRun {
-  const OnXray(this.outbound);
-  final XrayOutbound outbound;
-}
-
-class EngineBlocked extends EngineRun {
-  const EngineBlocked(this.issue);
-  final EngineIssue issue;
-}
-
-/// Where [n] runs. Joins its static capability (a mihomo spec; an Xray
-/// outbound that matches the user's edits, [_xrayForEdits]), the runtime
-/// availability of the plugin ([xrayPlugin] false once the core reported it
-/// missing) and the user's choice. Only the auto engines choose: `mihomo`
-/// and `xray` run there or are refused, never moved to the other engine.
-EngineRun engineRun(Node n, {bool xrayPlugin = true}) {
-  final xray = _xrayForEdits(n);
-  final mihomo = n.mihomoSpec != null;
-  final usable = {if (mihomo) Backend.mihomo, if (xray != null && xrayPlugin) Backend.xray};
-  EngineBlocked refused(Backend b, EngineIssueCode code, {EngineStage stage = EngineStage.static, String? field}) =>
-      EngineBlocked(EngineIssue(backend: b, stage: stage, code: code, nodeId: n.id, field: field, usable: usable));
-  EngineRun onXray(XrayOutbound x) =>
-      xrayPlugin ? OnXray(x) : refused(Backend.xray, EngineIssueCode.pluginMissing, stage: EngineStage.preflight);
-  switch (n.engine) {
-    case 'mihomo':
-      return mihomo ? const OnMihomo() : refused(Backend.mihomo, EngineIssueCode.engineUnsupported);
-    case 'xray':
-      return xray == null
-          ? refused(Backend.xray, EngineIssueCode.engineUnsupported, field: _xrayRefusedField(n))
-          : onXray(xray);
-  }
-  // auto, auto:xray (an unknown value prefers mihomo, as it always did).
-  if (xray != null) {
-    final prefersXray = switch (n.engine) {
-      engineAutoXray => true,
-      engineAuto => xrayPreferred(xrayOf(n)!),
-      _ => false,
-    };
-    if (!mihomo) return onXray(xray);
-    if (prefersXray && xrayPlugin) return OnXray(xray);
-  }
-  return const OnMihomo();
-}
-
-/// The fields of [n] that keep Xray from running it as edited (a front
-/// proxy, or the edited keys Xray has no counterpart for); null when it
-/// never had an Xray outbound. Field names only, never values.
-String? _xrayRefusedField(Node n) {
-  if (n.xrayOutbound == null || n.mihomoSpec == null) return null;
-  final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
-  final edited = n.userPatch == null
-      ? base
-      : mergePatch(base, Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
-  if (hasDialerProxy(edited)) return 'dialer-proxy';
-  final changed = [
-    for (final k in {...base.keys, ...edited.keys})
-      if (!_xrayNeutralKeys.contains(k) && canonicalJson(base[k]) != canonicalJson(edited[k])) k,
-  ]..sort();
-  return changed.isEmpty ? null : changed.join(', ');
-}
-
-/// Fields Xray has no counterpart for, so changing them keeps an outbound
-/// that carries more than mihomo's map can (xhttp extra, ...).
-const _xrayNeutralKeys = {'name', 'udp'};
+/// Where the stored node [n] runs ([decideEngine]).
+EngineRun engineRun(Node n, {bool xrayPlugin = true}) => decideEngine(capabilityOf(n), xrayPlugin: xrayPlugin);
 
 /// True when [n] currently has a valid Xray outbound (including after any user edits).
-bool canRunOnXray(Node n) => _xrayForEdits(n) != null;
-
-/// The Xray outbound that matches [edited] (the node's mihomo map after the
-/// user's change to [before]), or null when Xray cannot run it as edited —
-/// mihomo runs it then. Never the old outbound for a changed node: the plugin
-/// would run something other than what the user saved.
-XrayOutbound? xrayAfterEdit(ProxyMap before, ProxyMap edited, XrayOutbound stored) {
-  // A dialer-proxy chain only exists in mihomo.
-  if (hasDialerProxy(edited)) return null;
-  final changed = {
-    for (final k in {...before.keys, ...edited.keys})
-      if (canonicalJson(before[k]) != canonicalJson(edited[k])) k,
-  }..removeAll(_xrayNeutralKeys);
-  if (changed.isEmpty) return stored;
-  final rebuilt = xrayOutboundFromMihomo(edited);
-  if (rebuilt == null) return null;
-  // Preserve Xray-only REALITY parameters (`spiderX`, `mldsa65Verify`) that
-  // mihomo's map does not store, when the edited node keeps the same REALITY key.
-  final oldReality = (stored['streamSettings'] as Map?)?['realitySettings'] as Map?;
-  final newReality = (rebuilt['streamSettings'] as Map?)?['realitySettings'] as Map?;
-  if (oldReality != null &&
-      newReality != null &&
-      oldReality['publicKey'] == newReality['publicKey']) {
-    if (oldReality['spiderX'] != null && newReality['spiderX'] == null) {
-      newReality['spiderX'] = oldReality['spiderX'];
-    }
-    if (oldReality['mldsa65Verify'] != null && newReality['mldsa65Verify'] == null) {
-      newReality['mldsa65Verify'] = oldReality['mldsa65Verify'];
-    }
-  }
-  return rebuilt;
-}
-
-/// The outbound the plugin would run for [n] with the user's patch applied.
-XrayOutbound? _xrayForEdits(Node n) {
-  final stored = xrayOf(n);
-  if (stored == null || n.mihomoSpec == null) return stored;
-  final base = Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map);
-  if (n.userPatch == null) return hasDialerProxy(base) ? null : stored;
-  final edited = mergePatch(base, Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
-  return xrayAfterEdit(base, edited, stored);
-}
+bool canRunOnXray(Node n) => xrayForEdits(capabilityOf(n)) != null;
 
 /// A node about to be stored: its mihomo map (a summary when [xrayOnly]),
 /// its Xray outbound, and where it came from.
