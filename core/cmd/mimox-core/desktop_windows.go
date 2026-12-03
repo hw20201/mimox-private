@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,7 +18,9 @@ import (
 )
 
 // cmdSvc sends one command (a JSON request) to mimox-svc and prints the
-// JSON reply. Exit code 3: the service is not installed or not running.
+// JSON reply. Exit code 3: the service could not be reached; "absent" is set
+// only when its pipe does not exist (not installed or not running), not when
+// the pipe refused or timed out.
 func cmdSvc(args []string) error {
 	if len(args) != 1 {
 		return fmt.Errorf("usage: mimox-core svc '<json request>'")
@@ -29,7 +32,12 @@ func cmdSvc(args []string) error {
 	timeout := 3 * time.Second
 	c, err := winio.DialPipe(msvc.PipeName, &timeout)
 	if err != nil {
-		fmt.Println(`{"ok":false,"error":"service not running"}`)
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			fmt.Println(`{"ok":false,"error":"service not running","absent":true}`)
+		} else {
+			b, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
+			fmt.Println(string(b))
+		}
 		os.Exit(3)
 	}
 	resp, err := msvc.Call(c, r)

@@ -142,7 +142,10 @@ class TunRule {
 /// installing it needs one administrator approval (UAC), which the user
 /// gives in Windows' own prompt.
 class TunService {
-  const TunService();
+  const TunService({this.startProcess = Process.start});
+
+  /// Starts `mimox-core` for [captureState]; replaced in tests.
+  final Future<Process> Function(String exe, List<String> args) startProcess;
 
   static bool get supported => Platform.isWindows;
 
@@ -177,6 +180,45 @@ class TunService {
         );
 
   Future<TunStatus> status() async => _status(await _call({'cmd': 'status'}));
+
+  /// The device capture as the service reports it, for the session host's
+  /// read-back (M4-WIN-01): `off`, `tun` or `proxify`, and `unknown` unless
+  /// the answer proves it. Asked within [budget]: a `mimox-core svc` that
+  /// has not ended by then is killed and waited for. Only a status reply,
+  /// or a reply that the service's pipe does not exist, says off; a timeout,
+  /// a refused pipe, a core too old to tell those apart, or a reply that is
+  /// not a status is unknown. Never written anywhere else: whether the app
+  /// stops a capture still goes by [TunStatus] of its own writes.
+  Future<String> captureState({Duration budget = const Duration(seconds: 5)}) async {
+    final Process p;
+    try {
+      p = await startProcess(DesktopCore.coreExe(), ['svc', jsonEncode({'cmd': 'status'})]);
+    } catch (_) {
+      return 'unknown';
+    }
+    final out = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
+    final err = p.stderr.drain<void>();
+    final code = await p.exitCode.timeout(budget, onTimeout: () => _timedOut);
+    if (code == _timedOut) {
+      p.kill();
+      // Reaped once it ends; a process that does not end is not waited for forever.
+      await p.exitCode.timeout(budget, onTimeout: () => _timedOut);
+      return 'unknown';
+    }
+    final Object? j;
+    try {
+      await err;
+      j = jsonDecode((await out).trim().split('\n').last.trim());
+    } catch (_) {
+      return 'unknown';
+    }
+    if (j is! Map) return 'unknown';
+    if (code == 3) return j['absent'] == true ? 'off' : 'unknown';
+    if (code != 0 || j['running'] is! bool) return 'unknown';
+    return j['proxify'] == true ? 'proxify' : (j['running'] == true ? 'tun' : 'off');
+  }
+
+  static const _timedOut = -0x7fffffff;
 
   /// Connections through the TUN with the program that made each (service
   /// version 3; older ones return none).

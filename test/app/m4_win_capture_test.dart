@@ -21,6 +21,14 @@ class _Svc extends FakeTun {
     if (fails) throw const ProcessException('mimox-core', ['svc'], 'injected: no answer');
     return current;
   }
+
+  var stops = 0;
+
+  @override
+  Future<TunStatus> stop() {
+    stops++;
+    return super.stop();
+  }
 }
 
 Future<(M1Fixture, _Svc)> _open({bool? tun}) async {
@@ -70,6 +78,16 @@ void main() {
     await s.connect();
     final h = s.sessionHost!;
     expect(h.inspect().observed?.capture, 'proxify');
+  });
+
+  test('a capture the app did not start is recorded, and quitting with the host on sends it no stop', () async {
+    final (f, svc) = await _open(tun: true);
+    svc.current = const TunStatus(installed: true, running: true, version: 5);
+    expect(await f.state.enableSessionHost(), isTrue);
+    expect(f.state.sessionHost!.handoffs.last.observed?.capture, 'tun');
+    expect(f.state.tunStatus.running, isFalse, reason: 'the read-back is recorded, not taken as a capture of the app');
+    await f.state.shutdown();
+    expect(svc.stops, 0);
   });
 
   test('no service here: nothing is read and nothing is recorded', () async {

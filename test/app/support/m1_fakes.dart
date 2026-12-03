@@ -423,6 +423,17 @@ class FakeTun extends TunService {
 
   @override
   Future<TunStatus> stopProxify() => stop();
+
+  /// [status], read the way the host records it (no process is started).
+  @override
+  Future<String> captureState({Duration budget = const Duration(seconds: 5)}) async {
+    try {
+      final t = await status();
+      return t.proxify ? 'proxify' : (t.running ? 'tun' : 'off');
+    } catch (_) {
+      return 'unknown';
+    }
+  }
 }
 
 class M1Fixture {

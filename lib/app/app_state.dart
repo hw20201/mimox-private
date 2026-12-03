@@ -2699,15 +2699,9 @@ class _HostExecutor implements SessionExecutor {
     );
   }
 
-  /// The service's capture, read now; null where there is no service.
-  Future<String?> _capture() async {
-    if (!s._tunSupported || demoMode) return null;
-    try {
-      final t = s.tunStatus = await s.tunService.status();
-      return t.proxify ? 'proxify' : (t.running ? 'tun' : 'off');
-    } catch (_) {
-      // Not answered: the capture is not known (no earlier read stands in).
-      return 'unknown';
-    }
-  }
+  /// The service's capture, read now; null where there is no service. Only
+  /// recorded: what the app may stop stays [AppState.tunStatus], from its
+  /// own writes.
+  Future<String?> _capture() async =>
+      !s._tunSupported || demoMode ? null : await s.tunService.captureState();
 }
