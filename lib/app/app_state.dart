@@ -1296,7 +1296,12 @@ class AppState extends ChangeNotifier {
   ///   automatically on an unflipped network, emits a one-time actionable
   ///   [DnsAdvisory] prompting the user to set a chained front proxy.
   ///
-  /// [failed] failed when measured by [m].
+  /// [failed] failed when measured by [m]. The probe runs outside [_guard];
+  /// the trial and the way back each wait their turn there and act only on
+  /// what they still own: the trial on what [m] measured (the node as it
+  /// was tested, on a deployment this process made) with the DNS setting
+  /// read here, the way back on that trial while it runs with its setting.
+  /// A change the user made meanwhile is never overwritten.
   Future<void> _diagnoseFailedNodes(List<String> failed, _Measured m, {required bool allowAutoSwitch}) async {
     if (demoMode || _dnsGuardBusy || !running || failed.isEmpty || !_stillRuns(m)) return;
 
@@ -1323,7 +1328,9 @@ class AppState extends ChangeNotifier {
         psn.any((s) => s.contains('223.5.5.5') || s.contains('223.6.6.6') || s.contains('doh.pub') || s.contains('119.29.29.29'));
     final now = DateTime.now();
     final cooldownOk = _dnsAutoTriedAt == null || now.difference(_dnsAutoTriedAt!) >= const Duration(minutes: 10);
-    final canAutoSwitch = allowAutoSwitch && settings.dnsYaml == null && isSystemOnly && cooldownOk;
+    // What runs must be known to be changed automatically (an adopted or
+    // unknown deployment is only diagnosed).
+    final canAutoSwitch = allowAutoSwitch && m.at != null && settings.dnsYaml == null && isSystemOnly && cooldownOk;
 
     if (!canAutoSwitch && _dnsAdvisedNodeIds.contains(node.id)) return;
 
@@ -1335,6 +1342,10 @@ class AppState extends ChangeNotifier {
     try {
       final prevDnsYaml = settings.dnsYaml;
       var triedPreset = false;
+      // The trial deployed here while it runs: its row, its controller and
+      // the DNS setting it runs with.
+      ({int row, MihomoApi? api, String? dns})? trial;
+      bool trialRuns(({int row, MihomoApi? api, String? dns})? t) => t != null && applier.serving?.rowId == t.row;
       final outcome = await runDnsGuard(
         nodeName: nodeName,
         node: node,
@@ -1345,7 +1356,17 @@ class AppState extends ChangeNotifier {
         recentLogLines: [for (final l in recentLogs) l.payload],
         probe: dnsProbeOverride ?? probeDnsHealth,
         applyPreset: (preset) async {
-          if (preset != null) {
+          var ok = false;
+          await _guard(() async {
+            final t = trial;
+            if (preset == null) {
+              trial = null;
+              if (!trialRuns(t) || settings.dnsYaml != t!.dns) return;
+              settings.dnsYaml = prevDnsYaml;
+              ok = await _apply(checkInUse: false);
+              return;
+            }
+            if (!_stillRuns(m) || settings.dnsYaml != prevDnsYaml || await _testedNode(m, node.id) == null) return;
             triedPreset = true;
             // Only change `proxy-server-nameserver` (node endpoint resolution);
             // never overwrite `direct-nameserver` / `nameserver` so domestic
@@ -1355,32 +1376,38 @@ class AppState extends ChangeNotifier {
               DnsPreset.cnDoh => const ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
               DnsPreset.system => const ['system'],
             };
-            settings.dnsYaml = toYaml(defaultDnsWithProxyServerNameservers(psn, ipv6: settings.ipv6));
-          } else {
-            settings.dnsYaml = prevDnsYaml;
-          }
-          final ok = await _apply();
-          if (!ok) {
-            settings.dnsYaml = prevDnsYaml;
-            return false;
-          }
-          if (preset != null) {
-            // Confirm the preset actually took effect (e.g. not shadowed by a
-            // subscription's own `dns:` block when `dnsForce` is off).
-            final updatedPsn = _runningProxyServerNameservers();
-            if (updatedPsn.length == 1 && updatedPsn.first == 'system') {
-              settings.dnsYaml = prevDnsYaml;
-              return false;
+            final value = toYaml(defaultDnsWithProxyServerNameservers(psn, ipv6: settings.ipv6));
+            final row = applier.serving?.rowId;
+            settings.dnsYaml = value;
+            try {
+              // The preset must also take effect (a subscription's own
+              // `dns:` may shadow it when `dnsForce` is off).
+              ok = await _apply(checkInUse: false) && _runningProxyServerNameservers().join() != 'system';
+            } finally {
+              if (ok) {
+                trial = (row: applier.serving!.rowId, api: api, dns: value);
+              } else {
+                // Refused, without effect, or thrown: the setting is the
+                // user's again, and so is what runs if a deployment with
+                // the trial setting was committed.
+                settings.dnsYaml = prevDnsYaml;
+                if (applier.serving?.rowId != row) await _apply(checkInUse: false);
+              }
             }
-          }
-          return true;
+          });
+          return ok;
         },
-        delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+        // Through the trial's own controller, while it runs.
+        delay: (name) async {
+          final t = trial;
+          if (!trialRuns(t)) return null;
+          return t!.api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+        },
       );
 
       if (triedPreset) _dnsAutoTriedAt = DateTime.now();
 
-      if (outcome.switchedPreset != null) {
+      if (outcome.switchedPreset != null && trialRuns(trial)) {
         delays[nodeName] = outcome.delayMs!;
         await refreshGroups();
         final msg = outcome.switchedPreset == DnsPreset.overseasDoh

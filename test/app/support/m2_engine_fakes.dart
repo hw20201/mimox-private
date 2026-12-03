@@ -40,11 +40,12 @@ class PluginCore extends ScriptedCore {
   int failReloads = 0;
   int _refused = 0;
 
-  /// Armed: once the next config with Xray nodes is loaded, the controller
-  /// lookup after the applier's own (AppState attaching to the deployment
-  /// the applier committed) fails, and [failReloads] becomes
-  /// [thenFailReloads].
+  /// Armed: once the next config with Xray nodes (one containing
+  /// [failAttachOn]) is loaded, the controller lookup after the applier's
+  /// own (AppState attaching to the deployment the applier committed)
+  /// fails, and [failReloads] becomes [thenFailReloads].
   bool failAttach = false;
+  String failAttachOn = xrayPluginKey;
   int thenFailReloads = 0;
   int _lookups = -1;
 
@@ -59,7 +60,7 @@ class PluginCore extends ScriptedCore {
     }
     if (failReloads == 0) {
       final err = await super.reload(configYaml);
-      if (err == null && failAttach && configYaml.contains(xrayPluginKey)) {
+      if (err == null && failAttach && configYaml.contains(failAttachOn)) {
         failAttach = false;
         _lookups = 0;
       }

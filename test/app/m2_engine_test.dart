@@ -809,6 +809,177 @@ void main() {
       );
     });
 
+    group('audit round 4, P1-02: the DNS guard reconfigures in its turn, only what it still owns', () {
+      late int sub;
+      late Completer<void> probing, probed;
+      late List<Future<int?> Function()> answers;
+      var dTests = 0;
+      const trialPsn = 'https://1.1.1.1/dns-query';
+      const mine = 'proxy-server-nameserver: [https://9.9.9.9/dns-query]';
+      List<String> runningPsn() => [
+        for (final x in ((configOf(core.loaded!)['dns'] as Map)['proxy-server-nameserver'] as List)) '$x',
+      ];
+
+      setUp(() async {
+        // M-socks is in use (and answers); D-socks, by domain, is the one
+        // each case tests: it fails, then answers as the case says.
+        await library([
+          mihomoOnly(),
+          NodeInput({'name': 'D-socks', 'type': 'socks5', 'server': 'd.example.com', 'port': 1080}),
+          dual(realityTcp),
+        ]);
+        sub = await repo.createSubscription(url: 'https://sub.example.com/b', name: 'B');
+        await repo.applySubscriptionContent(sub, FetchResult(body: base64.encode(utf8.encode('$realityTcp\n'))));
+        probing = Completer();
+        probed = Completer();
+        dTests = 0;
+        answers = [() async => null];
+        f.mihomo.onDelay = (name) async {
+          if (name != 'D-socks') return 50;
+          final i = dTests++;
+          return i < answers.length ? answers[i]() : null;
+        };
+        // The local resolver disagrees with an overseas DoH that answers:
+        // the guard tries the overseas preset.
+        f.state.dnsProbeOverride = (h) async {
+          probing.complete();
+          await probed.future;
+          return DnsProbeResult(
+            host: h,
+            systemIps: const ['198.18.0.1'],
+            systemError: false,
+            cnDohIps: const ['198.18.0.1'],
+            overseasDohIps: const ['93.184.215.14'],
+            overseasDohReachable: true,
+          );
+        };
+        f.state.setUiBackground(true);
+        await serveA();
+        await f.state.setActive(lib);
+        expect(f.state.settings.dnsYaml, isNull);
+        expect(runningPsn(), ['system']);
+      });
+
+      test('nothing interferes: the trial recovers the node and stays', () async {
+        answers.add(() async => 60);
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        probed.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, contains(trialPsn));
+        expect(runningPsn(), contains(trialPsn));
+        expect(f.state.delays['D-socks'], 60);
+      });
+
+      test('A: the user switches to B during the probe: nothing reconfigured', () async {
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        await f.state.setActive(sub);
+        final reloads = core.targets.length;
+        probed.complete();
+        await t;
+        expect(core.targets.length, reloads);
+        expect(f.state.settings.dnsYaml, isNull);
+        expect(applier.serving?.profileId, sub);
+        expect(runningPsn(), ['system']);
+      });
+
+      test('B: the user disconnects during the probe: nothing started or reconfigured', () async {
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        await f.state.disconnect();
+        final targets = core.targets.length;
+        probed.complete();
+        await t;
+        expect(core.isRunning, isFalse);
+        expect(core.targets.length, targets);
+        expect(f.state.settings.dnsYaml, isNull);
+      });
+
+      test('C: the user changes the DNS setting during the probe: the user\'s value stays', () async {
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        f.state.settings.dnsYaml = mine;
+        final reloads = core.targets.length;
+        probed.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, mine);
+        expect(core.targets.length, reloads, reason: 'no trial over the user\'s choice');
+      });
+
+      test('C: the user changes the DNS setting during the trial: the way back leaves it', () async {
+        final inTrial = Completer<void>(), answer = Completer<void>();
+        answers.add(() async {
+          inTrial.complete();
+          await answer.future;
+          return null; // not recovered
+        });
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        probed.complete();
+        await inTrial.future;
+        expect(runningPsn(), contains(trialPsn), reason: 'the trial runs');
+        f.state.settings.dnsYaml = mine;
+        final reloads = core.targets.length;
+        answer.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, mine, reason: 'never overwritten with the old snapshot');
+        expect(core.targets.length, reloads, reason: 'no way back over the user\'s choice');
+      });
+
+      test('D: what runs is not known: diagnosed, never reconfigured', () async {
+        applier.forgetServing();
+        final reloads = core.targets.length;
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        probed.complete();
+        await t;
+        expect(core.targets.length, reloads);
+        expect(f.state.settings.dnsYaml, isNull);
+        expect(applier.serving, isNull);
+      });
+
+      test('D: the auto engine ends in an unknown state: the DNS guard does not run', () async {
+        // R-reality (by domain) fails on mihomo; its trial on Xray and every
+        // restore are refused.
+        f.mihomo.onDelay = (name) async => name == 'R-reality' ? null : 50;
+        core.failReloads = 4;
+        final attempts = applier.attemptSeq;
+        await f.state.testOne('R-reality');
+        expect(applier.attemptSeq, greaterThan(attempts), reason: 'the trial was tried');
+        expect(applier.serving, isNull, reason: 'unknown');
+        expect(probing.isCompleted, isFalse, reason: 'no diagnosis on what is not known');
+        expect(f.state.settings.dnsYaml, isNull);
+      });
+
+      test('E: the trial deployment throws after the core took it: the setting and the core come back', () async {
+        core
+          ..failAttach = true
+          ..failAttachOn = trialPsn;
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        probed.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, isNull);
+        expect(runningPsn(), ['system'], reason: 'no trial setting left running');
+        expect(applier.serving?.yaml, core.loaded);
+        expect(f.state.api, isNotNull);
+        expect(f.state.lastError, contains('injected'));
+      });
+
+      test('F: the trial does not recover the node: the setting and the deployment come back', () async {
+        final t = f.state.testOne('D-socks');
+        await probing.future;
+        probed.complete();
+        await t;
+        expect(f.state.settings.dnsYaml, isNull);
+        expect(runningPsn(), ['system']);
+        expect(applier.serving?.profileId, lib);
+        expect(applier.serving?.yaml, core.loaded);
+        expect(f.state.lastError, isNull);
+      });
+    });
+
     test('a failed rollback is reported with the failure, never dropped', () async {
       final [r] = await library([dual(realityTcp)]);
       final cands = {'R-reality': (await repo.node(r))!};
