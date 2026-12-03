@@ -179,7 +179,7 @@ class ProfileRepo {
   /// Identities predicted from one read snapshot, outside the write
   /// transaction: the same match as the transaction does, and the ids the
   /// inserts would get from the allocator.
-  Future<void> _shadowPreflight(_ShadowRun run, int profileId, List<ProxyMap> incoming) async {
+  Future<void> _shadowPreflight(_ShadowRun run, int profileId, List<NodeInput> incoming) async {
     try {
       await debugShadowStage?.call('preflight');
       run.preflight = await db.transaction(() async {
@@ -219,8 +219,10 @@ class ProfileRepo {
   }
 
   /// Matches [incoming] against the stored subscription nodes of
-  /// [profileId] (SPEC §3.5).
-  Future<UpdatePlan> _planRefresh(int profileId, List<ProxyMap> incoming) async {
+  /// [profileId] (SPEC §3.5), by the identities the nodes are stored with
+  /// ([NodeInput.fingerprint]): the shadow preflight and the write
+  /// transaction plan from the same inputs, and the write stores them.
+  Future<UpdatePlan> _planRefresh(int profileId, List<NodeInput> incoming) async {
     final oldRows = await (db.select(db.nodes)
           ..where((n) => n.ownerProfile.equals(profileId) & n.source.equals('subscription')))
         .get();
@@ -235,7 +237,7 @@ class ProfileRepo {
           fp: NodeFingerprint(o.fpCore, o.fpFull),
           hasUserData: o.userPatch != null || o.remark != null || o.favorite || referenced.contains(o.id),
         ),
-    ], incoming);
+    ], [for (final n in incoming) n.spec], fingerprints: [for (final n in incoming) n.fingerprint]);
   }
 
   // ================================================================ library
@@ -466,6 +468,12 @@ class ProfileRepo {
     // Xray outbounds come with share links / sing-box / Xray JSON (SPEC §3.10).
     final incomingXray = clash == null ? linkXray : List<XrayOutbound?>.filled(incoming.length, null);
     final incomingXrayOnly = clash == null ? linkXrayOnly : List<bool>.filled(incoming.length, false);
+    // Each node as it will be stored: planned, matched and written with the
+    // same identity (an Xray-only node's full fingerprint is its outbound's).
+    final inputs = [
+      for (final (i, p) in incoming.indexed)
+        NodeInput(p, xray: incomingXray[i], xrayOnly: incomingXrayOnly[i], engine: incomingXrayOnly[i] ? engineAutoXray : engineAuto),
+    ];
     final ClashProfile? cp = clash; // final, so it stays promoted inside the closure
 
     // Stage an immutable raw copy before committing the DB so nodes and raw
@@ -477,7 +485,7 @@ class ProfileRepo {
     final tmpRaw = File('${rawFile.path}.tmp');
     await tmpRaw.writeAsString(res.body, flush: true);
     await tmpRaw.rename(rawFile.path);
-    if (shadow != null) await _shadowPreflight(shadow, profileId, incoming);
+    if (shadow != null) await _shadowPreflight(shadow, profileId, inputs);
 
     String? prevRawRel;
     try {
@@ -493,7 +501,7 @@ class ProfileRepo {
         }
         prevRawRel = p0.rawRelPath;
       // ---- nodes (SPEC §3.5)
-      final plan = await _planRefresh(profileId, incoming);
+      final plan = await _planRefresh(profileId, inputs);
 
       final idByName = <String, int>{};
       // M2-ENG-01: a node now only Xray can run moves to Xray only when the
@@ -504,11 +512,10 @@ class ProfileRepo {
         for (final n in await (db.select(db.nodes)..where((n) => n.id.isIn(matchedIds))).get()) n.id: n.engine,
       };
       for (final e in plan.matched.entries) {
-        final p = incoming[e.key];
-        final fp = fingerprint(p);
+        final ni = inputs[e.key];
+        final p = ni.spec;
+        final fp = ni.fingerprint;
         final id = e.value.$1;
-        final xo = incomingXrayOnly[e.key];
-        final ni = NodeInput(p, xray: incomingXray[e.key], xrayOnly: xo);
         await (db.update(db.nodes)..where((n) => n.id.equals(id))).write(NodesCompanion(
           type: Value(p['type'] as String),
           upstreamName: Value(p['name'] as String),
@@ -517,7 +524,7 @@ class ProfileRepo {
           mihomoSpec: Value(ni.xrayOnly ? null : jsonEncode(p)),
           xrayOutbound: Value(ni.xray == null ? null : jsonEncode(ni.xray)),
           caps: Value(ni.caps),
-          engine: xo && isAutoChoice(engineOf[id]!) ? const Value(engineAutoXray) : const Value.absent(),
+          engine: ni.xrayOnly && isAutoChoice(engineOf[id]!) ? const Value(engineAutoXray) : const Value.absent(),
           stale: const Value(false),
           needsReview: const Value(false),
           sortOrder: Value(e.key),
@@ -526,15 +533,9 @@ class ProfileRepo {
       }
       final insertedIds = <int, int>{};
       for (final i in plan.inserts) {
-        final p = incoming[i];
-        final xo = incomingXrayOnly[i];
         final id = await db.into(db.nodes).insert(
-            _nodeCompanion(
-              profileId,
-              'subscription',
-              NodeInput(p, xray: incomingXray[i], xrayOnly: xo, engine: xo ? engineAutoXray : engineAuto),
-            ).copyWith(sortOrder: Value(i)));
-        idByName[p['name'] as String] = id;
+            _nodeCompanion(profileId, 'subscription', inputs[i]).copyWith(sortOrder: Value(i)));
+        idByName[inputs[i].spec['name'] as String] = id;
         insertedIds[i] = id;
       }
       shadow?.actual = IdentityPlan.of(plan, insertedIds);

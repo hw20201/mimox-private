@@ -113,11 +113,22 @@ class UpdatePlan {
 /// Each step only matches keys that are unique on BOTH sides among the nodes
 /// still unmatched; anything else falls through, and whatever is left at the
 /// end is never given someone else's user data.
-UpdatePlan planUpdate(List<StoredNode> old, List<ProxyMap> incoming, {String? Function(ProxyMap)? upstreamIdOf}) {
+///
+/// [fingerprints] are the incoming nodes' identities as they will be stored,
+/// one per entry of [incoming]; without them each is `fingerprint(p)`. The
+/// caller passes them when a map is not the node's whole identity: an
+/// Xray-only node's map is a summary of its outbound, and its full
+/// fingerprint is the outbound's hash (ProfileRepo's NodeInput).
+UpdatePlan planUpdate(
+  List<StoredNode> old,
+  List<ProxyMap> incoming, {
+  List<NodeFingerprint>? fingerprints,
+  String? Function(ProxyMap)? upstreamIdOf,
+}) {
   final plan = UpdatePlan();
 
   // Incoming exact duplicates (same name and same full fingerprint): keep the first.
-  final fps = [for (final p in incoming) fingerprint(p)];
+  final fps = fingerprints ?? [for (final p in incoming) fingerprint(p)];
   final seen = <String>{};
   final candidates = <int>[];
   for (var i = 0; i < incoming.length; i++) {
