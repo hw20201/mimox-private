@@ -140,6 +140,24 @@ func TestVersionHandshakeOutcomes(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown_nonzero_exit_with_banner_still_unknown_and_preflights", func(t *testing.T) {
+		for _, mode := range []string{"version-nonzero-old-banner", "version-nonzero-ok-banner"} {
+			t.Run(mode, func(t *testing.T) {
+				bin := fakeBin(t, mode)
+				p, err := ProbeVersion(bin)
+				if err != nil || p.Status != VersionUnknown {
+					t.Fatalf("ProbeVersion(%s) = (%+v, %v), want (unknown, nil)", mode, p, err)
+				}
+				if err := ValidateWithBinary(bin, emptyProbe); !errors.Is(err, ErrPluginVersionUnknown) {
+					t.Fatalf("empty probe(%s) = %v, want ErrPluginVersionUnknown", mode, err)
+				}
+				if err := ValidateWithBinary(bin, cfg); err != nil {
+					t.Fatalf("real config(%s) preflight failed: %v", mode, err)
+				}
+			})
+		}
+	})
+
 	t.Run("unknown_timeout_is_bounded", func(t *testing.T) {
 		prev := VersionTimeout
 		VersionTimeout = 150 * time.Millisecond

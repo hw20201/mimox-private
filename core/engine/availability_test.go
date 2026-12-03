@@ -164,14 +164,16 @@ func TestPluginVersionProbeCodes(t *testing.T) {
 	}
 
 	// Unknown version plugin: probe signals CodePluginVersionUnknown (warning), real config passes (compat path).
-	unkBin := xraytest.Bin(t, "version-garbage")
-	err := ValidateWithXray(dir, unkBin, []byte(pluginProbe))
 	var ce *CodedError
-	if !errors.As(err, &ce) || ce.Code != CodePluginVersionUnknown {
-		t.Fatalf("unknown probe = %v, want CodePluginVersionUnknown", err)
-	}
-	if err := ValidateWithXray(dir, unkBin, []byte(withXray)); err != nil {
-		t.Fatalf("unknown real config compatibility path failed: %v", err)
+	for _, mode := range []string{"version-garbage", "version-nonzero-old-banner"} {
+		unkBin := xraytest.Bin(t, mode)
+		err := ValidateWithXray(dir, unkBin, []byte(pluginProbe))
+		if !errors.As(err, &ce) || ce.Code != CodePluginVersionUnknown {
+			t.Fatalf("unknown(%s) probe = %v, want CodePluginVersionUnknown", mode, err)
+		}
+		if err := ValidateWithXray(dir, unkBin, []byte(withXray)); err != nil {
+			t.Fatalf("unknown(%s) real config compatibility path failed: %v", mode, err)
+		}
 	}
 
 	// Structural errors (mihomo or Xray outbound structure) still fail BEFORE

@@ -53,6 +53,13 @@ func Main(mode string) {
 		case "version-hang":
 			time.Sleep(30 * time.Second)
 			os.Exit(0)
+		case "version-nonzero-old-banner":
+			// Non-zero exit even when stdout/stderr prints a version banner.
+			fmt.Println("Xray 1.8.24 (Xray, Penetrates Everything.) unknown subcommand 'version'")
+			os.Exit(1)
+		case "version-nonzero-ok-banner":
+			fmt.Println("Xray 26.3.27 (Xray, Penetrates Everything.) unknown subcommand 'version'")
+			os.Exit(1)
 		default:
 			// Legacy/fake plugins that do not implement `version`.
 			os.Exit(1)

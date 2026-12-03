@@ -137,16 +137,6 @@ func ProbeVersion(bin string) (VersionProbe, error) {
 			Reason: "version probe timed out",
 		}, nil
 	}
-	probe := ParseVersionOutput(out.String())
-	if probe.Status == VersionIncompatible {
-		return probe, &VersionIncompatibleError{
-			Found:    probe.Version,
-			Required: RequiredVersionRange,
-		}
-	}
-	if probe.Status == VersionCompatible {
-		return probe, nil
-	}
 	if runErr != nil {
 		msg := strings.TrimSpace(out.String())
 		if msg == "" {
@@ -156,6 +146,13 @@ func ProbeVersion(bin string) (VersionProbe, error) {
 			Status: VersionUnknown,
 			Reason: msg,
 		}, nil
+	}
+	probe := ParseVersionOutput(out.String())
+	if probe.Status == VersionIncompatible {
+		return probe, &VersionIncompatibleError{
+			Found:    probe.Version,
+			Required: RequiredVersionRange,
+		}
 	}
 	return probe, nil
 }
