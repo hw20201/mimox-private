@@ -782,6 +782,140 @@ void main() {
         expect(t.unknown, {'R-reality', 'X-xhttp'});
         expect(engines, {r: engineAuto, k: engineAuto});
       });
+
+      test('M2-2: mixed batch measured X on mihomo, then follow-up deploy moves X to Xray: mihomo sample discarded',
+          () async {
+        // Trial (row 2) runs R on mihomo (75ms) and K on Xray (fails);
+        // re-apply (row 3) reverts K and now runs R on Xray.
+        var applies = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {k}) : dep(3, {r});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async => name == 'R-reality' ? 75 : null,
+        );
+        expect(applies, 2);
+        expect(t.onMihomo, isEmpty, reason: 'R moved to Xray in row 3; row 2 mihomo delay must be discarded');
+        expect(t.onXray, isEmpty);
+      });
+
+      test('M2-2: mixed batch where follow-up deploy fails and restores trial keeps same-deployment mihomo sample',
+          () async {
+        // Trial (row 2) runs R on mihomo (75ms) and K on Xray (fails);
+        // re-apply to revert K fails and restores row 2.
+        var applies = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            if (++applies == 1) {
+              serving = dep(2, {k});
+              return null;
+            }
+            return 'reload failed';
+          },
+          serving: () => serving,
+          delay: (name) async => name == 'R-reality' ? 75 : null,
+        );
+        expect(applies, 2);
+        expect(t.onMihomo, {'R-reality': 75}, reason: 'same deployment (row 2) and same backend (mihomo) preserved');
+        expect(t.onXray, isEmpty);
+        expect(t.unknown, isEmpty);
+      });
+    });
+
+    group('M2-2: delay samples bind to node, backend, and deployment in AppState', () {
+      test('mixed batch: node X measured on mihomo then deployed on Xray discards stale mihomo delay', () async {
+        final secondLink =
+            realityTcp.replaceFirst('r.example.com:443', 'r2.example.com:443').replaceFirst('#R-reality', '#R-second');
+        // Put M-socks first so _checkNodeInUse on setActive(lib) tests M-socks, not R-reality.
+        final [_, r1, r2] = await library([mihomoOnly(), dual(realityTcp), dual(secondLink)]);
+        await repo.saveOverride(name: 'swap-first', kind: OverrideKind.script, content: 'function main(c){return c}');
+        f.state.setUiBackground(true);
+        f.mihomo.delayMs['M-socks'] = 30;
+        await serveA();
+        await f.state.setActive(lib);
+        final nativeR1 = proxyNamed(core.loaded!, 'R-reality');
+        expect(nativeR1['type'], 'vless');
+
+        // Trial deployment #1: script swaps R-reality back to native mihomo while R-second runs on Xray.
+        // Follow-up deployment #2 (reverting R-second): script no longer swaps R-reality.
+        var reloadNo = 0;
+        core.scriptEdits = (out) {
+          reloadNo++;
+          if (reloadNo == 1) {
+            final proxies = out['proxies'] as List;
+            final i = proxies.indexWhere((p) => p is Map && p['name'] == 'R-reality');
+            if (i >= 0) proxies[i] = Map<String, Object?>.from(nativeR1);
+          }
+        };
+
+        var r1Tests = 0;
+        f.mihomo.onDelay = (name) async {
+          if (name == 'R-reality') return ++r1Tests == 1 ? null : 88;
+          return null; // R-second fails on both mihomo and Xray -> triggers 2nd deploy
+        };
+
+        await f.state.testMany(['R-reality', 'R-second']);
+        expect(reloadNo, 2, reason: 'trial deploy + revert deploy');
+        expect(f.state.delays['R-reality'], isNull,
+            reason: 'row-1 mihomo sample (88ms) must not be shown on the new deployment');
+        expect(applier.serving, isNotNull);
+        expect((await repo.node(r1))!.engine, engineAuto);
+        expect((await repo.node(r2))!.engine, engineAuto);
+      });
+
+      test('backend change on subsequent deployment discards old mihomo delay', () async {
+        final [_, r] = await library([mihomoOnly(), dual(realityTcp)]);
+        f.mihomo.delayMs['M-socks'] = 30;
+        f.mihomo.delayMs['R-reality'] = 77;
+        await f.state.setActive(lib);
+        await f.state.connect();
+        expect(applier.serving!.xrayNodeIds, isNot(contains(r)), reason: 'auto TCP starts on mihomo');
+
+        await f.state.testOne('R-reality');
+        expect(f.state.delays['R-reality'], 77, reason: 'measured on mihomo');
+
+        // Same deployment, same backend: reloadNodeIndex preserves the sample.
+        await f.state.reloadNodeIndex();
+        expect(f.state.delays['R-reality'], 77);
+
+        // Subsequent deployment moves R-reality to Xray: old mihomo delay is discarded.
+        await repo.setEngine(r, 'xray');
+        await f.state.reapply();
+        expect(applier.serving!.xrayNodeIds, contains(r), reason: 'now runs on Xray');
+        expect(f.state.delays['R-reality'], isNull,
+            reason: 'old mihomo delay must be discarded after backend changed to Xray');
+      });
+
+      test('failed deploy restoring original deployment A preserves A delay; unproven reload discards it', () async {
+        await serveA();
+        final rowA = applier.serving!.rowId;
+        f.mihomo.delayMs['A-node'] = 64;
+        await f.state.testOne('A-node');
+        expect(f.state.delays['A-node'], 64);
+
+        // Switch to B fails and rolls back to A (same rowA, same backend): sample preserved.
+        core.failReloads = 1;
+        await f.state.setActive(f.ids['B']!);
+        expect(applier.serving?.rowId, rowA, reason: 'A restored');
+        await f.state.reloadNodeIndex();
+        expect(f.state.delays['A-node'], 64, reason: 'A is still serving: its sample is valid');
+
+        // Switch to B fails AND restore of A also fails (serving == null, evidence insufficient):
+        // reloading node index with no proven serving deployment discards the stale sample.
+        core.failReloads = 2;
+        await f.state.setActive(f.ids['B']!);
+        expect(applier.serving, isNull, reason: 'serving deployment is now unknown');
+        await f.state.reloadNodeIndex();
+        expect(f.state.delays['A-node'], isNull, reason: 'insufficient evidence: stale sample discarded');
+      });
     });
 
     group('audit round 3, P1-01: the auto engine changes what runs in its turn, on what it tested', () {

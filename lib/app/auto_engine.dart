@@ -60,8 +60,15 @@ bool hasXrayRetryCandidate(
 /// What a [tryOnXray] trial found, by node name: the delays of the nodes
 /// it left on Xray, of the ones its deployment ran on mihomo after all (the
 /// plugin found missing, an override that replaced the plugin's proxy),
-/// and the nodes no confirmed deployment says anything about.
-typedef XrayTrial = ({Map<String, int> onXray, Map<String, int> onMihomo, Set<String> unknown});
+/// the nodes no confirmed deployment says anything about ([unknown]), and
+/// the nodes whose trial measurement no longer matches the final confirmed
+/// deployment or backend ([stale]).
+typedef XrayTrial = ({
+  Map<String, int> onXray,
+  Map<String, int> onMihomo,
+  Set<String> unknown,
+  Set<String> stale,
+});
 
 /// Moves [cands] to Xray ([engineAutoXray]), re-applies, tests them again,
 /// and moves the ones Xray does not reach back to [engineAuto] (one more
@@ -89,7 +96,12 @@ Future<XrayTrial> tryOnXray(
   required Deployment? Function() serving,
   required Future<int?> Function(String name) delay,
 }) async {
-  const none = (onXray: <String, int>{}, onMihomo: <String, int>{}, unknown: <String>{});
+  const none = (
+    onXray: <String, int>{},
+    onMihomo: <String, int>{},
+    unknown: <String>{},
+    stale: <String>{},
+  );
   if (cands.isEmpty) return none;
   final switched = <Node>[];
   // The deployments made here, by applied_configs row: one counts once the
@@ -124,9 +136,10 @@ Future<XrayTrial> tryOnXray(
     final trial = serving();
     final names = cands.keys.toList();
     final results = await Future.wait([for (final name in names) delay(name)]);
-    final onXray = <String, int>{}, onMihomo = <String, int>{}, kept = <String, int>{};
-    final unknown = <String>{};
-    final reverted = <Node>[];
+    final onXray = <String, int>{}, onMihomo = <String, int>{};
+    final kept = <String, int>{}, mihomoTried = <String, int>{};
+    final unknown = <String>{}, stale = <String>{};
+    final reverted = <(String, Node)>[];
     for (final (i, name) in names.indexed) {
       final d = results[i];
       final node = cands[name]!;
@@ -138,34 +151,58 @@ Future<XrayTrial> tryOnXray(
       } else if (!trial.xrayNodeIds.contains(node.id)) {
         // Not on Xray in what runs: nothing moved, nothing to re-apply.
         await setEngine(node.id, engineAuto);
-        if (reached) onMihomo[name] = d;
+        if (reached) mihomoTried[name] = d;
       } else if (reached) {
         kept[name] = d;
       } else {
         await setEngine(node.id, engineAuto);
-        reverted.add(node);
+        reverted.add((name, node));
       }
     }
     if (reverted.isNotEmpty && await deploy() != null) {
       // The trial deployment still runs: the stored engines say so.
-      for (final n in reverted) {
+      for (final (_, n) in reverted) {
         await setEngine(n.id, engineAutoXray);
       }
     }
     // Read again after the tests and the re-apply: the last deployment
-    // confirmed decides. One that does not run a kept node on Xray has it
-    // on auto; with none confirmed nothing is claimed.
+    // confirmed decides. Samples are only kept when the final deployment
+    // still runs that node on the measured backend (and for mihomo samples,
+    // on the same deployment row); otherwise stale samples are discarded.
     final last = serving();
+    bool sameNodeConfig(Deployment a, Deployment b, int id) =>
+        a.configKeyByNodeId[id] == b.configKeyByNodeId[id];
     for (final MapEntry(key: name, value: d) in kept.entries) {
       final node = cands[name]!;
-      if (last != null && last.xrayNodeIds.contains(node.id)) {
+      if (last != null && last.xrayNodeIds.contains(node.id) && sameNodeConfig(trial!, last, node.id)) {
         onXray[name] = d;
       } else {
         await setEngine(node.id, engineAuto);
-        if (last == null) unknown.add(name);
+        if (last == null) {
+          unknown.add(name);
+        } else {
+          stale.add(name);
+        }
       }
     }
-    return (onXray: onXray, onMihomo: onMihomo, unknown: unknown);
+    for (final MapEntry(key: name, value: d) in mihomoTried.entries) {
+      final node = cands[name]!;
+      if (last == null) {
+        unknown.add(name);
+      } else if (last.rowId == trial!.rowId &&
+          !last.xrayNodeIds.contains(node.id) &&
+          sameNodeConfig(trial, last, node.id)) {
+        onMihomo[name] = d;
+      } else {
+        stale.add(name);
+      }
+    }
+    if (last == null) {
+      for (final (name, _) in reverted) {
+        unknown.add(name);
+      }
+    }
+    return (onXray: onXray, onMihomo: onMihomo, unknown: unknown, stale: stale);
   } catch (e, st) {
     // Back to the auto engine, and the core on that only when a deploy here
     // may have changed what runs (the one from before is not known to
