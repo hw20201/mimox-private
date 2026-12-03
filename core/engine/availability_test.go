@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/seweratian/mimox/core/xrayplug"
+	"github.com/seweratian/mimox/core/xrayplug/xraytest"
 )
 
 const mihomoOnly = `mixed-port: 0
@@ -134,5 +135,42 @@ func TestPluginProbe(t *testing.T) {
 	bin := xrayBin(t) // the real binary from here on
 	if err := ValidateWithXray(dir, bin, []byte(pluginProbe)); err != nil {
 		t.Fatalf("probe with the plugin: %v", err)
+	}
+}
+
+func TestPluginVersionProbeCodes(t *testing.T) {
+	dir := t.TempDir()
+
+	// Compatible plugin: probe and real config both pass.
+	okBin := xraytest.Bin(t, "version-ok")
+	if err := ValidateWithXray(dir, okBin, []byte(pluginProbe)); err != nil {
+		t.Fatalf("compatible probe = %v, want nil", err)
+	}
+	if err := ValidateWithXray(dir, okBin, []byte(withXray)); err != nil {
+		t.Fatalf("compatible config = %v, want nil", err)
+	}
+
+	// Incompatible plugin: probe and real config both fail closed with CodePluginIncompatible + version.
+	oldBin := xraytest.Bin(t, "version-old")
+	for name, cfg := range map[string]string{"probe": pluginProbe, "config": withXray} {
+		err := ValidateWithXray(dir, oldBin, []byte(cfg))
+		var ce *CodedError
+		if !errors.As(err, &ce) || ce.Code != CodePluginIncompatible || ce.Resource != "1.8.24" {
+			t.Fatalf("incompatible %s = %v, want CodePluginIncompatible(1.8.24)", name, err)
+		}
+		if !strings.HasPrefix(err.Error(), "["+CodePluginIncompatible+" 1.8.24] ") {
+			t.Fatalf("incompatible %s text = %q", name, err.Error())
+		}
+	}
+
+	// Unknown version plugin: probe signals CodePluginVersionUnknown (warning), real config passes (compat path).
+	unkBin := xraytest.Bin(t, "version-garbage")
+	err := ValidateWithXray(dir, unkBin, []byte(pluginProbe))
+	var ce *CodedError
+	if !errors.As(err, &ce) || ce.Code != CodePluginVersionUnknown {
+		t.Fatalf("unknown probe = %v, want CodePluginVersionUnknown", err)
+	}
+	if err := ValidateWithXray(dir, unkBin, []byte(withXray)); err != nil {
+		t.Fatalf("unknown real config compatibility path failed: %v", err)
 	}
 }

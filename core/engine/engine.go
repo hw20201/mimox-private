@@ -203,9 +203,11 @@ func applyXray(opts Options, configYAML []byte) error {
 // Failure codes the app turns into a diagnosis (lib/domain/engine_capability.dart).
 // They are stable: a code keeps its meaning across versions.
 const (
-	CodePluginMissing   = "plugin_missing"
-	CodePortUnavailable = "local_port_unavailable"
-	CodeOutboundInvalid = "outbound_invalid"
+	CodePluginMissing        = "plugin_missing"
+	CodePluginIncompatible   = "plugin_incompatible"
+	CodePluginVersionUnknown = "plugin_version_unknown"
+	CodePortUnavailable      = "local_port_unavailable"
+	CodeOutboundInvalid      = "outbound_invalid"
 )
 
 // CodedError carries a failure code across the desktop CLI and the Android
@@ -230,9 +232,14 @@ func (e *CodedError) Unwrap() error { return e.Err }
 // coded gives err the code of the first known failure it carries, if any.
 func coded(err error) error {
 	var port *xrayplug.PortUnavailableError
+	var incompat *xrayplug.VersionIncompatibleError
 	switch {
 	case errors.Is(err, xrayplug.ErrNoBinary):
 		return &CodedError{Code: CodePluginMissing, Err: err}
+	case errors.As(err, &incompat):
+		return &CodedError{Code: CodePluginIncompatible, Resource: incompat.Found, Err: err}
+	case errors.Is(err, xrayplug.ErrPluginVersionUnknown):
+		return &CodedError{Code: CodePluginVersionUnknown, Err: err}
 	case errors.As(err, &port):
 		return &CodedError{Code: CodePortUnavailable, Resource: port.Addr, Err: err}
 	case errors.Is(err, xrayplug.ErrOutboundInvalid):

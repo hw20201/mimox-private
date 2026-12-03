@@ -81,6 +81,22 @@ class ApplyOutcome {
   final List<String> warnings;
 }
 
+/// Result of probing the installed Xray plugin (M2-5).
+enum XrayPluginStatus {
+  /// Plugin exists and reported a version within the supported range.
+  compatible,
+
+  /// Plugin binary is not installed.
+  missing,
+
+  /// Plugin exists but reported a version outside the supported range.
+  incompatible,
+
+  /// Plugin exists and passed the probe config check, but its version could
+  /// not be identified (legacy/custom plugin: runs in compatibility mode).
+  unknown,
+}
+
 /// Turns a profile into a running config as one transaction (SPEC §3.9):
 /// candidate → static check → core check → apply → health check → commit,
 /// otherwise put back the deployment that was serving before (M1-WIN-01).
@@ -118,12 +134,35 @@ class ConfigApplier {
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
 
-  /// M2-ENG-01: whether the core finds the Xray plugin, as it last said;
-  /// null until a deployment with Xray nodes asked ([build] `askPlugin`).
-  /// While false, builds place no node on Xray and the auto engine does not
-  /// move nodes there.
-  bool? xrayPluginFound;
+  /// M2-ENG-01 / M2-5: Xray plugin availability and version handshake status,
+  /// as the core last reported; null until a deployment with Xray nodes asked
+  /// ([build] `askPlugin`).
+  XrayPluginStatus? xrayPluginStatus;
+
+  /// Version string reported by the plugin when known (e.g. when incompatible).
+  String? xrayPluginVersion;
+
+  bool? get xrayPluginFound => switch (xrayPluginStatus) {
+        null => null,
+        XrayPluginStatus.compatible || XrayPluginStatus.unknown => true,
+        XrayPluginStatus.missing || XrayPluginStatus.incompatible => false,
+      };
+  set xrayPluginFound(bool? v) {
+    xrayPluginStatus = switch (v) {
+      null => null,
+      true => XrayPluginStatus.compatible,
+      false => XrayPluginStatus.missing,
+    };
+    if (v != false) xrayPluginVersion = null;
+  }
+
+  /// True when Xray cannot be used (either missing or incompatible version):
+  /// auto-engine nodes fall back to mihomo and auto-engine does not retry Xray.
   bool get xrayPluginMissing => xrayPluginFound == false;
+
+  EngineIssueCode get _xrayPluginIssue => xrayPluginStatus == XrayPluginStatus.incompatible
+      ? EngineIssueCode.pluginIncompatible
+      : EngineIssueCode.pluginMissing;
 
   /// M2-PLAN-01: every build also compiles a frozen copy of its input,
   /// replaying the scripts' recorded output, and compares the plans
@@ -150,12 +189,19 @@ class ConfigApplier {
 
   AppDb get db => repo.db;
 
-  /// Asks the core about the plugin with [xrayPluginProbe]: null when its
-  /// answer is about something else (asked again next time).
-  Future<bool?> _pluginFound() async {
+  /// Asks the core about the plugin with [xrayPluginProbe] (existence +
+  /// version handshake): null when its answer is about something else (asked
+  /// again next time).
+  Future<(XrayPluginStatus, String?)?> _probePlugin() async {
     final err = await core.validate(xrayPluginProbe);
-    if (err == null) return true;
-    return CoreFailure.parse(err)?.code == EngineIssueCode.pluginMissing ? false : null;
+    if (err == null) return (XrayPluginStatus.compatible, null);
+    final f = CoreFailure.parse(err);
+    return switch (f?.code) {
+      EngineIssueCode.pluginMissing => (XrayPluginStatus.missing, null),
+      EngineIssueCode.pluginIncompatible => (XrayPluginStatus.incompatible, f?.resource),
+      EngineIssueCode.pluginVersionUnknown => (XrayPluginStatus.unknown, null),
+      _ => null,
+    };
   }
 
   /// The core's coded failure as a diagnosis. Every code the core reports so
@@ -222,13 +268,22 @@ class ConfigApplier {
       final failure = CoreFailure.parse(invalid);
       final issue = _coreIssue(failure, EngineStage.preflight, gen);
       xrayPorts.discardCandidate(xrayBindings.keys);
-      // The plugin was found and is gone now: this attempt fails by name,
-      // the next one is built without it.
-      if (failure?.code == EngineIssueCode.pluginMissing) xrayPluginFound = false;
+      // The plugin was found and is gone or incompatible now: this attempt
+      // fails by name, the next one is built without it.
+      if (failure?.code == EngineIssueCode.pluginMissing) {
+        xrayPluginStatus = XrayPluginStatus.missing;
+        xrayPluginVersion = null;
+      } else if (failure?.code == EngineIssueCode.pluginIncompatible) {
+        xrayPluginStatus = XrayPluginStatus.incompatible;
+        xrayPluginVersion = failure?.resource;
+      }
       return ApplyOutcome.fail(tr('内核检查'), invalid,
           gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: issue);
     }
-    if (gen.xrayNodeIds.isNotEmpty) xrayPluginFound = true;
+    if (gen.xrayNodeIds.isNotEmpty && xrayPluginStatus != XrayPluginStatus.unknown) {
+      xrayPluginStatus = XrayPluginStatus.compatible;
+      xrayPluginVersion = null;
+    }
 
     // record the candidate
     final rel = 'applied/${DateTime.now().millisecondsSinceEpoch}.yaml';
@@ -431,14 +486,34 @@ class ConfigApplier {
       bool persistOrphans = false,
       bool compare = true,
       bool askPlugin = false}) async {
-    var input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: !xrayPluginMissing);
-    if (askPlugin && xrayPluginFound == null && input.nodes.any((n) => n.xray != null)) {
-      // M2-ENG-01: asked before anything below runs (scripts included), so a
-      // missing plugin costs one more input, never a second script run.
-      // Without it auto-engine nodes run on mihomo; a node only Xray runs,
-      // or one the user locked to Xray, is refused by name.
-      xrayPluginFound = await _pluginFound();
-      if (xrayPluginMissing) input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: false);
+    var input = await repo.buildGenInput(
+      profileId,
+      managed: managed,
+      xrayPlugin: !xrayPluginMissing,
+      pluginIssue: _xrayPluginIssue,
+      pluginVersion: xrayPluginVersion,
+    );
+    var hadXrayCandidates = input.nodes.any((n) => n.xray != null);
+    if (askPlugin && xrayPluginStatus == null && hadXrayCandidates) {
+      // M2-ENG-01 / M2-5: asked before anything below runs (scripts included),
+      // so a missing or incompatible plugin costs one more input, never a
+      // second script run. Without a compatible plugin auto-engine nodes run
+      // on mihomo; a node only Xray runs, or one locked to Xray, is refused
+      // by name. An unknown-version plugin keeps the compatibility path.
+      final probed = await _probePlugin();
+      if (probed != null) {
+        xrayPluginStatus = probed.$1;
+        xrayPluginVersion = probed.$2;
+      }
+      if (xrayPluginMissing) {
+        input = await repo.buildGenInput(
+          profileId,
+          managed: managed,
+          xrayPlugin: false,
+          pluginIssue: _xrayPluginIssue,
+          pluginVersion: xrayPluginVersion,
+        );
+      }
     }
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
@@ -504,7 +579,13 @@ class ConfigApplier {
     }
 
     final gen = generateConfig(input, xrayEndpoints: xray);
-    final warnings = [for (final w in gen.warnings) '$w'];
+    final warnings = [
+      for (final w in gen.warnings) '$w',
+      if (xrayPluginStatus == XrayPluginStatus.unknown && input.nodes.any((n) => n.xray != null))
+        tr('无法识别 Xray 插件版本，已按兼容模式运行；如遇节点异常请更新 Xray 插件'),
+      if (xrayPluginStatus == XrayPluginStatus.incompatible && hadXrayCandidates && gen.ok)
+        tr('Xray 插件版本（{0}）不兼容，自动节点已回退到 mihomo 运行', [xrayPluginVersion ?? '?']),
+    ];
     if (persistOrphans) {
       if (gen.orphanedAdditionIds.isNotEmpty) {
         await (db.update(db.groupAdditions)..where((a) => a.id.isIn(gen.orphanedAdditionIds)))

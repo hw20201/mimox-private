@@ -302,6 +302,56 @@ void main() {
     });
   });
 
+  group('M2-5: Xray plugin version handshake', () {
+    test('incompatible plugin: Xray-only node refused with version hint, A keeps serving', () async {
+      final [k] = await library([xrayOnly(vlessKcp)]);
+      await serveA();
+      core.pluginProbeAnswer =
+          '[plugin_incompatible 1.8.24] xray plugin: xray plugin version is incompatible: found 1.8.24, requires >=25.1.1 <27.0.0';
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(applier.xrayPluginStatus, XrayPluginStatus.incompatible);
+      expect(applier.xrayPluginVersion, '1.8.24');
+      expect(applier.xrayPluginMissing, isTrue);
+      final issue = out.issues.single;
+      expect(issue.code, EngineIssueCode.pluginIncompatible);
+      expect(issue.resource, '1.8.24');
+      expect(issue.nodeId, k);
+      expect(issue.describe('K-kcp'), allOf(contains('K-kcp'), contains('1.8.24'), contains('不兼容')));
+      expect(issue.action, contains('更新带兼容 Xray 插件的版本'));
+      expect(tagOf(core.loaded!), 'A', reason: 'A keeps serving when candidate is refused');
+    });
+
+    test('incompatible plugin: auto dual-engine node falls back to mihomo with version warning', () async {
+      final [x] = await library([dual(vlessXhttp)]);
+      await serveA();
+      core.pluginProbeAnswer =
+          '[plugin_incompatible 1.8.24] xray plugin: xray plugin version is incompatible: found 1.8.24, requires >=25.1.1 <27.0.0';
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isTrue, reason: '${out.error}');
+      expect(applier.serving!.xrayNodeIds, isNot(contains(x)), reason: 'auto XHTTP falls back to mihomo');
+      expect(out.warnings, anyElement(allOf(contains('1.8.24'), contains('不兼容'))));
+    });
+
+    test('unknown plugin version: runs Xray in compatibility path with version warning and keeps config preflight',
+        () async {
+      final [k] = await library([xrayOnly(vlessKcp)]);
+      await serveA();
+      core.pluginProbeAnswer = '[plugin_version_unknown] xray plugin: xray plugin version could not be determined';
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isTrue, reason: 'legacy/unversioned plugin keeps compatibility path: ${out.error}');
+      expect(applier.xrayPluginStatus, XrayPluginStatus.unknown);
+      expect(applier.xrayPluginMissing, isFalse);
+      expect(applier.serving!.xrayNodeIds, contains(k));
+      expect(out.warnings, anyElement(allOf(contains('无法识别 Xray 插件版本'), contains('兼容模式'))));
+      expect(core.checked.length, greaterThanOrEqualTo(2),
+          reason: 'plugin probe ran AND real config preflight still ran');
+    });
+  });
+
   group('DATA-05: the plugin cannot listen on its port', () {
     Future<(int, int)> xrayNodeWithPort() async {
       final [k] = await library([xrayOnly(vlessKcp)]);

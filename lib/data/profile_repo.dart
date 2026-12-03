@@ -748,10 +748,16 @@ class ProfileRepo {
   /// where it can run regardless of the user's choice: the content check of
   /// a subscription refresh asks whether the new data is usable, and an
   /// engine the user locked is a deployment question.
-  gen.GenNode _genNode(Node n, {required bool xrayPlugin, required bool engineChoice}) {
+  gen.GenNode _genNode(
+    Node n, {
+    required bool xrayPlugin,
+    required bool engineChoice,
+    EngineIssueCode pluginIssue = EngineIssueCode.pluginMissing,
+    String? pluginVersion,
+  }) {
     // Decoded once: the engine decision and the spec read the same values.
     final c = capabilityOf(engineChoice ? n : n.copyWith(engine: engineAuto));
-    final run = decideEngine(c, xrayPlugin: xrayPlugin);
+    final run = decideEngine(c, xrayPlugin: xrayPlugin, pluginIssue: pluginIssue, pluginVersion: pluginVersion);
     return gen.GenNode(
       id: n.id,
       spec: specFrom(n, c),
@@ -780,12 +786,19 @@ class ProfileRepo {
   Future<gen.GenInput> buildGenInput(int profileId,
       {gen.ManagedSettings managed = const gen.ManagedSettings(),
       bool xrayPlugin = true,
-      bool engineChoice = true}) async {
+      bool engineChoice = true,
+      EngineIssueCode pluginIssue = EngineIssueCode.pluginMissing,
+      String? pluginVersion}) async {
     // One GenNode per node for this compile: the chain search, the node list
     // and the borrowed / template groups share it.
     final built = <int, gen.GenNode>{};
-    gen.GenNode genNode(Node n) =>
-        built[n.id] ??= _genNode(n, xrayPlugin: xrayPlugin, engineChoice: engineChoice);
+    gen.GenNode genNode(Node n) => built[n.id] ??= _genNode(
+          n,
+          xrayPlugin: xrayPlugin,
+          engineChoice: engineChoice,
+          pluginIssue: pluginIssue,
+          pluginVersion: pluginVersion,
+        );
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     var own = await (db.select(db.nodes)
           ..where((n) => n.ownerProfile.equals(profileId))
@@ -1419,7 +1432,13 @@ ProxyMap specFrom(Node n, NodeCapability c) => switch (c.mihomoSpec) {
     };
 
 /// Where the stored node [n] runs ([decideEngine]).
-EngineRun engineRun(Node n, {bool xrayPlugin = true}) => decideEngine(capabilityOf(n), xrayPlugin: xrayPlugin);
+EngineRun engineRun(
+  Node n, {
+  bool xrayPlugin = true,
+  EngineIssueCode pluginIssue = EngineIssueCode.pluginMissing,
+  String? pluginVersion,
+}) =>
+    decideEngine(capabilityOf(n), xrayPlugin: xrayPlugin, pluginIssue: pluginIssue, pluginVersion: pluginVersion);
 
 /// True when [n] currently has a valid Xray outbound (including after any user edits).
 bool canRunOnXray(Node n) => xrayForEdits(capabilityOf(n)) != null;
