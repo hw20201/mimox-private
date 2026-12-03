@@ -30,6 +30,7 @@ class Deployment {
     required this.contentHash,
     required this.yaml,
     this.nameByNodeId = const {},
+    this.mixedPort,
   });
 
   /// `applied_configs.id` of the row recorded for this load.
@@ -41,6 +42,11 @@ class Deployment {
   /// Node id → generated proxy name in [yaml], to compare the stored
   /// choices (by node id) with what the core selects (by name).
   final Map<int, String> nameByNodeId;
+
+  /// The app's proxy port this deployment listens on and was checked on
+  /// (desktop; null on Android, which serves through the VPN). A restore of
+  /// it is checked there, whatever the settings say now.
+  final int? mixedPort;
 
   @override
   String toString() => 'Deployment(row $rowId, profile $profileId)';
@@ -113,6 +119,10 @@ enum DeployPhase {
 
   /// Cold start failed and the core was stopped; nothing serves.
   stopped,
+
+  /// Cold start failed and stopping the core failed or its exit was not
+  /// confirmed: what runs is unknown.
+  stopUnconfirmed,
 }
 
 /// One deployment attempt and the evidence it collected.
@@ -150,6 +160,10 @@ class DeployAttempt {
   /// kept so the record can be retried.
   String? failedRowStatus;
   String? failedRowError;
+
+  /// Why the core could not be confirmed stopped after a failed cold start
+  /// (reported with the start's own error, never in its place).
+  String? cleanupError;
 
   /// The core was (possibly) changed by this attempt.
   bool get coreTouched => phase != DeployPhase.prepared;
