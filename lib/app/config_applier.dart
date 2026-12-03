@@ -963,15 +963,14 @@ class ConfigApplier {
   }
 
   /// Within 5 s overall (each request too: a connected request waiting for
-  /// its answer used to be able to run past it): the controller answers,
-  /// confirms the active mixed-port listener when supported, and on desktop
-  /// the proxy port accepts connections (review 0.7.5 #7, M2-4).
+  /// its answer used to be able to run past it): the controller answers
+  /// and, on desktop, the proxy port accepts connections (the core already
+  /// proved mixed-port ownership on Start/Reload; review 0.7.5 #7, M2-4).
   /// Returns null when healthy, otherwise the failure reason.
   Future<String?> _healthy(MihomoApi api, {int? mixedPort}) async {
     final deadline = DateTime.now().add(const Duration(seconds: 5));
     Duration left() => deadline.difference(DateTime.now());
     var controller = false;
-    String? portErr;
     while (left() > Duration.zero) {
       try {
         if (!controller) {
@@ -979,13 +978,6 @@ class ConfigApplier {
           controller = true;
         }
         if (mixedPort != null) {
-          final reported = await api.mixedPort().timeout(left());
-          if (reported != null && reported != mixedPort) {
-            portErr = '[local_port_unavailable 127.0.0.1:$mixedPort] mihomo mixed-port 127.0.0.1:$mixedPort is not bound (reported=$reported)';
-            if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
-            continue;
-          }
-          portErr = null;
           final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
           s.destroy();
         }
@@ -994,7 +986,7 @@ class ConfigApplier {
         if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
       }
     }
-    return portErr ?? tr('内核启动后 5 秒内没有响应');
+    return tr('内核启动后 5 秒内没有响应');
   }
 
   /// The stored choice of each group as {group: member name}, for the

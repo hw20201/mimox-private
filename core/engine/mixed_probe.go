@@ -7,13 +7,74 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/metacubex/mihomo/adapter/inbound"
+	"github.com/metacubex/mihomo/config"
+	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/listener"
-	"github.com/metacubex/mihomo/log"
+	"github.com/metacubex/mihomo/tunnel"
 )
 
 const mixedProbeTimeout = 2 * time.Second
+
+type mixedProbe struct {
+	port    uint16
+	srcPort uint16
+	hit     chan struct{}
+}
+
+// activeMixedProbe holds the single in-flight ownership probe (serialized by
+// engine.mu). Lock-free atomic pointer: no global channel subscription, no
+// blocking cleanup on shutdown or timeout.
+var activeMixedProbe atomic.Pointer[mixedProbe]
+
+// mixedProbeTunnel wraps tunnel.Tunnel solely for the default mixed listener.
+// Every normal connection delegates directly to tunnel.Tunnel; only an active
+// ownership probe matching our exact ephemeral SrcPort, InPort, and invalid
+// target (:0) is intercepted, signalled non-blockingly, and closed immediately.
+type mixedProbeTunnel struct{}
+
+func (mixedProbeTunnel) HandleTCPConn(conn net.Conn, metadata *C.Metadata) {
+	if p := activeMixedProbe.Load(); p != nil &&
+		metadata != nil &&
+		!metadata.Valid() &&
+		metadata.InName == "DEFAULT-MIXED" &&
+		metadata.InPort == p.port &&
+		metadata.SrcPort == p.srcPort {
+		select {
+		case p.hit <- struct{}{}:
+		default:
+		}
+		_ = conn.Close()
+		return
+	}
+	tunnel.Tunnel.HandleTCPConn(conn, metadata)
+}
+
+func (mixedProbeTunnel) HandleUDPPacket(packet C.UDPPacket, metadata *C.Metadata) {
+	tunnel.Tunnel.HandleUDPPacket(packet, metadata)
+}
+
+func (mixedProbeTunnel) NatTable() C.NatTable {
+	return tunnel.Tunnel.NatTable()
+}
+
+// bindManagedMixedListener installs mihomo's default mixed listener using
+// mixedProbeTunnel before ApplyConfig runs; ApplyConfig's ReCreateMixed sees
+// the matching address already bound and keeps this listener intact.
+func bindManagedMixedListener(cfg *config.Config) {
+	if cfg.General.MixedPort <= 0 {
+		return
+	}
+	listener.SetAllowLan(cfg.General.AllowLan)
+	inbound.SetSkipAuthPrefixes(cfg.General.SkipAuthPrefixes)
+	inbound.SetAllowedIPs(cfg.General.LanAllowedIPs)
+	inbound.SetDisAllowedIPs(cfg.General.LanDisAllowedIPs)
+	listener.SetBindAddress(cfg.General.BindAddress)
+	listener.ReCreateMixed(cfg.General.MixedPort, mixedProbeTunnel{})
+}
 
 func portUnavailableError(port int, err error) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
@@ -48,17 +109,11 @@ func verifyMixedPort(port int, auth []string) error {
 	return nil
 }
 
-// probeMixedPortOwner dials 127.0.0.1:port, sends an HTTP CONNECT with an
-// empty host (:0) so mihomo's tunnel rejects the metadata immediately before
-// DNS/rules/outbounds, and waits for THIS process's own log subscription to
-// report that exact kernel-assigned ephemeral SrcPort on DEFAULT-MIXED:port.
-// Because log.Warnln publishes to log.Subscribe() regardless of log-level
-// (even silent), and no other OS process can observe our ephemeral SrcPort
-// inside our process's log stream, this unforgeably proves local ownership.
+// probeMixedPortOwner dials 127.0.0.1:port, registers the kernel-assigned
+// ephemeral SrcPort in activeMixedProbe, sends an HTTP CONNECT (:0) request,
+// verifies the HTTP 200 proxy reply, and waits for mixedProbeTunnel to signal
+// receipt of that exact connection in-process.
 func probeMixedPortOwner(port int, auth []string) error {
-	sub := log.Subscribe()
-	defer log.UnSubscribe(sub)
-
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	conn, err := net.DialTimeout("tcp", addr, mixedProbeTimeout)
 	if err != nil {
@@ -71,6 +126,14 @@ func probeMixedPortOwner(port int, auth []string) error {
 	if !ok {
 		return errors.New("probe local address is not TCP")
 	}
+
+	probe := &mixedProbe{
+		port:    uint16(port),
+		srcPort: uint16(localAddr.Port),
+		hit:     make(chan struct{}, 1),
+	}
+	activeMixedProbe.Store(probe)
+	defer activeMixedProbe.Store(nil)
 
 	var req strings.Builder
 	req.WriteString("CONNECT :0 HTTP/1.1\r\nHost: :0\r\n")
@@ -92,26 +155,12 @@ func probeMixedPortOwner(port int, auth []string) error {
 		return fmt.Errorf("unexpected probe response: %q", strings.TrimSpace(statusLine))
 	}
 
-	wantSrc := fmt.Sprintf("SrcPort:%#v", uint16(localAddr.Port))
-	wantIn := fmt.Sprintf("InPort:%#v", uint16(port))
-	const wantName = `InName:"DEFAULT-MIXED"`
-
 	timer := time.NewTimer(mixedProbeTimeout)
 	defer timer.Stop()
-	for {
-		select {
-		case ev, ok := <-sub:
-			if !ok {
-				return errors.New("log stream closed before ownership confirmed")
-			}
-			if strings.Contains(ev.Payload, "[Metadata] not valid:") &&
-				strings.Contains(ev.Payload, wantSrc) &&
-				strings.Contains(ev.Payload, wantIn) &&
-				strings.Contains(ev.Payload, wantName) {
-				return nil
-			}
-		case <-timer.C:
-			return errors.New("listener did not match this core instance")
-		}
+	select {
+	case <-probe.hit:
+		return nil
+	case <-timer.C:
+		return errors.New("listener did not match this core instance")
 	}
 }

@@ -111,6 +111,7 @@ func Start(opts Options, configYAML []byte) error {
 	wgs := installWireGuardDualStack(cfg, configYAML)
 	applyManaged(cfg, opts)
 	applySelections(cfg, sel)
+	bindManagedMixedListener(cfg)
 	hub.ApplyConfig(cfg)
 	applySelections(cfg, sel)
 	if cfg.General.MixedPort > 0 {
@@ -174,6 +175,7 @@ func Reload(configYAML []byte) error {
 	}
 	wgs := installWireGuardDualStack(cfg, configYAML)
 	applySelections(cfg, sel)
+	bindManagedMixedListener(cfg)
 	// Keep the managed controller servers running instead of tearing down and
 	// recreating them asynchronously on every reload.
 	executor.ApplyConfig(cfg, true)
