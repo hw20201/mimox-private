@@ -240,9 +240,9 @@ class AppState extends ChangeNotifier {
       // The core died or stopped: never leave the system proxy or TUN pointing at it.
       if (!core.isRunning) {
         if (_sysProxyTouched || _sysProxyUnsure != null) {
-          unawaited(_hostWrite('coreExited', () => _syncSystemProxy(release: true), now: true));
+          unawaited(_releaseNow('coreExited', () => _syncSystemProxy(release: true)));
         }
-        if (tunStatus.running || tunStatus.proxify) unawaited(_hostWrite('coreExited', _stopTun, now: true));
+        if (tunStatus.running || tunStatus.proxify) unawaited(_releaseNow('coreExited', _stopTun));
       }
     }
     notifyListeners();
@@ -452,10 +452,12 @@ class AppState extends ChangeNotifier {
         await _observeSystemProxyNow();
       }));
 
+  /// The switch in settings, written in the session's queue: by whichever
+  /// of the old path and the host owns the session at its turn.
   Future<void> setSystemProxy(bool on) async {
     if (sessionHostForeign != null) return _report(StateError(_foreignMessage));
     settings.systemProxy = on;
-    await _hostWrite('systemProxySwitch', _syncSystemProxy);
+    await _guard(_syncSystemProxy, label: 'systemProxySwitch');
   }
 
   /// App exit: what runs now ends first and nothing queued starts; then the
@@ -725,16 +727,12 @@ class AppState extends ChangeNotifier {
   var _restoring = false;
   String get _restoredMessage => tr('资料已经恢复，恢复前点下的这个操作没有执行');
 
-  /// Writes outside [_guard] (the switch in settings, the core exiting): in
-  /// the host's loop while it owns the session; [now] for the releases that
-  /// cannot wait for its queue.
-  Future<void> _hostWrite(String label, Future<void> Function() body, {bool now = false}) {
-    if (!now && (_closing || _disposed)) return Future<void>.value();
+  /// The releases after the core exited, which cannot wait for a queue:
+  /// the host's emergency while it owns the session, otherwise at once.
+  Future<void> _releaseNow(String label, Future<void> Function() body) {
     final h = _host;
     if (h == null || h.gone) return body();
-    if (now) return h.emergency(label, body);
-    if (_handingBack case final b?) return b.then((_) => _hostWrite(label, body));
-    return h.runInternal(label, body).catchError(_report);
+    return h.emergency(label, body);
   }
 
   /// Runs the SPEC §3.9 transaction for the active profile: starts the core
