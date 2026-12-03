@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../app/demo.dart';
+import '../l10n/l10n.dart';
 import 'core_controller.dart';
 import 'mihomo_api.dart';
 
@@ -134,11 +135,19 @@ class DesktopCore extends CoreController {
     _replies.clear();
     // Closing stdin is the graceful stop signal (see cmd/mimox-core).
     await p.stdin.close();
-    final code = await p.exitCode.timeout(const Duration(seconds: 5), onTimeout: () {
+    var code = await p.exitCode.timeout(const Duration(seconds: 5), onTimeout: () => -1);
+    if (code == -1) {
+      // Killed: stopped only once the process is seen to exit.
       p.kill();
-      return -1;
-    });
-    _emit(code == 0 || code == -1 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'exit $code'));
+      code = await p.exitCode.timeout(const Duration(seconds: 3), onTimeout: () => -1);
+      if (code == -1) {
+        final why = tr('内核没有确认退出');
+        _emit(CoreStatus(CoreState.error, error: why));
+        throw StateError(why);
+      }
+      code = 0; // the exit of a kill: stopped as asked
+    }
+    _emit(code == 0 ? CoreStatus.idle : CoreStatus(CoreState.error, error: 'exit $code'));
   }
 
   @override

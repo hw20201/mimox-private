@@ -119,6 +119,10 @@ enum DeployPhase {
 
   /// Cold start failed and the core was stopped; nothing serves.
   stopped,
+
+  /// Cold start failed and stopping the core failed or its exit was not
+  /// confirmed: what runs is unknown.
+  stopUnconfirmed,
 }
 
 /// One deployment attempt and the evidence it collected.
@@ -156,6 +160,10 @@ class DeployAttempt {
   /// kept so the record can be retried.
   String? failedRowStatus;
   String? failedRowError;
+
+  /// Why the core could not be confirmed stopped after a failed cold start
+  /// (reported with the start's own error, never in its place).
+  String? cleanupError;
 
   /// The core was (possibly) changed by this attempt.
   bool get coreTouched => phase != DeployPhase.prepared;

@@ -1457,4 +1457,8 @@ const en = <String, String>{
   'Windows 系统代理': 'Windows system proxy',
   '无法读取': 'Cannot be read',
   '由其他程序设置': 'Set by another program',
+  // ---- M1/M2 final audit
+  '内核没有确认退出': 'The core did not confirm that it exited',
+  '停止内核失败：{0}': 'Stopping the core failed: {0}',
+  '清理：{0}': 'Cleanup: {0}',
 };

@@ -24,10 +24,15 @@ class ApplyOutcome {
       : ok = true,
         layer = null,
         error = null,
-        recovery = null;
+        recovery = null,
+        cleanupError = null;
   ApplyOutcome.fail(this.layer, this.error,
-      {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.recovery})
+      {this.gen, this.warnings = const [], this.scriptLogs = const {}, this.recovery, this.cleanupError})
       : ok = false;
+
+  /// A failed cold start whose core could not be confirmed stopped: why
+  /// (next to [error], the start's own failure).
+  final String? cleanupError;
 
   /// Set when a hot reload failed and the previous deployment had to be put
   /// back (runtime contract R1): whether that worked, and why not.
@@ -222,15 +227,18 @@ class ConfigApplier {
         attempt.recovery = const RecoveryResult.noEvidence();
       } else {
         // Cold start failed: never leave the new core running or load any
-        // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态").
-        try {
-          if (core.isRunning) await core.stop();
-        } catch (_) {}
+        // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态"). Stopped is
+        // recorded only once the core is.
         _serving = null;
-        attempt.phase = DeployPhase.stopped;
+        attempt.cleanupError = await _stopAfterFailedStart();
+        attempt.phase = attempt.cleanupError == null ? DeployPhase.stopped : DeployPhase.stopUnconfirmed;
       }
       return ApplyOutcome.fail(tr('应用'), err,
-          gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery);
+          gen: gen,
+          warnings: warnings,
+          scriptLogs: logs,
+          recovery: attempt.recovery,
+          cleanupError: attempt.cleanupError);
     }
     // The new config is already live and committed above (with x-mimox-select
     // applied inside the core). Synchronizing remaining selections via REST is
@@ -585,20 +593,30 @@ class ConfigApplier {
 
   Future<String?> _startAndWait(StartRequest req) async {
     final done = Completer<String?>();
-    late final StreamSubscription<CoreStatus> sub;
-    sub = core.status.listen((s) {
+    final sub = core.status.listen((s) {
       if (done.isCompleted) return;
       if (s.state == CoreState.running) done.complete(null);
       if (s.state == CoreState.error) done.complete(s.error ?? tr('内核启动失败'));
     });
-    final granted = await core.start(req);
-    if (!granted) {
+    try {
+      if (!await core.start(req)) return tr('没有获得 VPN 权限');
+      return await done.future.timeout(const Duration(seconds: 20), onTimeout: () => tr('内核启动超时'));
+    } finally {
       await sub.cancel();
-      return tr('没有获得 VPN 权限');
     }
-    final r = await done.future.timeout(const Duration(seconds: 20), onTimeout: () => tr('内核启动超时'));
-    await sub.cancel();
-    return r;
+  }
+
+  /// Stops whatever a failed cold start may have brought up: always, since
+  /// a start given up on (timed out, refused late) can still be coming up
+  /// while [CoreController.isRunning] is false. Null once the core is
+  /// confirmed off; otherwise why it is not.
+  Future<String?> _stopAfterFailedStart() async {
+    try {
+      await core.stop();
+    } catch (e) {
+      return tr('停止内核失败：{0}', ['$e']);
+    }
+    return core.isRunning ? tr('内核没有确认退出') : null;
   }
 
   /// Within 5 s overall (each request too: a connected request waiting for
