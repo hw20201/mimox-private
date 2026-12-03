@@ -472,7 +472,11 @@ class AppState extends ChangeNotifier {
       if (core.isRunning || core.exitUnconfirmed) await core.stop().catchError((Object e) => lastError = '$e');
     }
 
-    if (_host case final h? when !h.gone) return h.close(last: release);
+    // A hand-back already being recorded ends first; when it gave the
+    // session back, the old path releases.
+    if (_host case final h? when !h.gone) {
+      if (await h.close(last: release)) return;
+    }
     await _guardTail;
     await release();
   }
@@ -575,7 +579,10 @@ class AppState extends ChangeNotifier {
     }
     final done = Completer<bool>();
     // In the old queue: nothing of the old path runs while the host opens.
+    // Whether a host already serves is decided at this turn: an enable
+    // queued behind another one uses the host that one opened.
     final run = _guardTail.then((_) async {
+      if (_host case final h? when h.accepting) return done.complete(true);
       try {
         final h = await SessionHost.open(dataDir, _HostExecutor(this), lock: lock);
         _host = h;
@@ -686,6 +693,11 @@ class AppState extends ChangeNotifier {
   /// profile data of [epoch] (now, by default): it does not run once they
   /// were restored.
   Future<void> _command(HostCommand c, Map<String, Object?> payload, Future<void> Function() body, {int? epoch}) {
+    // Made on the data the window shows while they are being replaced.
+    if (_restoring) {
+      _report(StateError(tr('正在恢复资料，这个操作没有执行')));
+      return Future<void>.value();
+    }
     final at = epoch ?? _dataEpoch;
     Future<void> current() async {
       if (at != _dataEpoch) throw StateError(_restoredMessage);
@@ -697,6 +709,9 @@ class AppState extends ChangeNotifier {
 
   /// Restores of the profile data, counted ([_command]).
   var _dataEpoch = 0;
+
+  /// Set while [restore] replaces the profile data.
+  var _restoring = false;
   String get _restoredMessage => tr('资料已经恢复，恢复前点下的这个操作没有执行');
 
   /// Writes outside [_guard] (the switch in settings, the core exiting): in
@@ -2442,10 +2457,24 @@ class AppState extends ChangeNotifier {
 
   /// Replaces everything with the backup. The core is stopped first.
   Future<void> restore(BackupContents c) => _guard(() async {
+        _restoring = true;
+        try {
+          await _restoreNow(c);
+        } finally {
+          _restoring = false;
+        }
+      });
+
+  Future<void> _restoreNow(BackupContents c) async {
         // Requests made before the restore can no longer act (§2
-        // catalogEpoch), on either path.
+        // catalogEpoch), on either path. The host's new epoch is on disk
+        // before anything is replaced.
+        try {
+          await _host?.rotateEpoch();
+        } catch (e) {
+          throw StateError(tr('资料没有恢复：新的资料世代没有写入会话日志：{0}', ['$e']));
+        }
         _dataEpoch++;
-        await _host?.rotateEpoch();
         repo.invalidateInFlight();
         await _releaseSystemProxy();
         await _stopTun(force: true);
@@ -2470,7 +2499,7 @@ class AppState extends ChangeNotifier {
           await repo.setActive(libraryId!);
           await refreshProfiles();
         }
-      });
+  }
 
   // ---------------------------------------------------------------- diagnostics (F-OVR-5)
 
@@ -2566,6 +2595,11 @@ class AppState extends ChangeNotifier {
   /// and notifying, and no write starts.
   var _disposed = false;
 
+  /// Completes once [dispose] has closed the session host (what it runs
+  /// ends) and let go of the session lock: the data folder is free then.
+  Future<void> get closed => _closed ?? Future<void>.value();
+  Future<void>? _closed;
+
   @override
   void notifyListeners() {
     if (!_disposed) super.notifyListeners();
@@ -2576,10 +2610,13 @@ class AppState extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     final (h, lock) = (_host, _lock);
-    unawaited(() async {
-      await h?.close();
-      await lock?.release();
-    }());
+    _closed = () async {
+      try {
+        await h?.close();
+      } finally {
+        await lock?.release();
+      }
+    }();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();

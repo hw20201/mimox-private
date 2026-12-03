@@ -940,6 +940,270 @@ void main() {
       expect(f.core.targets.length, writes);
     });
   });
+
+  group('review 2', () {
+    Future<void> until(bool Function() ok) async {
+      for (var i = 0; i < 500 && !ok(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      expect(ok(), isTrue, reason: 'timed out waiting');
+    }
+
+    String? onDisk(Directory d, String requestId) => [
+      for (final r in _journal(d)['receipts'] as List)
+        if ((r as Map)['requestId'] == requestId) r['status'] as String,
+    ].firstOrNull;
+
+    /// Holds the first journal write at [point] until `release` completes;
+    /// `reached` completes when it is held.
+    ({Completer<void> reached, Completer<void> release}) holdAt(SessionHost h, String point) {
+      final reached = Completer<void>();
+      final release = Completer<void>();
+      h.journalFault = (p) async {
+        if (p != point || reached.isCompleted) return;
+        reached.complete();
+        await release.future;
+      };
+      return (reached: reached, release: release);
+    }
+
+    /// The next instance on [d], after [h] was killed.
+    Future<SessionHost> restart(Directory d, SessionHost h) async {
+      await h.abandon();
+      await h.lock.release();
+      return _open(d, _Exec());
+    }
+
+    // ---------------------------------------------------------- 1. commit order
+
+    test('1: a request accepted while a result is being written does not undo that result on disk', () async {
+      final d = await _dir();
+      final e = _Exec();
+      final h = await _open(d, e);
+      final hold = holdAt(h, 'settle');
+      final a = _accepted(await h.submit(_env(h, 'a', 'connect')));
+      await hold.reached.future;
+      final gateB = e.gate = Completer<void>();
+      addTearDown(() => gateB.isCompleted ? null : gateB.complete());
+      final subB = h.submit(_env(h, 'b', 'switch', payload: {'profileId': 1}));
+      await pumpEventQueue();
+      hold.release.complete();
+      final doneA = await h.settled(a);
+      final b = _accepted(await subB);
+      expect(doneA.status, ReceiptStatus.succeeded);
+      expect(onDisk(d, 'a'), 'succeeded');
+      expect(onDisk(d, 'b'), 'accepted');
+
+      final h2 = await restart(d, h);
+      expect(h2.getResult('c1', 'a', a.catalogEpoch).receipt?.status, ReceiptStatus.succeeded);
+      expect(h2.getResult('c1', 'b', b.catalogEpoch).receipt?.status, ReceiptStatus.interrupted);
+    });
+
+    test('1: a result written while a request is being accepted keeps that receipt on disk', () async {
+      final d = await _dir();
+      final e = _Exec();
+      final gateA = e.gate = Completer<void>();
+      final h = await _open(d, e);
+      final a = _accepted(await h.submit(_env(h, 'a', 'connect')));
+      await until(() => e.runs.isNotEmpty);
+      final hold = holdAt(h, 'accept');
+      final subB = h.submit(_env(h, 'b', 'switch', payload: {'profileId': 1}));
+      await hold.reached.future;
+      final gateB = e.gate = Completer<void>();
+      addTearDown(() => gateB.isCompleted ? null : gateB.complete());
+      gateA.complete(); // A's result is written behind B's receipt
+      await pumpEventQueue();
+      hold.release.complete();
+      final b = _accepted(await subB);
+      final doneA = await h.settled(a);
+      expect(doneA.status, ReceiptStatus.succeeded);
+      expect(onDisk(d, 'a'), 'succeeded');
+      expect(onDisk(d, 'b'), anyOf('accepted', 'running'));
+
+      final h2 = await restart(d, h);
+      expect(h2.getResult('c1', 'a', a.catalogEpoch).receipt?.status, ReceiptStatus.succeeded);
+      expect(h2.getResult('c1', 'b', b.catalogEpoch).receipt?.status, ReceiptStatus.interrupted);
+    });
+
+    // ---------------------------------------------------------- 2. one host
+
+    test('2: turning the host on twice at once, or again, takes the session over once', () async {
+      final f = await _hosted(enable: false);
+      final s = f.state;
+      int takeovers() {
+        if (!File('${s.dataDir.path}/session/host.json').existsSync()) return 0;
+        return (_journal(s.dataDir)['handoffs'] as List).where((h) => (h as Map)['from'] == 'legacy').length;
+      }
+
+      final before = takeovers();
+      expect(await Future.wait([s.enableSessionHost(), s.enableSessionHost()]), [true, true]);
+      final h = s.sessionHost!;
+      await Future.wait([s.setSessionHost(true), s.setSessionHost(true)]);
+      await s.setSessionHost(true);
+      expect(s.sessionHost, same(h));
+      expect(takeovers() - before, 1);
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      expect(f.core.writes.map((w) => w.writer), everyElement(startsWith('host:${h.instanceId}:')));
+    });
+
+    // ---------------------------------------------------------- 3. epoch first
+
+    test('3: the new epoch cannot be written: rotateEpoch fails and the old epoch stays', () async {
+      final d = await _dir();
+      final e = _Exec();
+      final h = await _open(d, e);
+      final before = h.catalogEpoch;
+      h.journalFault = (p) async {
+        if (p == 'epoch') throw const FileSystemException('injected: disk full');
+      };
+      await expectLater(h.rotateEpoch(), throwsA(isA<FileSystemException>()));
+      expect(h.catalogEpoch, before);
+      expect(_journal(d)['catalogEpoch'], before);
+      h.journalFault = null;
+      await h.settled(_accepted(await h.submit(_env(h, 'r', 'connect'))));
+      expect(e.runs, ['connect']);
+    });
+
+    test('3: host on: the epoch cannot be written: the restore stops before the data are replaced', () async {
+      final f = await _hosted();
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      final backup = await s.readBackupBytes(await (await s.exportBackup()).readAsBytes());
+      await s.setActive(f.ids['B']!);
+      await s.connect();
+      final h = s.sessionHost!;
+      h.journalFault = (p) async {
+        if (p == 'epoch') throw const FileSystemException('injected: disk full');
+      };
+      await s.restore(backup);
+      h.journalFault = null;
+      expect(s.lastError, contains('disk full'));
+      expect(s.active?.id, f.ids['B'], reason: 'the data were not replaced');
+      expect(f.core.isRunning, isTrue, reason: 'nothing was stopped for it');
+      await s.setActive(f.ids['A']!);
+      expect(f.core.writes.map((w) => w.op).last, 'reload:A');
+    });
+
+    for (final hostOn in [false, true]) {
+      test('3: host ${hostOn ? 'on' : 'off'}: a click made during a restore is refused, '
+          'and does not run on the restored data', () async {
+        final f = await _hosted(enable: hostOn);
+        final s = f.state;
+        await s.setActive(f.ids['A']!);
+        await s.connect();
+        final backup = await s.readBackupBytes(await (await s.exportBackup()).readAsBytes());
+        final gate = f.core.stopGate = Completer<void>();
+        final restore = s.restore(backup);
+        await until(() => f.core.writes.any((w) => w.op == 'stop'));
+        final click = s.setActive(f.ids['B']!); // the old window's id
+        await pumpEventQueue();
+        final said = s.lastError;
+        gate.complete();
+        await Future.wait([restore, click]);
+        expect(said, contains('正在恢复资料'));
+        await pumpEventQueue();
+        expect(f.core.writes.map((w) => w.op), isNot(anyOf(contains('start:B'), contains('reload:B'))));
+        expect(s.active?.id, f.ids['A']);
+      });
+    }
+
+    // ---------------------------------------------------------- 4. hand-back
+
+    test('4: a release running when the hand-back starts ends first; the hand-back reads after it', () async {
+      final e = _Exec()..core = 'on';
+      final h = await _open(await _dir(), e);
+      final gate = Completer<void>();
+      final em = h.emergency('coreExited', () async {
+        await gate.future;
+        e.core = 'off';
+      });
+      var handed = false;
+      final back = h.handBack().whenComplete(() => handed = true);
+      await pumpEventQueue();
+      expect(handed, isFalse, reason: 'the release still runs');
+      gate.complete();
+      await em;
+      final rec = await back;
+      expect(rec.observed?.core, 'off');
+    });
+
+    test('4: the core state is unknown and the OS reads fine: the host keeps the session', () async {
+      final e = _Exec()..core = 'unknown';
+      final h = await _open(await _dir(), e);
+      await expectLater(h.handBack(), throwsA(anything));
+      expect(h.accepting, isTrue);
+      e.core = 'off';
+      expect((await h.handBack()).verified, isTrue);
+    });
+
+    test('4: the core exit is not confirmed: turning the host off keeps it, the switch stays on', () async {
+      final f = await _hosted(proxy: true);
+      final s = f.state;
+      final h = s.sessionHost!;
+      f.core.unconfirmed = true;
+      await s.setSessionHost(false);
+      expect(s.sessionHost, same(h));
+      expect(h.accepting, isTrue);
+      expect(s.settings.sessionHost, isTrue);
+      f.core.unconfirmed = false;
+      await s.setSessionHost(false);
+      expect(s.sessionHost, isNull);
+    });
+
+    test('4: quitting while the hand-back is being recorded: one owner releases, the one the journal names', () async {
+      final f = await _hosted(proxy: true);
+      final s = f.state;
+      final h = s.sessionHost!;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final hold = holdAt(h, 'handoff');
+      final off = s.setSessionHost(false);
+      await hold.reached.future;
+      final quit = s.shutdown();
+      // A window to observe that nothing is released while the owner changes.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(f.core.writes.map((w) => w.op), isNot(contains('proxy:release')));
+      hold.release.complete();
+      await Future.wait([off, quit]);
+      expect(f.core.osServer, isNull);
+      expect(f.core.isRunning, isFalse);
+      final ops = f.core.writes.map((w) => w.op).toList();
+      expect(ops.where((o) => o == 'proxy:release'), hasLength(1));
+      expect(ops.where((o) => o == 'stop'), hasLength(1));
+      final last = (_journal(s.dataDir)['handoffs'] as List).last as Map;
+      final release = f.core.writes.where((w) => w.op == 'proxy:release' || w.op == 'stop');
+      if (last['to'] == 'legacy') {
+        expect(release.map((w) => w.writer), everyElement(isNull), reason: 'handed back: the old path releases');
+      } else {
+        expect(last['to'], 'exit');
+        expect(release.map((w) => w.writer), everyElement(startsWith('host:${h.instanceId}:')));
+      }
+    });
+
+    // ---------------------------------------------------------- 5. lifecycle
+
+    test('5: dispose lets go of the session; the folder can be deleted once it says so', () async {
+      final mihomo = await FakeMihomo.start();
+      addTearDown(() => mihomo.server.close(force: true));
+      final dir = await Directory.systemTemp.createTemp('mimox-m3-closed-');
+      final s = await AppState.openForTest(
+        db: AppDb(NativeDatabase.memory()),
+        core: ScriptedCore(mihomo),
+        prefs: await SharedPreferences.getInstance(),
+        dataDir: dir,
+        sessionHostSupported: true,
+      );
+      expect(await s.enableSessionHost(), isTrue);
+      final h = s.sessionHost!;
+      unawaited(s.reapply()); // a write still in the host's loop
+      s.dispose();
+      await s.closed;
+      expect(h.gone, isTrue);
+      expect(h.lock.held, isFalse);
+      await dir.delete(recursive: true);
+    });
+  });
 }
 
 /// The scripted core, recording which writer made each OS change.
@@ -953,6 +1217,15 @@ class _AttributingCore extends ScriptedCore {
 
   /// Holds the next start until completed.
   Completer<void>? startGate;
+
+  /// Holds the next stop until completed.
+  Completer<void>? stopGate;
+
+  /// The core exit is not confirmed (the process was not seen to end).
+  bool unconfirmed = false;
+
+  @override
+  bool get exitUnconfirmed => unconfirmed;
   var _inFlight = 0;
   var maxConcurrent = 0;
 
@@ -979,7 +1252,14 @@ class _AttributingCore extends ScriptedCore {
   @override
   Future<String?> reload(String configYaml) => _w('reload:${tagOf(configYaml)}', () => super.reload(configYaml));
   @override
-  Future<void> stop() => isRunning ? _w('stop', super.stop) : super.stop();
+  Future<void> stop() => isRunning
+      ? _w('stop', () async {
+          final g = stopGate;
+          stopGate = null;
+          if (g != null) await g.future;
+          return super.stop();
+        })
+      : super.stop();
   @override
   Future<void> setSystemProxy(bool enabled, {int port = 7890}) {
     calls.add('set');

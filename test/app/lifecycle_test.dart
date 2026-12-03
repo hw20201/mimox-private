@@ -132,15 +132,17 @@ void main() {
     addTearDown(() => mock.server.close(force: true));
 
     final dir = await Directory.systemTemp.createTemp('mimox-lifecycle-');
-    // Windows: a write still ending after dispose may hold the session lock;
-    // the folder is a temporary one (as in the M1 fixtures).
-    addTearDown(() => dir.delete(recursive: true).catchError((Object _) => dir));
+    addTearDown(() => dir.delete(recursive: true));
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final db = AppDb(NativeDatabase.memory());
     final core = _FakeCore(mock.server.port);
     final state = await AppState.openForTest(db: db, core: core, prefs: prefs, dataDir: dir);
-    addTearDown(state.dispose);
+    // The host's last write and the session lock end before the folder goes.
+    addTearDown(() {
+      state.dispose();
+      return state.closed;
+    });
 
     // Simulate UI process launching while `:core` VPN is already running
     // (e.g., reopening MimoX after lightweight mode or swiping away Recents).
@@ -181,15 +183,17 @@ void main() {
     addTearDown(() => mock.server.close(force: true));
 
     final dir = await Directory.systemTemp.createTemp('mimox-lightweight-');
-    // Windows: a write still ending after dispose may hold the session lock;
-    // the folder is a temporary one (as in the M1 fixtures).
-    addTearDown(() => dir.delete(recursive: true).catchError((Object _) => dir));
+    addTearDown(() => dir.delete(recursive: true));
     SharedPreferences.setMockInitialValues({});
     final prefs = await SharedPreferences.getInstance();
     final db = AppDb(NativeDatabase.memory());
     final core = _FakeCore(mock.server.port);
     final state = await AppState.openForTest(db: db, core: core, prefs: prefs, dataDir: dir);
-    addTearDown(state.dispose);
+    // The host's last write and the session lock end before the folder goes.
+    addTearDown(() {
+      state.dispose();
+      return state.closed;
+    });
 
     var exitCalls = 0;
     state.lightweightDelayOverride = const Duration(milliseconds: 60);

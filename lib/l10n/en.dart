@@ -1520,6 +1520,8 @@ const en = <String, String>{
   '命令没有执行：{0}': 'The command did not run: {0}',
   '资料已经恢复，恢复前点下的这个操作没有执行': 'The profile data were restored; this action, made before the restore, did not run',
   '单一宿主没有交回，仍由它管理连接：{0}': 'The session host did not hand the session back and still manages the connection: {0}',
+  '正在恢复资料，这个操作没有执行': 'The profile data are being restored; this action was not run',
+  '资料没有恢复：新的资料世代没有写入会话日志：{0}': 'The data were not restored: the new data epoch could not be written to the session journal: {0}',
   '实验': 'Experimental',
   '单一会话宿主（M3）': 'Single session host (M3)',
   '另一个 MimoX 窗口正在管理连接': 'Another MimoX window manages the connection',

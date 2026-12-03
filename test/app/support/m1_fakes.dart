@@ -468,7 +468,11 @@ Future<M1Fixture> openM1({
   );
   state.tunService = FakeTun();
   state.settings.mixedPort = proxyPort.port;
-  addTearDown(state.dispose);
+  // The host's last write and the session lock end before the folder goes.
+  addTearDown(() {
+    state.dispose();
+    return state.closed;
+  });
   final ids = <String, int>{};
   for (final e in (profiles.isEmpty ? {'A': simpleProfile, 'B': simpleProfile} : profiles).entries) {
     ids[e.key] = await state.repo.createLocalProfile(e.key, e.value(e.key));

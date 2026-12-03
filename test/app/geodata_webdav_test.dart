@@ -334,7 +334,11 @@ void main() {
         prefs: prefs,
         dataDir: dir,
       );
-      addTearDown(state.dispose);
+      // The host's last write and the session lock end before the folder goes.
+      addTearDown(() {
+        state.dispose();
+        return state.closed;
+      });
 
       final a = Archive()
         ..addFile(ArchiveFile.string('manifest.json', '{"app":"MimoX","format":1,"schema":6}'))
