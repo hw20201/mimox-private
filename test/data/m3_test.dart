@@ -17,9 +17,10 @@ import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/overrides.dart';
 import 'package:mimox/domain/share_link.dart';
+import '../support/desktop_core_binary.dart';
 
-final coreExe = File('build/core/mimox-core.exe');
-final hasCore = coreExe.existsSync();
+final coreExe = coreBinary;
+final hasCore = coreBinary.existsSync();
 
 /// Validation and tools through the real desktop core; no start / stop.
 class TestCore extends CoreController {
@@ -246,14 +247,14 @@ function main(config, profileName) {
       expect((y['rules'] as List).first, 'DOMAIN-SUFFIX,github.com,自动');
       expect(o.scriptLogs.values.single, ['profile: 机场A']);
       expect(await applier.core.validate(o.gen!.yaml!), isNull);
-    }, skip: hasCore ? false : 'core not built');
+    }, skip: coreSkip);
 
     test('a runaway script fails after the time limit', () async {
       await repo.saveOverride(name: '死循环', kind: OverrideKind.script, content: 'function main(c){ for(;;){} }');
       final o = await applier.build(sub);
       expect(o.layer, '覆写');
       expect(o.error, contains('死循环'));
-    }, skip: hasCore ? false : 'core not built');
+    }, skip: coreSkip);
   });
 
   test('user rules: append lands before MATCH, global rules apply everywhere', () async {

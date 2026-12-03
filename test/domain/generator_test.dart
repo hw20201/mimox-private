@@ -8,6 +8,7 @@ import 'package:mimox/domain/rule_template.dart';
 import 'package:mimox/domain/share_link.dart';
 
 import 'share_link_test.dart' show samples;
+import '../support/desktop_core_binary.dart';
 
 GenNode node(int id, String name, {bool stale = false}) => GenNode(
       id: id,
@@ -220,8 +221,7 @@ void main() {
   });
 
   // Strongest check: the real mihomo accepts what we generate (SPEC §9).
-  final core = File('build/core/mimox-core.exe');
-  group('mihomo validate (needs build/core/mimox-core.exe)', () {
+  group('mihomo validate (needs the desktop core)', () {
     Future<void> expectValid(String yaml) async {
       final dir = await Directory.systemTemp.createTemp('mimox-gen-');
       for (final asset in const ['GeoSite.dat', 'geoip.metadb']) {
@@ -229,7 +229,7 @@ void main() {
         if (src.existsSync()) src.copySync('${dir.path}/$asset');
       }
       final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(yaml);
-      final res = await Process.run(core.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
+      final res = await Process.run(coreBinary.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
       expect('${res.stdout}'.trim(), 'OK', reason: '${res.stdout}${res.stderr}\n$yaml');
     }
 
@@ -438,5 +438,5 @@ rules:
       expect(r.ok, isTrue, reason: '${r.errors}');
       await expectValid(r.yaml!);
     });
-  }, skip: core.existsSync() ? false : 'run core/build_desktop.ps1 first');
+  }, skip: coreSkip);
 }

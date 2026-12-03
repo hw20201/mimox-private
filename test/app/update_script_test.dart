@@ -15,6 +15,9 @@ Future<void> _deleteTempDir(Directory dir) async {
   }
 }
 
+/// These run the Windows update script and the program it relaunches.
+final Object _windowsOnly = Platform.isWindows ? false : 'Windows only: runs the Windows update script';
+
 void main() {
   test('Windows stages the release and relaunches the requested executable', () async {
     final dir = await Directory.systemTemp.createTemp('MimoX update ');
@@ -43,7 +46,7 @@ void main() {
     expect(manifestText, contains('旧文件-中文.txt'));
     expect(manifestText, contains('extra.dll'));
     expect(await lastWindowsUpdateFailure(dir), isNull);
-  }, skip: !Platform.isWindows);
+  }, skip: _windowsOnly);
 
   test('Windows rolls back partial copy failures and still relaunches old version', () async {
     final dir = await Directory.systemTemp.createTemp('MimoX rollback ');
@@ -74,7 +77,7 @@ void main() {
     expect(await File('${dataDir.path}/app.so').readAsString(), 'old app');
     expect(await File('${dest.path}/brand-new.dll').exists(), isFalse);
     expect(await lastWindowsUpdateFailure(dir), isNotNull);
-  }, skip: !Platform.isWindows);
+  }, skip: _windowsOnly);
 
   test('Windows keeps backup and refuses to relaunch when rollback also fails', () async {
     final dir = await Directory.systemTemp.createTemp('MimoX rollback-fail ');
@@ -147,7 +150,7 @@ void main() {
       holder.kill();
       await holder.exitCode.timeout(const Duration(seconds: 5), onTimeout: () => -1);
     }
-  }, skip: !Platform.isWindows);
+  }, skip: _windowsOnly);
 
   test('a failed update is reported once, a good one not at all', () async {
     final dir = await Directory.systemTemp.createTemp('mimox-upd');

@@ -59,6 +59,9 @@ class PluginCore extends ScriptedCore {
   /// Once: the next reload waits for it (a switch held inside the core).
   Future<void> Function()? beforeReload;
 
+  /// Every config a reload loaded, in order.
+  final reloaded = <String>[];
+
   @override
   Future<String?> reload(String configYaml) async {
     if (beforeReload case final hold?) {
@@ -67,6 +70,7 @@ class PluginCore extends ScriptedCore {
     }
     if (failReloads == 0) {
       final err = await super.reload(configYaml);
+      if (err == null) reloaded.add(configYaml);
       if (err == null && failAttach && configYaml.contains(failAttachOn)) {
         failAttach = false;
         _lookups = 0;

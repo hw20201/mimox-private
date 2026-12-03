@@ -1586,6 +1586,38 @@ void main() {
         expect(r.advisories, isEmpty);
       });
 
+      // ---------------------------------------------------------- round 8
+
+      test('round 8: the user saves a DNS while the trial reloads, as DnsTunPage does: theirs is what runs', () async {
+        List<String> psnOf(String yaml) => [
+          for (final x in ((configOf(yaml)['dns'] as Map)['proxy-server-nameserver'] as List)) '$x',
+        ];
+        final before = core.reloaded.length;
+        late Future<void> saved;
+        final r = await trialHeld(
+          during: () {
+            // DnsTunPage._saveDns: the setting, then AppState.reapply,
+            // which waits in the queue behind the trial.
+            f.state.settings.dnsYaml = mine;
+            saved = f.state.reapply();
+          },
+        );
+        await saved;
+        await Future<void>.delayed(Duration.zero);
+        final loads = [for (final y in core.reloaded.skip(before)) psnOf(y)];
+        expect(loads, hasLength(2), reason: 'the trial, then the user\'s apply; no compensation');
+        expect(loads.first, contains(trialPsn), reason: 'the automatic trial');
+        expect(loads.last, ['https://9.9.9.9/dns-query'], reason: 'the user\'s apply, after it');
+        expect(f.state.settings.dnsYaml, mine);
+        expect(runningPsn(), ['https://9.9.9.9/dns-query'], reason: 'the core runs the user\'s setting');
+        expect(applier.serving?.yaml, core.loaded);
+        expect(f.state.lastError, isNull, reason: 'the user\'s apply completed');
+        expect(f.state.busy, isFalse);
+        expect(r.notices.where((n) => n.contains('DoH')), isEmpty, reason: 'no repair reported');
+        expect(r.advisories, isEmpty);
+        expect(dTests, 1, reason: 'no recovery test of the trial');
+      });
+
       test('round 7, C: the same, and the restore of A refused too: unknown, theirs, nothing claimed', () async {
         final r = await trialHeld(during: () => f.state.settings.dnsYaml = mine, refused: 2);
         expect(f.state.settings.dnsYaml, mine);

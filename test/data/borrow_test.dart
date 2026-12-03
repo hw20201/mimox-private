@@ -9,6 +9,7 @@ import 'package:mimox/domain/borrow.dart';
 import 'package:mimox/domain/clash_profile.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/share_link.dart';
+import '../support/desktop_core_binary.dart';
 
 /// A typical airport config: nested groups, region groups using `filter`,
 /// built-in-only groups, a rule aimed at a node, MATCH pointing at a group
@@ -219,7 +220,6 @@ void main() {
     expect(p.ruleSource, 'borrow:$sub');
   });
 
-  final core = File('build/core/mimox-core.exe');
   test('real mihomo accepts the borrowed config', () async {
     await repo.addToLibrary([parseShareLink(mine)]);
     await repo.setRuleSource(lib, 'borrow:$sub');
@@ -230,8 +230,8 @@ void main() {
       File('assets/geo/$f').copySync('${dir.path}/$f');
     }
     final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(r.yaml!);
-    final res = await Process.run(core.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
+    final res = await Process.run(coreBinary.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
     await dir.delete(recursive: true);
     expect('${res.stdout}'.trim(), 'OK', reason: '${res.stdout}${res.stderr}\n${r.yaml}');
-  }, skip: core.existsSync() ? false : 'build/core/mimox-core.exe not built');
+  }, skip: coreSkip);
 }

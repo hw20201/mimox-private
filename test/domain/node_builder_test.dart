@@ -9,7 +9,8 @@ import 'package:mimox/domain/openvpn.dart';
 import 'package:mimox/domain/xray.dart';
 import 'package:mimox/ui/node_form.dart';
 
-import '../data/m3_test.dart' show TestCore, hasCore;
+import '../data/m3_test.dart' show TestCore;
+import '../support/desktop_core_binary.dart';
 
 const _uuid = 'b831381d-6324-4d53-ad4f-8cda48b30811';
 const _pbk = 'Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw';
@@ -758,5 +759,5 @@ void main() {
     );
     expect(gen.ok, isTrue, reason: '${gen.errors}');
     expect(await TestCore().validate(gen.yaml!), isNull);
-  }, skip: hasCore ? false : 'core not built');
+  }, skip: coreSkip);
 }

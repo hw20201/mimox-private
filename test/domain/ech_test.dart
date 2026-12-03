@@ -8,6 +8,7 @@ import 'package:mimox/domain/node_builder.dart';
 import 'package:mimox/domain/share_link.dart';
 import 'package:mimox/domain/singbox.dart';
 import 'package:mimox/domain/xray.dart';
+import '../support/desktop_core_binary.dart';
 
 void main() {
   test('share links parse ECH (domain+DoH, bare domain, boolean, static base64) for both mihomo and Xray', () {
@@ -120,8 +121,7 @@ void main() {
     expect(((xrayMap['streamSettings'] as Map)['tlsSettings'] as Map)['echConfigList'],
         'cloudflare-ech.com+https://223.5.5.5/dns-query');
 
-    final coreBin = File('build/core/mimox-core.exe');
-    if (coreBin.existsSync()) {
+    if (coreBinary.existsSync()) {
       final gen = generateConfig(GenInput(
         nodes: [GenNode(id: 1, spec: mihomoMap, displayName: 'Builder-ECH')],
         groups: const [GenGroup(name: 'Proxy', spec: {'type': 'select'}, members: [NodeRef(1)])],
@@ -130,8 +130,12 @@ void main() {
       expect(gen.ok, isTrue, reason: '${gen.errors}');
       final dir = await Directory.systemTemp.createTemp('mimox-ech-mihomo-');
       addTearDown(() => dir.delete(recursive: true));
+      // Bundled geodata (lib/app/geodata.dart), so validation never downloads.
+      for (final f in ['GeoSite.dat', 'geoip.metadb']) {
+        File('assets/geo/$f').copySync('${dir.path}/$f');
+      }
       final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(gen.yaml!);
-      final r = await Process.run(coreBin.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
+      final r = await Process.run(coreBinary.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
       expect('${r.stdout}'.trim(), 'OK', reason: '${r.stdout}${r.stderr}');
     }
 
