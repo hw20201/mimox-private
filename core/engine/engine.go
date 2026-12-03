@@ -111,11 +111,10 @@ func Start(opts Options, configYAML []byte) error {
 	wgs := installWireGuardDualStack(cfg, configYAML)
 	applyManaged(cfg, opts)
 	applySelections(cfg, sel)
-	bindManagedMixedListener(cfg)
 	hub.ApplyConfig(cfg)
 	applySelections(cfg, sel)
 	if cfg.General.MixedPort > 0 {
-		if err := verifyMixedPort(cfg.General.MixedPort, cfg.General.Authentication); err != nil {
+		if err := verifyMixedPort(cfg.General.MixedPort, cfg.Users); err != nil {
 			empty, eErr := config.Parse([]byte("mode: direct\n"))
 			if eErr == nil {
 				empty.General.Tun.Enable = false
@@ -175,13 +174,12 @@ func Reload(configYAML []byte) error {
 	}
 	wgs := installWireGuardDualStack(cfg, configYAML)
 	applySelections(cfg, sel)
-	bindManagedMixedListener(cfg)
 	// Keep the managed controller servers running instead of tearing down and
 	// recreating them asynchronously on every reload.
 	executor.ApplyConfig(cfg, true)
 	applySelections(cfg, sel)
 	if cfg.General.MixedPort > 0 {
-		if err := verifyMixedPort(cfg.General.MixedPort, cfg.General.Authentication); err != nil {
+		if err := verifyMixedPort(cfg.General.MixedPort, cfg.Users); err != nil {
 			return err
 		}
 	}

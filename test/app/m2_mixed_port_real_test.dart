@@ -145,8 +145,11 @@ void main() {
 
     // Keep the test strictly offline: disable mihomo DNS fallback-filter GeoIP
     // so validate/start never attempts to download geoip.metadb from the internet.
-    ManagedSettings managed(int port) => ManagedSettings(
+    ManagedSettings managed(int port, {bool allowLan = false, String? user, String? pass}) => ManagedSettings(
           mixedPort: port,
+          allowLan: allowLan,
+          lanUser: user,
+          lanPassword: pass,
           dns: const {'enable': false},
           dnsForce: true,
         );
@@ -207,5 +210,41 @@ void main() {
     // Prove A is still serving real HTTP proxy traffic on portA after rollback.
     final resp2 = await (await client.getUrl(Uri.parse('http://127.0.0.1:${echo.port}/after-rollback'))).close();
     expect(await resp2.transform(utf8.decoder).join(), 'hello-from-A');
+
+    // 4. Auth config switching on reload (no-auth -> alice:s1 -> bob:s2 -> no-auth)
+    // must keep mihomo's single ApplyConfig entry point and enforce new auth immediately.
+    Future<int> proxyStatus(int port, {String? basicCred}) async {
+      final sock = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      try {
+        final buf = StringBuffer('CONNECT :0 HTTP/1.1\r\nHost: :0\r\n');
+        if (basicCred != null) {
+          buf.write('Proxy-Authorization: Basic ${base64Encode(utf8.encode(basicCred))}\r\n');
+        }
+        buf.write('\r\n');
+        sock.write(buf.toString());
+        await sock.flush();
+        final line = await sock.cast<List<int>>().transform(utf8.decoder).transform(const LineSplitter()).first;
+        return int.parse(line.split(' ')[1]);
+      } finally {
+        sock.destroy();
+      }
+    }
+
+    final okAuth1 = await applier.apply(idA, managed: managed(portA, allowLan: true, user: 'alice', pass: 's1'));
+    expect(okAuth1.ok, isTrue, reason: '${okAuth1.error}');
+    expect(await proxyStatus(portA), 407);
+    expect(await proxyStatus(portA, basicCred: 'alice:wrong'), 403);
+    expect(await proxyStatus(portA, basicCred: 'alice:s1'), 200);
+
+    final okAuth2 = await applier.apply(idA, managed: managed(portA, allowLan: true, user: 'bob', pass: 's2'));
+    expect(okAuth2.ok, isTrue, reason: '${okAuth2.error}');
+    expect(await proxyStatus(portA, basicCred: 'alice:s1'), 403);
+    expect(await proxyStatus(portA, basicCred: 'bob:s2'), 200);
+
+    final okAuthOff = await applier.apply(idA, managed: managed(portA));
+    expect(okAuthOff.ok, isTrue, reason: '${okAuthOff.error}');
+    expect(await proxyStatus(portA), 200);
+    final resp3 = await (await client.getUrl(Uri.parse('http://127.0.0.1:${echo.port}/after-auth-off'))).close();
+    expect(await resp3.transform(utf8.decoder).join(), 'hello-from-A');
   }, skip: coreSkip, timeout: const Timeout(Duration(seconds: 60)));
 }
