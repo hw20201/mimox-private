@@ -106,6 +106,30 @@ class EngineIssue {
   /// be free again (the app picks a new one); everything else needs the user.
   bool get retryable => code == EngineIssueCode.localPortUnavailable;
 
+  /// As frozen with a compile input (compile_plan): every field, by stable
+  /// name or code.
+  Map<String, Object?> toJson() => {
+    'backend': backend.name,
+    'stage': stage.name,
+    'code': code.code,
+    'nodeId': nodeId,
+    'resource': resource,
+    'field': field,
+    'usable': [for (final b in usable) b.name],
+  };
+
+  /// The inverse of [toJson]. A name or code this version does not know
+  /// throws: a frozen reason is never read as a different one.
+  factory EngineIssue.fromJson(Map<String, Object?> j) => EngineIssue(
+    backend: Backend.values.byName(j['backend'] as String),
+    stage: EngineStage.values.byName(j['stage'] as String),
+    code: EngineIssueCode.values.firstWhere((c) => c.code == j['code']),
+    nodeId: j['nodeId'] as int?,
+    resource: j['resource'] as String?,
+    field: j['field'] as String?,
+    usable: {for (final b in j['usable'] as List) Backend.values.byName(b as String)},
+  );
+
   @override
   String toString() =>
       '${code.code}(${backend.name}, ${stage.name}${nodeId == null ? '' : ', node $nodeId'}'

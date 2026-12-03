@@ -6,6 +6,7 @@ import 'package:yaml/yaml.dart';
 
 import '../l10n/l10n.dart';
 import 'clash_profile.dart' show plain;
+import 'engine_capability.dart' show EngineIssue;
 import 'generator.dart';
 import 'member_ref.dart';
 import 'overrides.dart';
@@ -21,7 +22,8 @@ import 'xray.dart';
 
 /// Format of [SemanticPlan.body] and of what [planId] digests.
 /// 2: the backend compatibility version is part of the digest.
-const planFormatVersion = 2;
+/// 3: the frozen input carries why a node cannot run (GenNode.unavailable).
+const planFormatVersion = 3;
 
 /// Bumped whenever generation, the managed layer or the overrides change
 /// what one input compiles to. Part of every plan id.
@@ -153,6 +155,7 @@ Map<String, Object?> genInputToJson(GenInput i) => {
         'displayName': n.displayName,
         'stale': n.stale,
         'xray': n.xray,
+        'unavailable': n.unavailable?.toJson(),
       },
   ],
   'groups': [
@@ -198,6 +201,7 @@ GenInput genInputFromJson(Map<String, Object?> j, {ManagedSettings? managed}) =>
             displayName: n['displayName'] as String,
             stale: n['stale'] as bool,
             xray: n['xray'] == null ? null : _map(n['xray']),
+            unavailable: n['unavailable'] == null ? null : EngineIssue.fromJson(_map(n['unavailable'])),
           ),
       ],
       groups: [

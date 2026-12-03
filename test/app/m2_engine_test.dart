@@ -343,6 +343,40 @@ void main() {
     });
   });
 
+  // M1/M2 final audit, item 6: the frozen input carries why a node cannot
+  // run (GenNode.unavailable), so the shadow compile refuses it where and
+  // as the production path does, from the real ConfigApplier entry.
+  group('the shadow refuses an unavailable node like production', () {
+    Future<void> refusedAlike(int node, EngineIssueCode code) async {
+      await serveA();
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(out.layer, '静态检查');
+      expect(out.issues.single.code, code);
+      expect(out.issues.single.nodeId, node);
+      final s = (await out.shadow)!;
+      expect(s.error, isNull);
+      expect(s.oldLayer, '静态检查');
+      expect(s.newLayer, s.oldLayer, reason: 'the shadow refuses at the same stage');
+      expect(s.newFailure, s.oldFailure, reason: 'with the same reason');
+      expect(s.failedAlike, isTrue);
+      expect(tagOf(core.loaded!), 'A');
+    }
+
+    test('locked to Xray with the plugin missing', () async {
+      final [x] = await library([dual(vlessXhttp, engine: 'xray')]);
+      core.plugin = false;
+      await refusedAlike(x, EngineIssueCode.pluginMissing);
+    });
+
+    test('locked to Xray, edited into what Xray cannot run', () async {
+      final [r] = await library([dual(realityTcp, engine: 'xray')]);
+      final node = (await repo.node(r))!;
+      await repo.saveNodeSpec(r, {...repo.effectiveSpec(node), 'dialer-proxy': 'DIRECT'});
+      await refusedAlike(r, EngineIssueCode.engineUnsupported);
+    });
+  });
+
   group('DATA-05: the auto engine', () {
     test('needs the plugin: with it missing no node is moved to Xray', () async {
       final [r] = await library([dual(realityTcp)]);

@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/domain/compile_plan.dart';
+import 'package:mimox/domain/engine_capability.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/overrides.dart';
@@ -526,6 +527,35 @@ x-mimox-xray: {inbounds: []}
       spec['server'] = 'changed.example.com';
       expect(f.digest, before);
       expect(f.input.nodes.single.spec['server'], 'a.example.com');
+    });
+  });
+
+  // M1/M2 final audit, item 6.
+  group('the frozen input keeps why a node cannot run', () {
+    const issue = EngineIssue(
+      backend: Backend.xray,
+      stage: EngineStage.static,
+      code: EngineIssueCode.engineUnsupported,
+      nodeId: 1,
+      field: 'dialer-proxy',
+      usable: {Backend.mihomo},
+    );
+
+    test('every field survives freezing', () {
+      final input = GenInput(
+        nodes: [
+          GenNode(id: 1, displayName: 'A', spec: const {'name': 'A', 'type': 'vless'}, unavailable: issue),
+        ],
+        groups: const [],
+      );
+      final back = FrozenCompile.freeze(input, input.managed).input.nodes.single.unavailable!;
+      expect(back.toJson(), issue.toJson());
+      expect(back.usable, {Backend.mihomo});
+    });
+
+    test('a code this version does not know is refused, never read as another', () {
+      expect(() => EngineIssue.fromJson({...issue.toJson(), 'code': 'from_the_future'}), throwsStateError);
+      expect(() => EngineIssue.fromJson({...issue.toJson(), 'backend': 'sing-box'}), throwsArgumentError);
     });
   });
 
