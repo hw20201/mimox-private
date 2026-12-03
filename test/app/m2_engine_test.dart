@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/app/dns_guard.dart' show DnsAdvisory, DnsProbeResult;
 import 'package:mimox/app/config_applier.dart';
+import 'package:mimox/app/runtime_facts.dart' show Deployment;
 import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart' show Node;
 import 'package:mimox/data/profile_repo.dart';
@@ -622,6 +623,88 @@ void main() {
       expect((await repo.node(r))!.engine, engineAuto, reason: 'never stored as moved to Xray');
       expect(notices.where((n) => n.contains('Xray')), isEmpty);
       expect(f.state.delays['R-reality'], 90, reason: 'mihomo reached it the second time');
+    });
+
+    // M1/M2 review, item 2: the write-back follows what the final config,
+    // after the overrides, runs on each node.
+    test('a script swaps the Xray SOCKS proxy back to native VLESS, the test passes: auto, no Xray notice', () async {
+      var tests = 0;
+      f.mihomo.onDelay = (name) async => name != 'R-reality' ? 50 : (++tests == 1 ? null : 90);
+      final [_, r] = await library([mihomoOnly(), dual(realityTcp)]);
+      await repo.saveOverride(name: 'native', kind: OverrideKind.script, content: 'function main(c){return c}');
+      f.state.setUiBackground(true);
+      await serveA();
+      await f.state.setActive(lib);
+      final native = proxyNamed(core.loaded!, 'R-reality');
+      expect(native['type'], 'vless', reason: 'on mihomo before the trial');
+      core.scriptEdits = (out) {
+        final proxies = out['proxies'] as List;
+        final i = proxies.indexWhere((p) => p is Map && p['name'] == 'R-reality');
+        if (i >= 0) proxies[i] = Map<String, Object?>.from(native);
+      };
+      final notices = <String>[];
+      f.state.notices.listen(notices.add);
+
+      await f.state.testOne('R-reality');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(tests, 2, reason: 'tested again on the trial deployment');
+      expect(applier.serving?.yaml, core.loaded);
+      expect(configOf(core.loaded!)[xrayPluginKey], isNotNull, reason: 'the generator did place it on Xray');
+      expect(proxyNamed(core.loaded!, 'R-reality')['type'], 'vless', reason: 'but the script made mihomo run it');
+      expect(applier.serving!.xrayNodeIds, isNot(contains(r)));
+      expect((await repo.node(r))!.engine, engineAuto);
+      expect(notices.where((n) => n.contains('Xray')), isEmpty);
+      expect(f.state.delays['R-reality'], 90);
+    });
+
+    group('M1/M2 review, item 2: the last confirmed deployment decides', () {
+      late int r, k;
+      late Map<String, Node> cands;
+      final engines = <int, String>{};
+      Deployment dep(int row, Set<int> onXray) =>
+          Deployment(rowId: row, profileId: lib, contentHash: '$row', yaml: '', xrayNodeIds: onXray);
+
+      setUp(() async {
+        [r, k] = await library([dual(realityTcp), dual(vlessXhttp)]);
+        cands = {'R-reality': (await repo.node(r))!, 'X-xhttp': (await repo.node(k))!};
+        engines.clear();
+      });
+
+      test('the re-apply after the trial no longer runs a kept node on Xray: auto, not an Xray result', () async {
+        // Trial (row 2) runs both on Xray; K fails there and goes back; the
+        // re-apply (row 3) runs R on mihomo (an override rewrote it).
+        var applies = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {r, k}) : dep(3, {});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async => name == 'R-reality' ? 70 : null,
+        );
+        expect(applies, 2);
+        expect(t.onXray, isEmpty);
+        expect(t.unknown, isEmpty);
+        expect(engines, {r: engineAuto, k: engineAuto});
+      });
+
+      test('no deployment confirmed after the trial: nothing claimed, unknown, the user choice', () async {
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async => null,
+          serving: () => null,
+          delay: (_) async => 80,
+        );
+        expect(t.onXray, isEmpty);
+        expect(t.onMihomo, isEmpty);
+        expect(t.unknown, {'R-reality', 'X-xhttp'});
+        expect(engines, {r: engineAuto, k: engineAuto});
+      });
     });
 
     group('audit round 3, P1-01: the auto engine changes what runs in its turn, on what it tested', () {

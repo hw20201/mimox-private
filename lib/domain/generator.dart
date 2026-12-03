@@ -188,8 +188,19 @@ class GenResult {
   /// Written into the YAML under [xrayPluginKey] by the managed layer.
   Map<String, Object?>? xrayPlugin;
 
-  /// Nodes that run on the Xray plugin.
+  /// Nodes the generator placed on the Xray plugin (each has its inbound
+  /// and outbound in [xrayPlugin]).
   final xrayNodeIds = <int>{};
+
+  /// Nodes whose proxy an override changed, renamed or removed
+  /// ([finalizeConfig]): what runs under their name is not what was
+  /// generated for them.
+  final rewrittenNodeIds = <int>{};
+
+  /// The nodes the final config, after the overrides, runs on the plugin:
+  /// placed there, and their SOCKS proxy to it still as generated. The
+  /// per-node backend a deployment records.
+  Set<int> get xrayRunIds => xrayNodeIds.difference(rewrittenNodeIds);
 
   /// Why nodes could not be placed on any engine (each also in [errors]).
   final engineIssues = <EngineIssue>[];
@@ -495,10 +506,10 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
   // groups leave the proxies, and so the identities, alone.
   final generated = _proxiesByName(r.config);
   final overridden = _proxiesByName(config);
-  r.configKeyByNodeId.removeWhere((id, _) {
-    final name = r.nameByNodeId[id];
-    return overridden[name] == null || !deepEquals(generated[name], overridden[name]);
-  });
+  for (final MapEntry(key: id, value: name) in r.nameByNodeId.entries) {
+    if (overridden[name] == null || !deepEquals(generated[name], overridden[name])) r.rewrittenNodeIds.add(id);
+  }
+  r.configKeyByNodeId.removeWhere((id, _) => r.rewrittenNodeIds.contains(id));
   r.config = config;
   final groups = [for (final g in (config['proxy-groups'] as List? ?? const [])) if (g is Map) g];
   final proxies = [for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) '${p['name']}'];

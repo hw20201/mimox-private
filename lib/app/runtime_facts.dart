@@ -57,8 +57,9 @@ class Deployment {
   /// a key is not trackable.
   final Map<int, NodeConfigKey> configKeyByNodeId;
 
-  /// The nodes [yaml] runs on the Xray plugin (GenResult.xrayNodeIds): the
-  /// backend each node actually got, whatever its stored engine asked for.
+  /// The nodes [yaml] runs on the Xray plugin, after the overrides
+  /// (GenResult.xrayRunIds): the backend each node actually got, whatever
+  /// its stored engine asked for or the generator placed.
   final Set<int> xrayNodeIds;
 
   /// The node [name] stands for in [yaml]; null for a group or a built-in.

@@ -1293,6 +1293,8 @@ class AppState extends ChangeNotifier {
       // Tried again: what Xray reached, what the trial still ran on mihomo
       // and reached, and failed on both.
       for (final name in cands.keys) {
+        // Unknown: what the test ran on is not confirmed; the earlier result stays.
+        if (trial.unknown.contains(name)) continue;
         delays[name] = trial.onXray[name] ?? trial.onMihomo[name] ?? -1;
       }
       dataRevision++;

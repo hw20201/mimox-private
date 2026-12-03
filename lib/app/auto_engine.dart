@@ -29,9 +29,10 @@ Map<String, Node> xrayRetryCandidates(
 }
 
 /// What a [tryOnXray] trial found, by node name: the delays of the nodes
-/// it left on Xray, and of the ones its deployment ran on mihomo after all
-/// (the plugin found missing during the trial).
-typedef XrayTrial = ({Map<String, int> onXray, Map<String, int> onMihomo});
+/// it left on Xray, of the ones its deployment ran on mihomo after all (the
+/// plugin found missing, an override that replaced the plugin's proxy),
+/// and the nodes no confirmed deployment says anything about.
+typedef XrayTrial = ({Map<String, int> onXray, Map<String, int> onMihomo, Set<String> unknown});
 
 /// Moves [cands] to Xray ([engineAutoXray]), re-applies, tests them again,
 /// and moves the ones Xray does not reach back to [engineAuto] (one more
@@ -43,9 +44,12 @@ typedef XrayTrial = ({Map<String, int> onXray, Map<String, int> onMihomo});
 /// was committed (attaching to it failed). So what runs is read from
 /// [serving], the applier's committed deployment (null: unknown), not from
 /// how [reapply] ended, and which nodes run on Xray from that deployment's
-/// own record ([Deployment.xrayNodeIds]), not from what was asked: a node
-/// the trial deployment ran on mihomo was never moved, stays [engineAuto]
-/// and is no Xray result. The stored engines always end up matching what
+/// own record ([Deployment.xrayNodeIds], after the overrides), not from
+/// what was asked: a node the trial deployment ran on mihomo was never
+/// moved, stays [engineAuto] and is no Xray result. What stays on Xray is
+/// decided by the last deployment confirmed after the tests (the trial, or
+/// the re-apply that moved others back); with none confirmed, nothing is
+/// claimed and the nodes are [XrayTrial.unknown]. The stored engines always end up matching what
 /// runs, or, when that is unknown, the user's choice ([engineAuto]) with
 /// every failure reported ([AutoEngineRollbackError],
 /// [AutoEngineUnknownState]).
@@ -56,7 +60,7 @@ Future<XrayTrial> tryOnXray(
   required Deployment? Function() serving,
   required Future<int?> Function(String name) delay,
 }) async {
-  const none = (onXray: <String, int>{}, onMihomo: <String, int>{});
+  const none = (onXray: <String, int>{}, onMihomo: <String, int>{}, unknown: <String>{});
   if (cands.isEmpty) return none;
   final switched = <Node>[];
   // The deployments made here, by applied_configs row: one counts once the
@@ -91,18 +95,23 @@ Future<XrayTrial> tryOnXray(
     final trial = serving();
     final names = cands.keys.toList();
     final results = await Future.wait([for (final name in names) delay(name)]);
-    final onXray = <String, int>{}, onMihomo = <String, int>{};
+    final onXray = <String, int>{}, onMihomo = <String, int>{}, kept = <String, int>{};
+    final unknown = <String>{};
     final reverted = <Node>[];
     for (final (i, name) in names.indexed) {
       final d = results[i];
       final node = cands[name]!;
       final reached = d != null && d > 0;
-      if (trial == null || !trial.xrayNodeIds.contains(node.id)) {
+      if (trial == null) {
+        // What the test ran on is unknown: the user's choice, nothing claimed.
+        await setEngine(node.id, engineAuto);
+        unknown.add(name);
+      } else if (!trial.xrayNodeIds.contains(node.id)) {
         // Not on Xray in what runs: nothing moved, nothing to re-apply.
         await setEngine(node.id, engineAuto);
-        if (reached && trial != null) onMihomo[name] = d;
+        if (reached) onMihomo[name] = d;
       } else if (reached) {
-        onXray[name] = d;
+        kept[name] = d;
       } else {
         await setEngine(node.id, engineAuto);
         reverted.add(node);
@@ -114,7 +123,20 @@ Future<XrayTrial> tryOnXray(
         await setEngine(n.id, engineAutoXray);
       }
     }
-    return (onXray: onXray, onMihomo: onMihomo);
+    // Read again after the tests and the re-apply: the last deployment
+    // confirmed decides. One that does not run a kept node on Xray has it
+    // on auto; with none confirmed nothing is claimed.
+    final last = serving();
+    for (final MapEntry(key: name, value: d) in kept.entries) {
+      final node = cands[name]!;
+      if (last != null && last.xrayNodeIds.contains(node.id)) {
+        onXray[name] = d;
+      } else {
+        await setEngine(node.id, engineAuto);
+        if (last == null) unknown.add(name);
+      }
+    }
+    return (onXray: onXray, onMihomo: onMihomo, unknown: unknown);
   } catch (e, st) {
     // Back to the auto engine, and the core on that only when a deploy here
     // may have changed what runs (the one from before is not known to

@@ -303,7 +303,7 @@ class ConfigApplier {
         yaml: yaml,
         nameByNodeId: gen.nameByNodeId,
         configKeyByNodeId: gen.configKeyByNodeId,
-        xrayNodeIds: gen.xrayNodeIds,
+        xrayNodeIds: gen.xrayRunIds,
         mixedPort: port,
       );
       try {
