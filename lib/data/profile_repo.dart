@@ -234,7 +234,13 @@ class ProfileRepo {
           type: o.type,
           upstreamName: o.upstreamName,
           upstreamId: o.upstreamId,
-          fp: NodeFingerprint(o.fpCore, o.fpFull),
+          // An Xray-only row is identified by its whole outbound. An older
+          // refresh stored its summary's fingerprint as fpFull and kept the
+          // outbound: recover the hash from it. A match writes it back.
+          fp: NodeFingerprint(o.fpCore, switch (o.mihomoSpec == null ? xrayOf(o) : null) {
+            final x? => xrayHash(x),
+            null => o.fpFull,
+          }),
           hasUserData: o.userPatch != null || o.remark != null || o.favorite || referenced.contains(o.id),
         ),
     ], [for (final n in incoming) n.spec], fingerprints: [for (final n in incoming) n.fingerprint]);
