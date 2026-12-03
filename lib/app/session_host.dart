@@ -63,7 +63,13 @@ enum ReceiptStatus {
 /// What the host read back from the resources.
 @immutable
 class HostObservation {
-  const HostObservation({required this.core, this.deploymentId, required this.systemProxy, this.osProxyOwner});
+  const HostObservation({
+    required this.core,
+    this.deploymentId,
+    required this.systemProxy,
+    this.osProxyOwner,
+    this.capture,
+  });
 
   /// `ResourceState` names.
   final String core;
@@ -76,6 +82,13 @@ class HostObservation {
   /// null when it was not read (not supported).
   final String? osProxyOwner;
 
+  /// The MimoX service's device capture as its status reports it (M4-WIN-01):
+  /// `off`, `tun`, `proxify`, or `unknown` when the service did not answer;
+  /// null where there is no service. The v5 service cannot say whose
+  /// deployment it captures for, so this is the state only, and it does not
+  /// decide [verified] yet.
+  final String? capture;
+
   /// What a read that failed leaves.
   static const unknown = HostObservation(core: 'unknown', systemProxy: 'unknown', osProxyOwner: 'unknown');
 
@@ -87,6 +100,7 @@ class HostObservation {
     'deploymentId': deploymentId,
     'systemProxy': systemProxy,
     'osProxyOwner': osProxyOwner,
+    if (capture != null) 'capture': capture,
   };
 
   static HostObservation? fromJson(Object? j) => j is Map
@@ -95,11 +109,14 @@ class HostObservation {
           deploymentId: j['deploymentId'] as String?,
           systemProxy: '${j['systemProxy']}',
           osProxyOwner: j['osProxyOwner'] as String?,
+          capture: j['capture'] as String?,
         )
       : null;
 
   @override
-  String toString() => 'core=$core deployment=$deploymentId systemProxy=$systemProxy os=$osProxyOwner';
+  String toString() =>
+      'core=$core deployment=$deploymentId systemProxy=$systemProxy os=$osProxyOwner'
+      '${capture == null ? '' : ' capture=$capture'}';
 }
 
 /// The host's record of one accepted request.

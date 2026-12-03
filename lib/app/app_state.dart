@@ -2674,6 +2674,19 @@ class _HostExecutor implements SessionExecutor {
       deploymentId: d == null ? null : '${d.rowId}:${d.contentHash}',
       systemProxy: f.systemProxy.observed.name,
       osProxyOwner: s.sysProxyObserved?.owner.name,
+      capture: await _capture(),
     );
+  }
+
+  /// The service's capture, read now; null where there is no service.
+  Future<String?> _capture() async {
+    if (!s._tunSupported || demoMode) return null;
+    try {
+      final t = s.tunStatus = await s.tunService.status();
+      return t.proxify ? 'proxify' : (t.running ? 'tun' : 'off');
+    } catch (_) {
+      // Not answered: the capture is not known (no earlier read stands in).
+      return 'unknown';
+    }
   }
 }
