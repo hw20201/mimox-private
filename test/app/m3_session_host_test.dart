@@ -1205,10 +1205,6 @@ void main() {
       return f.existsSync() ? f.readAsStringSync() : null;
     }
 
-    /// The held hand-back record is on disk (published after the write;
-    /// not polled from the file, which a Windows rename would trip over).
-    bool handedOnDisk(SessionHost h) => h.handoffs.last.to == 'legacy';
-
     // ---------------------------------------------------------- 1. release during the record
 
     test('1: a core-exit release starting while the hand-back is written: the hand-back waits for it '
@@ -1229,10 +1225,11 @@ void main() {
         e.core = 'off';
       });
       hold.release.complete();
-      await until(() => handedOnDisk(h));
       await pumpEventQueue();
       expect(handed, isFalse, reason: 'the old path cannot write while the release runs');
       expect(h.gone, isFalse);
+      expect(h.handoffs.any((r) => r.to == 'legacy'), isFalse,
+          reason: 'stale legacy handoff record is not written while the release still runs');
       gate.complete();
       await release;
       final rec = await back;
@@ -1256,10 +1253,15 @@ void main() {
       await f.core.crash();
       await until(() => f.core.writes.any((w) => w.op == 'proxy:release'));
       hold.release.complete();
-      await until(() => handedOnDisk(h));
       await pumpEventQueue();
       expect(s.sessionHost, same(h), reason: 'the release still runs under the host');
       expect(h.gone, isFalse);
+      expect(
+        h.handoffs.any((r) => r.from == 'host:${h.instanceId}' && r.to == 'legacy'),
+        isFalse,
+        reason: 'stale legacy handoff record is not written while the release still runs',
+      );
+      expect(h.handoffs.last.to, 'host:${h.instanceId}');
       gate.complete();
       await off;
       expect(s.sessionHost, isNull);
@@ -1432,6 +1434,120 @@ void main() {
       expect(f.core.writes.where((w) => w.op == 'proxy:release').single.writer, isNull);
       expect(f.core.osServer, isNull);
       expect(s.sessionHost!.handoffs.last.observed?.systemProxy, 'off');
+    });
+  });
+
+  group('handoff evidence: failed hand-back never leaves a verified legacy record', () {
+    test('release arrives during hand-back commit, then re-read fails: host keeps session and no legacy record exists',
+        () async {
+      final d = await _dir();
+      final e = _Exec()..core = 'on';
+      final h = await _open(d, e);
+      final hold = holdAt(h, 'handoff');
+      final back = h.handBack();
+      await hold.reached.future;
+
+      final gate = Completer<void>();
+      final release = h.emergency('coreExited', () async {
+        await gate.future;
+        e.core = 'unknown';
+      });
+      hold.release.complete();
+      await pumpEventQueue();
+      expect(h.handoffs.any((r) => r.to == 'legacy'), isFalse,
+          reason: 'no premature legacy record while release is still running');
+      expect((_journal(d)['handoffs'] as List).any((r) => (r as Map)['to'] == 'legacy'), isFalse);
+
+      gate.complete();
+      await release;
+      await expectLater(back, throwsA(isA<StateError>()));
+
+      expect(h.accepting, isTrue, reason: 'failed hand-back keeps the session with the host');
+      expect(h.handoffs.any((r) => r.to == 'legacy'), isFalse);
+      final onDisk = (_journal(d)['handoffs'] as List).cast<Map>();
+      expect(onDisk.any((r) => r['to'] == 'legacy'), isFalse,
+          reason: 'journal must not contain a verified legacy record after hand-back failed');
+      expect(onDisk.last['to'], 'host:${h.instanceId}');
+
+      // Once resources read back cleanly, a subsequent hand-back succeeds and writes one verified legacy record.
+      e.core = 'off';
+      final rec = await h.handBack();
+      expect(rec.verified, isTrue);
+      expect(rec.to, 'legacy');
+      expect(rec.observed?.core, 'off');
+      final finalDisk = (_journal(d)['handoffs'] as List).cast<Map>();
+      expect(finalDisk.where((r) => r['to'] == 'legacy'), hasLength(1));
+      expect((finalDisk.last['observed'] as Map)['core'], 'off');
+    });
+
+    test('release arrives during hand-back commit, then retry journal write fails: no legacy record left on disk',
+        () async {
+      final d = await _dir();
+      final e = _Exec()..core = 'on';
+      final h = await _open(d, e);
+      final hold = holdAt(h, 'handoff');
+      final back = h.handBack();
+      await hold.reached.future;
+
+      final gate = Completer<void>();
+      final release = h.emergency('coreExited', () async {
+        await gate.future;
+        e.core = 'off';
+      });
+      // Next handoff commit fails with disk full.
+      h.journalFault = (p) async {
+        if (p == 'handoff') throw const FileSystemException('injected: disk full');
+      };
+      hold.release.complete();
+      await pumpEventQueue();
+      gate.complete();
+      await release;
+      await expectLater(back, throwsA(isA<FileSystemException>()));
+
+      expect(h.accepting, isTrue);
+      expect(h.handoffs.any((r) => r.to == 'legacy'), isFalse);
+      final onDisk = (_journal(d)['handoffs'] as List).cast<Map>();
+      expect(onDisk.any((r) => r['to'] == 'legacy'), isFalse,
+          reason: 'failed retry commit must not leave an earlier verified legacy record on disk');
+    });
+
+    test('through the app: core crashes during hand-back commit and leaves unconfirmed exit: no legacy record on disk',
+        () async {
+      final f = await _hosted(proxy: true);
+      final s = f.state;
+      final h = s.sessionHost!;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final hold = holdAt(h, 'handoff');
+      final off = s.setSessionHost(false);
+      await hold.reached.future;
+
+      final gate = f.core.releaseGate = Completer<void>();
+      f.core.unconfirmed = true;
+      await f.core.crash();
+      await until(() => f.core.writes.any((w) => w.op == 'proxy:release'));
+      hold.release.complete();
+      await pumpEventQueue();
+      gate.complete();
+      await off;
+
+      expect(s.sessionHost, same(h), reason: 'host keeps the session when hand-back fails');
+      expect(s.settings.sessionHost, isTrue);
+      expect(s.lastHandoff?.to, 'host:${h.instanceId}');
+      expect(h.handoffs.any((r) => r.from == 'host:${h.instanceId}' && r.to == 'legacy'), isFalse);
+      final onDisk = (_journal(s.dataDir)['handoffs'] as List).cast<Map>();
+      expect(onDisk.any((r) => r['from'] == 'host:${h.instanceId}' && r['to'] == 'legacy'), isFalse,
+          reason: 'failed setSessionHost(false) must not leave a verified legacy handoff record');
+      expect(onDisk.last['to'], 'host:${h.instanceId}');
+
+      // After core exit is confirmed, handing back succeeds cleanly.
+      f.core.unconfirmed = false;
+      await s.setSessionHost(false);
+      expect(s.sessionHost, isNull);
+      expect(s.lastHandoff?.to, 'legacy');
+      expect(s.lastHandoff?.verified, isTrue);
+      final after = (_journal(s.dataDir)['handoffs'] as List).cast<Map>();
+      expect(after.where((r) => r['from'] == 'host:${h.instanceId}' && r['to'] == 'legacy'), hasLength(1));
     });
   });
 }
