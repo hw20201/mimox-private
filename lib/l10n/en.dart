@@ -1461,4 +1461,5 @@ const en = <String, String>{
   '内核没有确认退出': 'The core did not confirm that it exited',
   '停止内核失败：{0}': 'Stopping the core failed: {0}',
   '清理：{0}': 'Cleanup: {0}',
+  '{0} 秒内没有完成': 'Not finished within {0} seconds',
 };

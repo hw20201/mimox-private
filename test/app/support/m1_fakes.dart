@@ -65,6 +65,13 @@ class FakeMihomo {
   /// GET /proxies fails (the controller times out or errors).
   bool failGroups = false;
 
+  /// GET /proxies never answers (until [release]); /version still does.
+  bool hangGroups = false;
+  final _hung = Completer<void>();
+  void release() {
+    if (!_hung.isCompleted) _hung.complete();
+  }
+
   /// Runs after each load: lets a test change what the core reports
   /// (a group missing, another type, a member gone).
   void Function(FakeMihomo m)? afterLoad;
@@ -133,6 +140,9 @@ class FakeMihomo {
     req.response.headers.contentType = ContentType.json;
     if (path == '/version') {
       req.response.write(jsonEncode({'version': 'fake'}));
+    } else if (path == '/proxies' && req.method == 'GET' && hangGroups) {
+      await _hung.future;
+      req.response.statusCode = 503;
     } else if (path == '/proxies' && req.method == 'GET' && failGroups) {
       req.response.statusCode = 500;
       req.response.write(jsonEncode({'message': 'injected: controller failed to list groups'}));
@@ -397,7 +407,10 @@ Future<M1Fixture> openM1({
   // The test binding answers every HTTP request with 400 otherwise.
   HttpOverrides.global = null;
   final mihomo = await FakeMihomo.start();
-  addTearDown(() => mihomo.server.close(force: true));
+  addTearDown(() {
+    mihomo.release();
+    return mihomo.server.close(force: true);
+  });
   final proxyPort = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
   proxyPort.listen((s) => s.destroy());
   addTearDown(proxyPort.close);

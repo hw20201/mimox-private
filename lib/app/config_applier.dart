@@ -56,6 +56,10 @@ class ApplyOutcome {
 class ConfigApplier {
   ConfigApplier(this.repo, this.core, this.dataDir);
 
+  /// The whole selection restore after a rollback, every request included
+  /// (tests shorten it).
+  Duration selectionRestoreDeadline = const Duration(seconds: 5);
+
   final ProfileRepo repo;
   final CoreController core;
   final Directory dataDir;
@@ -460,7 +464,13 @@ class ConfigApplier {
     _serving = target;
     List<String> issues;
     try {
-      issues = await _restoreLiveSelections(api!, target, live);
+      // One deadline for every request of the selection restore: past it
+      // the requests are closed (finally) and the result is unverified, so
+      // a hung controller cannot hold the guard and block a disconnect.
+      issues = await _restoreLiveSelections(api!, target, live).timeout(selectionRestoreDeadline,
+          onTimeout: () => [
+                tr('策略组选择无法核实：{0}', [tr('{0} 秒内没有完成', ['${selectionRestoreDeadline.inSeconds}'])])
+              ]);
     } catch (e) {
       issues = [tr('策略组选择无法核实：{0}', ['$e'])];
     } finally {
