@@ -45,6 +45,9 @@ import 'runtime_facts.dart';
 import 'settings.dart';
 import '../l10n/l10n.dart';
 
+/// What a delay test measured on ([AppState._measuring]).
+typedef _Measured = ({MihomoApi api, Deployment? at, Map<int, Object> nodes});
+
 /// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
 class AppState extends ChangeNotifier {
   AppState._(this.db, this.repo, this.core, this.applier, this.settings, this.dataDir);
@@ -812,7 +815,18 @@ class AppState extends ChangeNotifier {
     final ids = g.nodeIdByName.values.toList();
     final rows = await (db.select(db.nodes)..where((n) => n.id.isIn(ids))).get();
     final byId = {for (final r in rows) r.id: r};
+    final before = nodeByName;
     nodeByName = {for (final e in g.nodeIdByName.entries) if (byId[e.value] != null) e.key: byId[e.value]!};
+    // A delay speaks about a node as it ran: kept while the name still
+    // means that node with that config, dropped for another profile's node
+    // of the same name or an edited one (the core's own history comes back
+    // with refreshGroups).
+    delays = {
+      for (final e in delays.entries)
+        if ((before[e.key], nodeByName[e.key]) case (final o?, final n?)
+            when o.id == n.id && nodeConfigKey(o) == nodeConfigKey(n))
+          e.key: e.value,
+    };
   }
 
   /// Deterministic snapshot tag (SHA-256) for the notification card so an
@@ -1081,47 +1095,75 @@ class AppState extends ChangeNotifier {
       }
       return;
     }
-    final at = applier.serving;
+    final m = _measuring(a, g.members);
     testing.add(g.name);
     notifyListeners();
     try {
       final r = await a.groupDelay(g.name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
       // Measured on what ran then; another config may use the same names now.
-      if (!identical(api, a)) return;
-      for (final m in g.members) {
-        delays[m] = r[m] ?? -1;
+      if (!_stillRuns(m)) return;
+      for (final name in g.members) {
+        delays[name] = r[name] ?? -1;
       }
       await refreshGroups();
-      final failed = [for (final m in g.members) if ((r[m] ?? -1) <= 0) m];
-      if (!await _autoEngine(failed, a, at)) return;
-      final stillFailed = [for (final m in failed) if ((delays[m] ?? -1) <= 0) m];
-      if (stillFailed.isNotEmpty) {
-        await _diagnoseFailedNodes(stillFailed, allowAutoSwitch: stillFailed.length == g.members.length);
-      }
+      final failed = [for (final name in g.members) if ((r[name] ?? -1) <= 0) name];
+      if (failed.isEmpty || !await _autoEngine(failed, m)) return;
+      await _diagnoseFailedNodes(failed, m, allowAutoSwitch: failed.length == g.members.length);
     } finally {
       testing.remove(g.name);
       notifyListeners();
     }
   }
 
-  Future<void> testOne(String proxy, {bool autoSwitch = true}) async {
+  Future<void> testOne(String proxy) async {
     final a = api;
     if (a == null) return _testOffline([proxy]);
-    final at = applier.serving;
-    testing.add(proxy);
+    final m = _measuring(a, [proxy]);
+    final r = await _measure(m, [proxy]);
+    if (r == null || r[proxy]! > 0) return;
+    if (await _autoEngine([proxy], m)) await _diagnoseFailedNodes([proxy], m, allowAutoSwitch: true);
+  }
+
+  /// What a delay test measures: through controller [api], the deployment
+  /// it reached ([at], null when this process did not deploy it), and the
+  /// tested nodes as that deployment runs them (by id, [nodeConfigKey]).
+  _Measured _measuring(MihomoApi a, Iterable<String> names) => (
+        api: a,
+        at: applier.serving,
+        nodes: {
+          for (final name in names)
+            if (nodeByName[name] case final n?) n.id: nodeConfigKey(n),
+        },
+      );
+
+  /// [m] still speaks about what runs: the same controller on the same
+  /// deployment (every apply attaches a new one, a disconnect drops both).
+  bool _stillRuns(_Measured m) => identical(api, m.api) && applier.serving?.rowId == m.at?.rowId;
+
+  /// Node [id] as stored now, when it is still the one [m] tested.
+  Future<Node?> _testedNode(_Measured m, int id) async {
+    final n = await repo.node(id);
+    return n != null && nodeConfigKey(n) == m.nodes[id] ? n : null;
+  }
+
+  /// Tests [names] through [m]; their delays (-1: failed) when [m] still
+  /// speaks about what runs once they answered, else null and nothing is
+  /// recorded.
+  Future<Map<String, int>?> _measure(_Measured m, Iterable<String> names) async {
+    if (!_stillRuns(m)) return null;
+    final batch = names.toList();
+    testing.addAll(batch);
     notifyListeners();
     try {
-      final d = await a.delay(proxy, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
-      if (!identical(api, a)) return;
-      delays[proxy] = d ?? -1;
-      if (autoSwitch && (d ?? -1) <= 0) {
-        if (!await _autoEngine([proxy], a, at)) return;
-        if ((delays[proxy] ?? -1) <= 0) {
-          await _diagnoseFailedNodes([proxy], allowAutoSwitch: true);
-        }
-      }
+      final ds = await Future.wait([
+        for (final n in batch) m.api.delay(n, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+      ]);
+      if (!_stillRuns(m)) return null;
+      final r = {for (final (i, n) in batch.indexed) n: ds[i] ?? -1};
+      delays.addAll(r);
+      return r;
     } finally {
-      testing.remove(proxy);
+      testing.removeAll(batch);
       notifyListeners();
     }
   }
@@ -1156,32 +1198,40 @@ class AppState extends ChangeNotifier {
   /// others go back. Users see a dead node, not a core problem, so MimoX
   /// switches for them instead of asking.
   ///
-  /// [failed] were tested through [a] while [at] served. The switch changes
-  /// what runs, so it waits its turn in [_guard] behind whatever the user
-  /// started meanwhile, and then acts only on that same deployment: every
-  /// apply records a new row and attaches a new controller, a disconnect
-  /// forgets both. Its nodes are found by [at]'s names, never by the names
-  /// running now, and read again: an engine chosen meanwhile stays.
-  /// False when the test no longer speaks about what runs.
-  Future<bool> _autoEngine(List<String> failed, MihomoApi a, Deployment? at) async {
-    if (at == null || !identical(api, a)) return identical(api, a);
+  /// [failed] failed when measured by [m]. The switch changes what runs, so
+  /// it waits its turn in [_guard] behind whatever the user started
+  /// meanwhile, and then acts only while [m] still speaks about what runs
+  /// ([_stillRuns]), on a deployment this process made. Its nodes are found
+  /// by that deployment's names, never by the names running now, and read
+  /// again: a node changed since its test (its engine, its proxy) is left
+  /// as the user made it, the old result says nothing about it.
+  ///
+  /// True when, afterwards, [m] still speaks about what runs and [failed]
+  /// still fail there: nothing was deployed. False when what runs changed
+  /// (another deployment, a disconnect, a trial of this turn) or the turn
+  /// failed ([lastError]): nothing more may be concluded from the test.
+  Future<bool> _autoEngine(List<String> failed, _Measured m) async {
+    if (!_stillRuns(m)) return false;
     // Nothing worth trying (the in-memory index): no turn to wait for.
-    if (xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing).isEmpty) {
+    if (m.at == null ||
+        xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing).isEmpty) {
       return true;
     }
-    var current = false;
+    var still = false;
     await _guard(() async {
-      current = identical(api, a);
-      if (!current || applier.serving?.rowId != at.rowId) return;
-      final idByName = {for (final e in at.nameByNodeId.entries) e.value: e.key};
+      if (!_stillRuns(m)) return;
+      final idByName = {for (final e in m.at!.nameByNodeId.entries) e.value: e.key};
       final tested = {
         for (final name in failed)
-          if (idByName[name] case final id?) name: ?await repo.node(id),
+          if (idByName[name] case final id?) name: ?await _testedNode(m, id),
       };
       final now = DateTime.now();
       final cands =
           xrayRetryCandidates(failed, tested, _xrayTriedAt, now: now, xrayPluginMissing: applier.xrayPluginMissing);
-      if (cands.isEmpty) return;
+      if (cands.isEmpty) {
+        still = true;
+        return;
+      }
       for (final n in cands.values) {
         _xrayTriedAt[n.id] = now;
       }
@@ -1192,12 +1242,15 @@ class AppState extends ChangeNotifier {
         serving: () => applier.serving,
         delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
       );
-      delays.addAll(ok);
+      // Tried on both engines: what Xray reached, and failed on both.
+      for (final name in cands.keys) {
+        delays[name] = ok[name] ?? -1;
+      }
       dataRevision++;
       if (ok.isNotEmpty) _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]));
       await refreshGroups();
     });
-    return current;
+    return still;
   }
 
   /// After connecting or switching: the node the main group is using right
@@ -1219,16 +1272,11 @@ class AppState extends ChangeNotifier {
         n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) && !applier.xrayPluginMissing;
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
-    final at = applier.serving;
-    final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
-    if ((d ?? -1) > 0 || !identical(api, a)) return;
-    if (xrayEligible) {
-      if (!await _autoEngine([name], a, at)) return;
-      if ((delays[name] ?? -1) > 0) return;
-    }
-    if (dnsEligible) {
-      await _diagnoseFailedNodes([name], allowAutoSwitch: true);
-    }
+    final m = _measuring(a, [name!]);
+    final d = await a.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+    if ((d ?? -1) > 0 || !_stillRuns(m)) return;
+    if (xrayEligible && !await _autoEngine([name], m)) return;
+    if (dnsEligible) await _diagnoseFailedNodes([name], m, allowAutoSwitch: true);
   }
 
   List<String> _runningProxyServerNameservers() {
@@ -1247,8 +1295,10 @@ class AppState extends ChangeNotifier {
   /// - If a bare WireGuard/OpenVPN or commercial VPN domain cannot be fixed
   ///   automatically on an unflipped network, emits a one-time actionable
   ///   [DnsAdvisory] prompting the user to set a chained front proxy.
-  Future<void> _diagnoseFailedNodes(List<String> failed, {required bool allowAutoSwitch}) async {
-    if (demoMode || _dnsGuardBusy || api == null || !running || failed.isEmpty) return;
+  ///
+  /// [failed] failed when measured by [m].
+  Future<void> _diagnoseFailedNodes(List<String> failed, _Measured m, {required bool allowAutoSwitch}) async {
+    if (demoMode || _dnsGuardBusy || !running || failed.isEmpty || !_stillRuns(m)) return;
 
     (String name, Node node, String host)? pick;
     for (final name in failed) {
@@ -1429,17 +1479,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// Tests a set of proxies a few at a time.
+  /// Tests a set of proxies a few at a time, all on what ran when the first
+  /// started: the rest is dropped once that changes.
   Future<void> testMany(List<String> names) async {
     final a = api;
     if (a == null) return _testOffline(names);
-    final at = applier.serving;
+    final m = _measuring(a, names);
     final k = settings.testConcurrency.clamp(1, 64);
+    final failed = <String>[];
     for (var i = 0; i < names.length; i += k) {
-      await Future.wait([for (final n in names.skip(i).take(k)) testOne(n, autoSwitch: false)]);
+      final r = await _measure(m, names.skip(i).take(k));
+      if (r == null) return;
+      failed.addAll([for (final e in r.entries) if (e.value <= 0) e.key]);
     }
-    final failed = [for (final n in names) if ((delays[n] ?? -1) <= 0) n];
-    await _autoEngine(failed, a, at);
+    if (failed.isNotEmpty) await _autoEngine(failed, m);
   }
 
   // ---------------------------------------------------------------- profiles

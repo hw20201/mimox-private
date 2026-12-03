@@ -636,7 +636,7 @@ void main() {
         expect(core.targets.length, reloads);
         expect(await engineOf(hkB), engineAuto, reason: 'B\'s HK-01 is not the node A tested');
         expect(await engineOf(hkA), engineAuto);
-        expect(f.state.delays['HK-01'], isNot(-1), reason: 'A\'s result is not shown as B\'s');
+        expect(f.state.delays['HK-01'], isNull, reason: 'A\'s result is not shown as B\'s');
       });
 
       test('B: the user locks the node to mihomo while its test runs', () async {
@@ -720,6 +720,93 @@ void main() {
         expect(core.loaded, isNot(contains(xrayPluginKey)));
         expect(await engineOf(hkB), engineAuto);
       });
+
+      // ---------------------------------------------------------- round 4
+
+      /// The user edits HK-01 while its test runs; the core refuses the
+      /// edit and the deployment the test ran on is restored (same row).
+      Future<void> editRefusedDuringTest(Future<void> Function() edit, bool Function(Node) edited) async {
+        final t = f.state.testOne('HK-01');
+        await asked.future;
+        final row = applier.serving!.rowId;
+        core.failReloads = 1; // the edit's reload; the restore works
+        await edit();
+        expect(applier.serving?.rowId, row, reason: 'the deployment the test ran on serves again');
+        final loaded = core.loaded;
+        final reloads = core.targets.length;
+        release.complete();
+        await t;
+        expect(core.targets.length, reloads, reason: 'no trial of the edited node on an old result');
+        expect(core.loaded, loaded);
+        expect(applier.serving?.rowId, row);
+        final n = (await repo.node(hkA))!;
+        expect(edited(n), isTrue, reason: 'the edit is kept');
+        expect(n.engine, engineAuto, reason: 'not marked as reached by Xray');
+      }
+
+      test('round 4, P1-01 A: the Xray outbound is edited during the test, its deployment refused', () async {
+        final out = Map<String, Object?>.from(jsonDecode((await repo.node(hkA))!.xrayOutbound!) as Map);
+        out['mux'] = {'enabled': true, 'concurrency': 4};
+        await editRefusedDuringTest(
+          () => f.state.saveXrayOutbound(hkA, out),
+          (n) => (jsonDecode(n.xrayOutbound!) as Map)['mux'] != null,
+        );
+      });
+
+      test('round 4, P1-01 B: the mihomo spec is edited during the test, its deployment refused', () async {
+        final spec = Map<String, Object?>.from(jsonDecode((await repo.node(hkA))!.mihomoSpec!) as Map);
+        await editRefusedDuringTest(
+          () => f.state.change(() => repo.saveNodeSpec(hkA, {...spec, 'port': 8443})),
+          (n) => (jsonDecode(n.mihomoSpec!) as Map)['port'] == 8443 && n.xrayOutbound != null,
+        );
+      });
+
+      test('round 4, P2-01: testMany stops on a switch; B is not tested for A\'s batch', () async {
+        f.state.settings.testConcurrency = 1;
+        hkTests = 1; // B's node in use answers; the batch's HK-01 is held below
+        final held = Completer<void>(), go = Completer<void>();
+        final asked = <String>[];
+        f.mihomo.onDelay = (name) async {
+          asked.add(name);
+          if (name == 'HK-01' && !held.isCompleted) {
+            held.complete();
+            await go.future;
+            return null;
+          }
+          return name == 'HK-01' ? 80 : 50;
+        };
+        final t = f.state.testMany(['HK-01', 'M-socks']);
+        await held.future;
+        await f.state.setActive(sub);
+        final reloads = core.targets.length;
+        asked.clear();
+        go.complete();
+        await t;
+        expect(asked, isNot(contains('M-socks')), reason: 'the rest of A\'s batch never runs on B');
+        expect(f.state.delays['HK-01'], isNull, reason: 'A\'s result is not B\'s');
+        expect(f.state.delays['M-socks'], isNull);
+        expect(core.targets.length, reloads, reason: 'no trial from a mixed batch');
+        expect(await engineOf(hkB), engineAuto);
+        expect(await engineOf(hkA), engineAuto);
+      });
+
+      test(
+        'round 4, P2-02: A\'s delay is not shown for B\'s HK-01, and a late result of A does not come back',
+        () async {
+          hkTests = 1;
+          await f.state.testOne('HK-01');
+          expect(f.state.delays['HK-01'], 80, reason: 'measured on A');
+          hkTests = 0; // the next HK-01 test is held, then fails
+          final t = f.state.testOne('HK-01');
+          await asked.future;
+          expect(f.state.delays['HK-01'], 80);
+          await f.state.setActive(sub);
+          expect(f.state.delays['HK-01'], isNull, reason: 'B\'s HK-01 is not tested yet');
+          release.complete();
+          await t;
+          expect(f.state.delays['HK-01'], isNull, reason: 'A\'s late result does not land on B');
+        },
+      );
     });
 
     test('a failed rollback is reported with the failure, never dropped', () async {

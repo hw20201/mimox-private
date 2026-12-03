@@ -3,6 +3,11 @@ import '../data/profile_repo.dart';
 import '../l10n/l10n.dart';
 import 'runtime_facts.dart' show Deployment, RecoveryResult;
 
+/// What a delay test of node [n] speaks about: the stored fields its proxy
+/// and its backend are generated from (not its favourite, hidden or order
+/// flags). Equal keys, the same proxy in the same backend.
+Object nodeConfigKey(Node n) => (n.type, n.upstreamName, n.engine, n.mihomoSpec, n.xrayOutbound, n.userPatch);
+
 /// F-PRX-12 auto engine: of the nodes that just failed a test, the ones
 /// worth retrying on the Xray plugin — on the auto engine, currently run by
 /// mihomo, with an Xray outbound, and not tried within [retryAfter]. None
