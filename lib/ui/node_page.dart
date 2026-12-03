@@ -8,6 +8,7 @@ import '../app/app_state.dart';
 import '../app/providers.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart' show xrayOf, isAutoEngine, engineRun;
+import '../domain/engine_issue_presenter.dart';
 import '../domain/engine_policy.dart' show engineAuto, engineAutoXray, EngineRun, OnMihomo, OnXray, EngineBlocked;
 import '../domain/share_link.dart';
 import '../domain/xray.dart';

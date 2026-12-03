@@ -12,6 +12,7 @@ import '../data/db.dart';
 import '../data/profile_repo.dart';
 import '../domain/clash_profile.dart' show tryLoadYamlMap;
 import '../domain/engine_capability.dart';
+import '../domain/engine_issue_presenter.dart';
 import '../domain/compile_plan.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';

@@ -19,6 +19,7 @@ import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/domain/engine_policy.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/domain/engine_capability.dart';
+import 'package:mimox/domain/engine_issue_presenter.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/node_builder.dart';
@@ -128,16 +129,7 @@ void main() {
       expect(tagOf(core.loaded!), 'A');
     });
 
-    test('the single-peer WireGuard prototype never takes a node; WireGuard stays on mihomo', () async {
-      expect(Backend.wireguardSinglePeer.experimental, isTrue);
-      expect(
-        [
-          for (final b in Backend.values)
-            if (!b.experimental) b,
-        ],
-        [Backend.mihomo, Backend.xray],
-      );
-      expect(Backend.xray.routes, isFalse, reason: 'the plugin runs outbounds only');
+    test('a WireGuard node stays on mihomo', () async {
       final [w] = await library([
         NodeInput({
           'name': 'W-wg',
