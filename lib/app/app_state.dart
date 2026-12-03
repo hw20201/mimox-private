@@ -257,7 +257,7 @@ class AppState extends ChangeNotifier {
     if (uiBackground == background) return;
     uiBackground = background;
     if (background) {
-      _stopLiveStreams();
+      unawaited(_stopLiveStreams());
       _scheduleLightweightExit();
       notifyListeners();
     } else {
@@ -1025,15 +1025,32 @@ class AppState extends ChangeNotifier {
         await _attach();
       });
 
+  Future<void> _streamsClosing = Future<void>.value();
+
+  /// Completes once every cancelled live stream subscription has settled.
+  Future<void> get liveStreamsSettled => _streamsClosing;
+
+  /// Unexpected errors raised while cancelling live stream subscriptions,
+  /// preserved for diagnostics instead of dropped or left unhandled.
+  final List<String> streamCancelDiagnostics = [];
+
+  @visibleForTesting
+  Stream<Traffic> Function(MihomoApi a)? trafficStreamOverride;
+
+  @visibleForTesting
+  Stream<LogLine> Function(MihomoApi a)? logStreamOverride;
+
   void _startLiveStreams(MihomoApi a) {
-    _stopLiveStreams();
-    _trafficSub = a.traffic().listen((t) {
+    unawaited(_stopLiveStreams());
+    final trafficStream = (trafficStreamOverride ?? (api) => api.traffic())(a);
+    final logStream = (logStreamOverride ?? (api) => api.logs(level: 'info'))(a);
+    _trafficSub = trafficStream.listen((t) {
       traffic = t;
       trafficHistory.add(t);
       if (trafficHistory.length > 60) trafficHistory.removeAt(0);
       notifyListeners();
     }, onError: (_) {});
-    _logSub = a.logs(level: 'info').listen((l) {
+    _logSub = logStream.listen((l) {
       recentLogs.add(l);
       if (recentLogs.length > _maxRecentLogs) {
         recentLogs.removeRange(0, recentLogs.length - _maxRecentLogs);
@@ -1048,13 +1065,33 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  void _stopLiveStreams() {
-    _trafficSub?.cancel();
+  Future<void> _stopLiveStreams() {
+    final trafficSub = _trafficSub;
+    final logSub = _logSub;
     _trafficSub = null;
-    _logSub?.cancel();
     _logSub = null;
     _statsTimer?.cancel();
     _statsTimer = null;
+    final cancels = <Future<void>>[
+      if (trafficSub != null) _cancelLiveStream('traffic', trafficSub),
+      if (logSub != null) _cancelLiveStream('logs', logSub),
+    ];
+    if (cancels.isEmpty) return _streamsClosing;
+    final pending = Future.wait(cancels).then((_) {});
+    _streamsClosing = _streamsClosing.then((_) => pending);
+    return pending;
+  }
+
+  Future<void> _cancelLiveStream(String name, StreamSubscription<Object?> sub) async {
+    try {
+      await sub.cancel();
+    } on HttpException {
+      // Expected when the controller HTTP stream closes mid-cancel.
+    } on SocketException {
+      // Expected when the controller socket closes mid-cancel.
+    } catch (e) {
+      streamCancelDiagnostics.add('$name cancel: $e');
+    }
   }
 
   Future<void> _attach() async {
@@ -1074,7 +1111,7 @@ class AppState extends ChangeNotifier {
 
   void _detach() {
     _cancelLightweightExit();
-    _stopLiveStreams();
+    unawaited(_stopLiveStreams());
     stats = NetStats.zero;
     api?.close();
     api = null;
@@ -2729,17 +2766,22 @@ class AppState extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     final (h, lock) = (_host, _lock);
-    _closed = () async {
-      try {
-        await h?.close();
-      } finally {
-        await lock?.release();
-      }
-    }();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
     _detach();
+    final streamsDone = _streamsClosing;
+    _closed = () async {
+      try {
+        await h?.close();
+      } finally {
+        try {
+          await lock?.release();
+        } finally {
+          await streamsDone;
+        }
+      }
+    }();
     _dnsAdvisories.close();
     _notices.close();
     _takeoverNeeds.close();
