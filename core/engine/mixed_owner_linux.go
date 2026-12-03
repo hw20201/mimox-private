@@ -82,7 +82,7 @@ func verifyLoopbackPeerOwner(serverPort, clientPort uint16) error {
 	wantRemoteV6 := fmt.Sprintf("%s:%04X", v6, clientPort)
 
 	var lastErr error
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 25; attempt++ {
 		inode, found, err := findProcNetInode("/proc/net/tcp", wantLocalV4, wantRemoteV4)
 		if err != nil {
 			lastErr = err
@@ -94,7 +94,10 @@ func verifyLoopbackPeerOwner(serverPort, clientPort uint16) error {
 				lastErr = err6
 			}
 		}
-		if found {
+		// On Linux, a freshly handshaken socket sitting in the kernel accept
+		// queue has inode "0" until Accept() installs its fd in userspace; wait
+		// briefly for Accept() to assign the real socket inode.
+		if found && inode != "" && inode != "0" {
 			owned, err := currentProcessOwnsSocketInode(inode)
 			if err != nil {
 				return fmt.Errorf("check /proc/self/fd failed: %w", err)
