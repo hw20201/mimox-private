@@ -836,7 +836,7 @@ class ConfigApplier {
     } catch (e) {
       return tr('停止内核失败：{0}', ['$e']);
     }
-    return core.isRunning ? tr('内核没有确认退出') : null;
+    return core.isRunning || core.exitUnconfirmed ? tr('内核没有确认退出') : null;
   }
 
   /// Within 5 s overall (each request too: a connected request waiting for

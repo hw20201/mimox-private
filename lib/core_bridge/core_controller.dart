@@ -73,6 +73,10 @@ abstract class CoreController {
 
   bool get isRunning;
 
+  /// A core was asked to stop and its exit is not seen yet: it may still
+  /// run (and hold its ports). Never "off" while true.
+  bool get exitUnconfirmed => false;
+
   /// Tools request (core/tools/call.go): script override, backup seal/open.
   /// Returns the decoded response; `error` is set on failure.
   Future<Map<String, Object?>> call(Map<String, Object?> request);
