@@ -816,7 +816,9 @@ class ConfigApplier {
     final sub = core.status.listen((s) {
       if (done.isCompleted) return;
       if (s.state == CoreState.running) done.complete(null);
-      if (s.state == CoreState.error) done.complete(s.error ?? tr('内核启动失败'));
+      if (s.state == CoreState.error || (s.state == CoreState.stopping && s.error != null)) {
+        done.complete(s.error ?? tr('内核启动失败'));
+      }
     });
     try {
       if (!await core.start(req)) return tr('没有获得 VPN 权限');

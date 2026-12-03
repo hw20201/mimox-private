@@ -150,15 +150,19 @@ class DesktopCore extends CoreController {
       _emit(const CoreStatus(CoreState.running));
       return true;
     } catch (e) {
-      _emit(CoreStatus(CoreState.error, error: '$e'));
-      // Not READY: ended through the same exit confirmation as a stop.
+      final why = '$e';
+      // Not READY: while the process is still held, report stopping (with the
+      // start failure reason) until the same exit listener sees it exit.
       if (_proc case final p?) {
         _endpoint = null;
+        _emit(CoreStatus(CoreState.stopping, error: why));
         try {
           await _end(p, graceful: false);
         } catch (_) {
           // Reported by _end; the handle stays for the next stop.
         }
+      } else {
+        _emit(CoreStatus(CoreState.error, error: why));
       }
       return true;
     }
@@ -169,6 +173,9 @@ class DesktopCore extends CoreController {
     final p = _proc;
     if (p == null) return;
     final retry = _ending;
+    // Actively waiting for the same process to exit again: _end sets
+    // _unconfirmed back to true if this wait also times out.
+    _unconfirmed = false;
     _emit(const CoreStatus(CoreState.stopping));
     if (!retry) {
       _endpoint = null;

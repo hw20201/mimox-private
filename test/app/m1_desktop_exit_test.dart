@@ -243,4 +243,96 @@ void main() {
     expect(f.procs, hasLength(2));
     expect(f.state.runtimeFacts.core, ResourceState.on);
   });
+
+  test('READY failure with late exit stays stopping/unknown until the process exits, then off / Idle keeping error',
+      () async {
+    final f = await _open();
+    final proc = _FakeProcess(firstLine: 'ERROR bad config')..exitsOnKill = false;
+    f.next = () => proc;
+
+    final seenWhileAliveAfterKill = <({ResourceState core, SessionOutcome outcome})>[];
+    void record() {
+      if (proc.kills > 0 && !proc.exited) {
+        final facts = f.state.runtimeFacts;
+        seenWhileAliveAfterKill.add((core: facts.core, outcome: facts.outcome));
+      }
+    }
+
+    f.state.addListener(record);
+    addTearDown(() => f.state.removeListener(record));
+
+    final connecting = f.state.connect();
+    // Wait until DesktopCore has killed the failed process and is awaiting its exit.
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (proc.kills == 0 && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(proc.kills, greaterThan(0));
+    expect(proc.exited, isFalse);
+    await pumpEventQueue();
+    record();
+
+    expect(seenWhileAliveAfterKill, isNotEmpty);
+    for (final snap in seenWhileAliveAfterKill) {
+      expect(snap.core, anyOf(ResourceState.stopping, ResourceState.unknown),
+          reason: 'must never report off while the failed process is still held');
+      expect(snap.outcome, isNot(SessionOutcome.idle));
+    }
+
+    // Late exit within killWait confirms the same process is gone.
+    proc.exit(1);
+    await connecting;
+    await expectOffIdle(f.state);
+    expect(f.state.applier.lastAttempt?.phase, DeployPhase.stopped);
+    expect(f.state.lastError, contains('bad config'));
+  });
+
+  test('stop retry after unconfirmed READY-failure exit shows stopping while retrying, then off / Idle', () async {
+    final f = await _open();
+    final proc = _FakeProcess(firstLine: 'ERROR bad config')..exitsOnKill = false;
+    f.next = () => proc;
+
+    await f.state.connect();
+    expectUnknownNotOff(f.state);
+    expect(f.state.lastError, contains('bad config'));
+    final killsBeforeRetry = proc.kills;
+
+    final retry = f.state.disconnect();
+    final deadline = DateTime.now().add(const Duration(seconds: 2));
+    while (proc.kills == killsBeforeRetry && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    await pumpEventQueue();
+    expect(proc.exited, isFalse);
+    expect(f.state.runtimeFacts.core, ResourceState.stopping, reason: 'retry wait should report stopping');
+    expect(f.state.runtimeFacts.outcome, isNot(SessionOutcome.idle));
+
+    proc.exit(1);
+    await retry;
+    await expectOffIdle(f.state);
+  });
+
+  test('reconnect during unconfirmed READY-failure exit starts nothing new; after exit confirmed it starts', () async {
+    final f = await _open();
+    final proc = _FakeProcess(firstLine: 'ERROR bad config')..exitsOnKill = false;
+    f.next = () => proc;
+
+    await f.state.connect();
+    expectUnknownNotOff(f.state);
+    expect(f.procs, hasLength(1));
+
+    // Reconnect attempt while the failed process refuses to exit: must not start a new process.
+    f.next = f.ready;
+    await f.state.connect();
+    expect(f.procs, hasLength(1), reason: 'must not start a second core while old process exit is unconfirmed');
+    expectUnknownNotOff(f.state);
+
+    // Once the old process finally exits, state returns to off / Idle and connect starts a new process.
+    proc.exit(1);
+    await expectOffIdle(f.state);
+    await f.state.connect();
+    expect(f.procs, hasLength(2));
+    expect(f.state.runtimeFacts.core, ResourceState.on);
+    expect(f.state.runtimeFacts.outcome, SessionOutcome.active);
+  });
 }
