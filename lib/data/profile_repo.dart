@@ -749,10 +749,12 @@ class ProfileRepo {
   /// a subscription refresh asks whether the new data is usable, and an
   /// engine the user locked is a deployment question.
   gen.GenNode _genNode(Node n, {required bool xrayPlugin, required bool engineChoice}) {
-    final run = engineRun(engineChoice ? n : n.copyWith(engine: engineAuto), xrayPlugin: xrayPlugin);
+    // Decoded once: the engine decision and the spec read the same values.
+    final c = capabilityOf(engineChoice ? n : n.copyWith(engine: engineAuto));
+    final run = decideEngine(c, xrayPlugin: xrayPlugin);
     return gen.GenNode(
       id: n.id,
-      spec: effectiveSpec(n),
+      spec: specFrom(n, c),
       displayName: n.remark ?? n.upstreamName,
       stale: n.stale,
       xray: run is OnXray ? run.outbound : null,
@@ -779,7 +781,11 @@ class ProfileRepo {
       {gen.ManagedSettings managed = const gen.ManagedSettings(),
       bool xrayPlugin = true,
       bool engineChoice = true}) async {
-    gen.GenNode genNode(Node n) => _genNode(n, xrayPlugin: xrayPlugin, engineChoice: engineChoice);
+    // One GenNode per node for this compile: the chain search, the node list
+    // and the borrowed / template groups share it.
+    final built = <int, gen.GenNode>{};
+    gen.GenNode genNode(Node n) =>
+        built[n.id] ??= _genNode(n, xrayPlugin: xrayPlugin, engineChoice: engineChoice);
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     var own = await (db.select(db.nodes)
           ..where((n) => n.ownerProfile.equals(profileId))
@@ -1129,13 +1135,7 @@ class ProfileRepo {
   /// node: a summary of its outbound (type, server, port), for display. A
   /// record stored with neither (before [NodeInput] refused it) shows its
   /// stored name and type only; [decideEngine] refuses to run it.
-  ProxyMap effectiveSpec(Node n) => n.mihomoSpec == null
-      ? switch (xrayOf(n)) {
-          final x? => xraySummary(x, name: n.upstreamName),
-          null => {'name': n.upstreamName, 'type': n.type},
-        }
-      : mergePatch(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map),
-          n.userPatch == null ? null : Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
+  ProxyMap effectiveSpec(Node n) => specFrom(n, capabilityOf(n));
 
   /// F-PRX-12: which engine runs the node ([engineAuto], 'mihomo', 'xray').
   /// A new or regenerated Xray outbound leaves the choice as it is.
@@ -1406,6 +1406,17 @@ NodeCapability capabilityOf(Node n) => NodeCapability(
       userPatch: n.userPatch == null ? null : Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map),
       xray: xrayOf(n),
     );
+
+/// [n]'s effective spec ([ProfileRepo.effectiveSpec]) from its decoded
+/// values [c] ([capabilityOf]), so a caller that decided the engine does not
+/// decode the node again.
+ProxyMap specFrom(Node n, NodeCapability c) => switch (c.mihomoSpec) {
+      final base? => mergePatch(base, c.userPatch),
+      null => switch (c.xray) {
+          final x? => xraySummary(x, name: n.upstreamName),
+          null => {'name': n.upstreamName, 'type': n.type},
+        },
+    };
 
 /// Where the stored node [n] runs ([decideEngine]).
 EngineRun engineRun(Node n, {bool xrayPlugin = true}) => decideEngine(capabilityOf(n), xrayPlugin: xrayPlugin);
