@@ -168,6 +168,18 @@ class MihomoApi {
     return j['version'] as String? ?? '?';
   }
 
+  /// Active mixed-port reported by mihomo's live listener (`GET /configs`).
+  /// Returns null when the endpoint is unsupported (e.g. minimal test fakes).
+  Future<int?> mixedPort() async {
+    try {
+      final j = await _json('GET', '/configs') as Map<String, dynamic>;
+      return (j['mixed-port'] as num?)?.toInt();
+    } on MihomoApiException catch (e) {
+      if (e.status == 404) return null;
+      rethrow;
+    }
+  }
+
   bool _closed = false;
 
   /// mihomo streams one JSON object per second on plain HTTP as well as WS.

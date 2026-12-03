@@ -163,7 +163,7 @@ class ConfigApplier {
   /// so does the outbound Xray rejected by its tag (core/xrayplug
   /// RejectedOutbound), through the inbound [gen]'s plugin config pairs with
   /// it. A rejection that names no outbound is about the whole config.
-  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage, GenResult gen) {
+  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage, GenResult gen, {int? mixedPort}) {
     if (f == null) return null;
     final outbound = f.code == EngineIssueCode.outboundInvalid;
     final port = switch (f.code) {
@@ -171,12 +171,14 @@ class ConfigApplier {
       EngineIssueCode.outboundInvalid => _portOfOutbound(gen.xrayPlugin, f.resource),
       _ => null,
     };
+    final nodeId = port == null ? null : xrayPorts.nodeAt(port);
+    final isMihomoPort = f.code == EngineIssueCode.localPortUnavailable && nodeId == null && port == mixedPort;
     return EngineIssue(
-      backend: Backend.xray,
+      backend: isMihomoPort ? Backend.mihomo : Backend.xray,
       stage: stage,
       code: f.code,
       resource: outbound ? null : f.resource,
-      nodeId: port == null ? null : xrayPorts.nodeAt(port),
+      nodeId: nodeId,
     );
   }
 
@@ -295,10 +297,11 @@ class ConfigApplier {
           err = tr('控制端点不可用');
         } else {
           api = MihomoApi(ep);
-          if (await _healthy(api, mixedPort: port)) {
+          final healthErr = await _healthy(api, mixedPort: port);
+          if (healthErr == null) {
             attempt.phase = DeployPhase.healthy;
           } else {
-            err = tr('内核启动后 5 秒内没有响应');
+            err = healthErr;
           }
         }
       }
@@ -342,7 +345,7 @@ class ConfigApplier {
     }
     if (err != null) {
       api?.close();
-      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start, gen);
+      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start, gen, mixedPort: port);
       xrayPorts.discardCandidate(xrayBindings.keys);
       if (wasRunning && previous != null) {
         // Whatever the core runs now is unproven until the restore is
@@ -696,7 +699,7 @@ class ConfigApplier {
         } else {
           api = MihomoApi(ep);
           // On the port [target] listens on, not on the current settings'.
-          if (!await _healthy(api, mixedPort: target.mixedPort)) err = tr('内核启动后 5 秒内没有响应');
+          err = await _healthy(api, mixedPort: target.mixedPort);
         }
       }
     } catch (e) {
@@ -880,13 +883,15 @@ class ConfigApplier {
   }
 
   /// Within 5 s overall (each request too: a connected request waiting for
-  /// its answer used to be able to run past it): the controller answers
-  /// and, on desktop, the proxy port takes connections; the system proxy is
-  /// pointed at it right after (review 0.7.5 #7).
-  Future<bool> _healthy(MihomoApi api, {int? mixedPort}) async {
+  /// its answer used to be able to run past it): the controller answers,
+  /// confirms the active mixed-port listener when supported, and on desktop
+  /// the proxy port accepts connections (review 0.7.5 #7, M2-4).
+  /// Returns null when healthy, otherwise the failure reason.
+  Future<String?> _healthy(MihomoApi api, {int? mixedPort}) async {
     final deadline = DateTime.now().add(const Duration(seconds: 5));
     Duration left() => deadline.difference(DateTime.now());
     var controller = false;
+    String? portErr;
     while (left() > Duration.zero) {
       try {
         if (!controller) {
@@ -894,15 +899,22 @@ class ConfigApplier {
           controller = true;
         }
         if (mixedPort != null) {
+          final reported = await api.mixedPort().timeout(left());
+          if (reported != null && reported != mixedPort) {
+            portErr = '[local_port_unavailable 127.0.0.1:$mixedPort] mihomo mixed-port 127.0.0.1:$mixedPort is not bound (reported=$reported)';
+            if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
+            continue;
+          }
+          portErr = null;
           final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
           s.destroy();
         }
-        return true;
+        return null;
       } catch (_) {
         if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
       }
     }
-    return false;
+    return portErr ?? tr('内核启动后 5 秒内没有响应');
   }
 
   /// The stored choice of each group as {group: member name}, for the

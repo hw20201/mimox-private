@@ -19,6 +19,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 
@@ -112,6 +113,18 @@ func Start(opts Options, configYAML []byte) error {
 	applySelections(cfg, sel)
 	hub.ApplyConfig(cfg)
 	applySelections(cfg, sel)
+	if cfg.General.MixedPort > 0 {
+		if err := verifyMixedPort(cfg.General.MixedPort, cfg.General.Authentication); err != nil {
+			empty, eErr := config.Parse([]byte("mode: direct\n"))
+			if eErr == nil {
+				empty.General.Tun.Enable = false
+				hub.ApplyConfig(empty)
+			}
+			executor.Shutdown()
+			xrayplug.Default.Stop()
+			return err
+		}
+	}
 
 	current = opts
 	currentTun = cfg.General.Tun
@@ -150,6 +163,12 @@ func Reload(configYAML []byte) error {
 		}
 		cfg.General.Tun = currentTun
 	}
+	prevMixed := listener.GetPorts().MixedPort
+	if cfg.General.MixedPort > 0 && cfg.General.MixedPort != prevMixed {
+		if err := checkMixedPortFree(cfg.General.MixedPort); err != nil {
+			return err
+		}
+	}
 	if err := applyXray(current, configYAML); err != nil {
 		return err
 	}
@@ -159,6 +178,11 @@ func Reload(configYAML []byte) error {
 	// recreating them asynchronously on every reload.
 	executor.ApplyConfig(cfg, true)
 	applySelections(cfg, sel)
+	if cfg.General.MixedPort > 0 {
+		if err := verifyMixedPort(cfg.General.MixedPort, cfg.General.Authentication); err != nil {
+			return err
+		}
+	}
 	activeWGs = wgs
 	return nil
 }
