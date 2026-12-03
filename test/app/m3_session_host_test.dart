@@ -1434,6 +1434,70 @@ void main() {
       expect(s.sessionHost!.handoffs.last.observed?.systemProxy, 'off');
     });
   });
+
+  group('review 6', () {
+    String? journalText(Directory d) {
+      final f = File('${d.path}/session/host.json');
+      return f.existsSync() ? f.readAsStringSync() : null;
+    }
+
+    test('enable reads back, the core exits, the old instance is disposed, a new one takes the lock, '
+        'then the read-back goes on: the old instance writes nothing more', () async {
+      final f = await _hosted(proxy: true, enable: false);
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final journal = journalText(s.dataDir);
+      final read = f.core.observeGate = Completer<void>();
+      addTearDown(() {
+        if (!read.isCompleted) read.complete();
+      });
+      final enabled = s.enableSessionHost();
+      await f.core.observing.future;
+      await f.core.crash();
+      await pumpEventQueue();
+      s.dispose();
+      await s.closed;
+      final next = await SessionLock.acquire(s.dataDir);
+      addTearDown(next.release);
+      final calls = f.core.calls.length;
+      final writes = f.core.writes.length;
+      read.complete();
+      expect(await enabled, isFalse);
+      await pumpEventQueue();
+      expect(s.sessionHost, isNull);
+      expect(f.core.calls.skip(calls), isEmpty, reason: 'the lock is the next owner\'s');
+      expect(f.core.writes.skip(writes), isEmpty);
+      expect(journalText(s.dataDir), journal);
+    });
+
+    test('an old-path write running when the state is disposed: the lock is let go only after it ended', () async {
+      final f = await _hosted(proxy: true, enable: false);
+      final s = f.state;
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final release = f.core.releaseGate = Completer<void>();
+      addTearDown(() {
+        if (!release.isCompleted) release.complete();
+      });
+      final off = s.disconnect();
+      await until(() => f.core.writes.any((w) => w.op == 'proxy:release'));
+      s.dispose();
+      var closed = false;
+      unawaited(s.closed.then((_) => closed = true));
+      await pumpEventQueue();
+      expect(closed, isFalse, reason: 'the release in flight is the old instance\'s');
+      await expectLater(SessionLock.acquire(s.dataDir), throwsA(isA<AlreadyOwned>()));
+      release.complete();
+      await off;
+      await s.closed;
+      final writes = f.core.writes.length;
+      final next = await SessionLock.acquire(s.dataDir);
+      addTearDown(next.release);
+      await pumpEventQueue();
+      expect(f.core.writes.skip(writes), isEmpty);
+    });
+  });
 }
 
 /// The scripted core, recording which writer made each OS change.

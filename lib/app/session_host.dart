@@ -452,6 +452,12 @@ enum _State { serving, draining, gone }
 /// The host's journal writes and side effects run through [write]: letting
 /// the lock go waits for those running and refuses any later one, so an
 /// instance that lost the lock writes nothing after the next owner has it.
+/// A write refused because its window let the session lock go: the
+/// session is the next owner's.
+class SessionLockLost extends StateError {
+  SessionLockLost() : super('the session lock was let go');
+}
+
 class SessionLock {
   SessionLock._(this.path, this._file);
 
@@ -467,7 +473,7 @@ class SessionLock {
 
   /// Runs [body] as a write under this lock; refused once [release] began.
   Future<T> write<T>(Future<T> Function() body) {
-    if (!held) return Future.error(StateError('the session lock was let go'));
+    if (!held) return Future.error(SessionLockLost());
     final run = Future.sync(body);
     final ended = run.then<void>((_) {}, onError: (_) {});
     _writes.add(ended);
