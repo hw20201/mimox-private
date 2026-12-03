@@ -158,6 +158,11 @@ class DeployAttempt {
   /// apart), set when the shadow comparison finishes; null before, or
   /// with the comparison off.
   String? planId;
+
+  /// Completes once [planId] is settled for this attempt (at once with the
+  /// comparison off). The applier's shadowSettled is about the latest
+  /// build, which may finish before this attempt's evidence is written.
+  Future<void> planSettled = Future<void>.value();
 }
 
 /// What happened when a failed switch tried to put the previous deployment back.

@@ -228,8 +228,9 @@ class ConfigApplier {
       previous: previous,
       previousLive: previous == null ? const LiveNotApplicable() : await _captureLive(),
     );
-    // Evidence only, from the shadow when it finishes; nothing waits for it.
-    unawaited(built.shadow?.then((r) => attempt.planId = r.oldPlanId));
+    // Evidence only, from the shadow when it finishes; the deployment never
+    // waits for it. Readers of this attempt's evidence wait for planSettled.
+    if (built.shadow case final shadow?) attempt.planSettled = shadow.then((r) => attempt.planId = r.oldPlanId);
     lastAttempt = attempt;
     if (!wasRunning && startRequest == null) {
       // dry run: validated but not applied

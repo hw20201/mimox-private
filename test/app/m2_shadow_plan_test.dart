@@ -110,6 +110,7 @@ void main() {
       final s = await f.state.applier.shadowSettled;
       expect(s, isNotNull);
       expect(f.state.applier.lastShadow, same(s));
+      await f.state.applier.lastAttempt!.planSettled;
       expect(s!.agrees, isTrue, reason: '$s');
       expect(s.bindingIndependence, BindingIndependence.proven);
       expect(s.bindingIssues, isEmpty);
@@ -220,6 +221,7 @@ void main() {
         isNull,
         reason: 'nothing computed with the comparison off',
       );
+      await on.state.applier.lastAttempt!.planSettled;
       expect(on.state.applier.lastAttempt?.planId, isNotNull);
       expect(await appliedRows(off), await appliedRows(on));
     },
@@ -243,7 +245,39 @@ void main() {
       expect(s.unperturbed, isEmpty);
       expect(s.unbound, isEmpty);
       expect(s.compatReason, isNull);
+      expect(
+        f.state.applier.attemptSeq,
+        1,
+        reason: 'no second apply behind the test',
+      );
+      await f.state.applier.lastAttempt!.planSettled;
       expect(f.state.applier.lastAttempt?.planId, s.oldPlanId);
+    });
+
+    test('round 4, P1-03: a comparison that ends after the deployment: the plan id of that attempt, once settled', () async {
+      final f = await openM1(
+        profiles: const {'A': simpleProfile, 'C': simpleProfile},
+      );
+      await makeXray(f, 'C');
+      final release = Completer<void>();
+      f.state.applier.runShadow = (job) async {
+        await release.future;
+        return job.run();
+      };
+      await f.state.setActive(f.ids['C']!);
+      await f.state.connect();
+      final attempt = f.state.applier.lastAttempt!;
+      expect(
+        f.core.targets,
+        contains('start:C'),
+        reason: 'the deployment never waits for the comparison',
+      );
+      expect(attempt.planId, isNull, reason: 'not compared yet');
+      release.complete();
+      await attempt.planSettled;
+      expect(attempt.planId, isNotNull);
+      expect(attempt.planId, (await f.state.applier.shadowSettled)!.oldPlanId);
+      expect(f.state.applier.lastAttempt, same(attempt));
     });
 
     test(
@@ -370,6 +404,7 @@ void main() {
             reason: 'the script still ran exactly as often',
           );
           expect(f.state.lastError, isNull);
+          await f.state.applier.lastAttempt!.planSettled;
           expect(
             f.state.applier.lastAttempt?.planId,
             isNull,
