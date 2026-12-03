@@ -387,8 +387,7 @@ class ConfigApplier {
         attempt.deployment = deployment;
         attempt.phase = DeployPhase.committed;
         final activeBindings = {
-          for (final id in gen.xrayRunIds)
-            if (xrayBindings[id] case final e?) id: e,
+          for (final id in gen.xrayRunIds) id: ?xrayBindings[id],
         };
         xrayPorts.commitDeployment(rowId, activeBindings, previousRowId: previous?.rowId);
         xrayPorts.discardCandidate(xrayBindings.keys.where((id) => !activeBindings.containsKey(id)));
