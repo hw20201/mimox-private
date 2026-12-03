@@ -152,10 +152,21 @@ Future<HttpServer> _mockMihomo() async {
 }
 
 class _Fixture {
-  _Fixture(this.state, this.core, this.ids);
+  _Fixture(this.state, this.core, this.ids, this.proxyPort);
   final AppState state;
   final _ScriptedCore core;
   final Map<String, int> ids;
+
+  /// The app's proxy port the first deployments listen on.
+  final ServerSocket proxyPort;
+}
+
+/// A loopback port nothing listens on.
+Future<int> _closedPort() async {
+  final s = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+  final port = s.port;
+  await s.close();
+  return port;
 }
 
 Future<_Fixture> _open() async {
@@ -193,7 +204,7 @@ Future<_Fixture> _open() async {
   for (final t in ['A', 'B', 'C']) {
     ids[t] = await state.repo.createLocalProfile(t, _profile(t));
   }
-  return _Fixture(state, core, ids);
+  return _Fixture(state, core, ids, proxyPort);
 }
 
 /// A serving, and C has a "last good" row newer than A's (it ran later in
@@ -377,5 +388,41 @@ void main() {
     expect(s.runtimeFacts.outcome, SessionOutcome.idle);
     expect(s.runtimeFacts.serving, isNull);
     expect(s.runtimeFacts.core, ResourceState.off);
+  });
+
+  // M1/M2 final audit, item 1: the restore is checked on the bindings of
+  // the deployment it restores, not on the settings the failed one used.
+  group('rollback checked on the old deployment\'s own proxy port', () {
+    test('A listens on its port, B moves to a new port and fails to load: A restored and reported so', () async {
+      final f = await _open();
+      final aYaml = await _serveAWithNewerC(f);
+      f.state.settings.mixedPort = await _closedPort(); // B's port: nothing will listen there
+      f.core.reloadErrors['B'] = 'B is broken';
+
+      await f.state.setActive(f.ids['B']!);
+
+      expect(f.core.targets, ['reload:B', 'reload:A']);
+      expect(f.core.loaded, aYaml);
+      final facts = f.state.runtimeFacts;
+      expect(facts.recovery?.restored, isTrue, reason: 'A answers on its own port ${f.proxyPort.port}');
+      expect(facts.serving?.profileId, f.ids['A']);
+      expect(facts.outcome, SessionOutcome.active);
+      expect(f.state.lastError, contains('B is broken'));
+    });
+
+    test('A\'s port no longer listens: the restore is reported as failed, never as serving A', () async {
+      final f = await _open();
+      await _serveAWithNewerC(f);
+      f.state.settings.mixedPort = await _closedPort();
+      f.core.reloadErrors['B'] = 'B is broken';
+      await f.proxyPort.close(); // A's listener is gone
+
+      await f.state.setActive(f.ids['B']!);
+
+      final facts = f.state.runtimeFacts;
+      expect(facts.recovery?.restored, isFalse);
+      expect(facts.serving, isNull, reason: 'what runs is not proven');
+      expect(facts.outcome, isNot(SessionOutcome.active));
+    });
   });
 }

@@ -150,6 +150,8 @@ class ConfigApplier {
     // From here any exception is a failure of this attempt with a possible
     // side effect in the core: it is compensated, never thrown past.
     attempt.phase = DeployPhase.coreChanging;
+    // Desktop: the app's own proxy port too (Android serves through the VPN).
+    final port = Platform.isAndroid ? null : managed.mixedPort;
     try {
       err = wasRunning ? await core.reload(yaml) : await _startAndWait(startRequest!(yaml));
       if (err == null) {
@@ -160,8 +162,6 @@ class ConfigApplier {
           err = tr('控制端点不可用');
         } else {
           api = MihomoApi(ep);
-          // Desktop: the app's own proxy port too (Android serves through the VPN).
-          final port = Platform.isAndroid ? null : managed.mixedPort;
           if (await _healthy(api, mixedPort: port)) {
             attempt.phase = DeployPhase.healthy;
           } else {
@@ -181,6 +181,7 @@ class ConfigApplier {
         contentHash: hash,
         yaml: yaml,
         nameByNodeId: Map.of(gen.nameByNodeId),
+        mixedPort: port,
       );
       try {
         await db.transaction(() async {
@@ -206,7 +207,7 @@ class ConfigApplier {
         // checked. The candidate's 'failed' is recorded in the same
         // transaction as the restored deployment.
         _serving = null;
-        attempt.recovery = await _restoreFor(attempt, previous, 'failed', err, managed: managed);
+        attempt.recovery = await _restoreFor(attempt, previous, 'failed', err);
         return ApplyOutcome.fail(tr('应用'), err,
             gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery);
       }
@@ -331,26 +332,25 @@ class ConfigApplier {
   /// Rolls back an attempt that was committed but then failed in its caller
   /// (attaching the UI, the system proxy, the TUN): the previous deployment
   /// and its selections come back and the history records the rollback.
-  Future<RecoveryResult> rollBack(DeployAttempt attempt, {ManagedSettings managed = const ManagedSettings()}) async {
+  Future<RecoveryResult> rollBack(DeployAttempt attempt) async {
     final previous = attempt.previous;
     if (previous == null) {
       attempt.recovery = const RecoveryResult.noEvidence();
       return attempt.recovery!;
     }
     _serving = null;
-    attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null, managed: managed);
+    attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null);
     return attempt.recovery!;
   }
 
-  Future<RecoveryResult> _restoreFor(DeployAttempt attempt, Deployment previous, String failedStatus, String? failedError,
-      {ManagedSettings managed = const ManagedSettings()}) async {
+  Future<RecoveryResult> _restoreFor(
+      DeployAttempt attempt, Deployment previous, String failedStatus, String? failedError) async {
     attempt
       ..phase = DeployPhase.rollingBack
       ..failedRowStatus = failedStatus
       ..failedRowError = failedError;
     final r = await restore(previous,
         live: attempt.previousLive,
-        managed: managed,
         failedRowId: attempt.rowId,
         failedStatus: failedStatus,
         failedError: failedError);
@@ -420,7 +420,6 @@ class ConfigApplier {
   /// [RecoveryResult.recordError]: restored but not complete.
   Future<RecoveryResult> restore(Deployment target,
       {LiveCapture live = const LiveNotApplicable(),
-      ManagedSettings managed = const ManagedSettings(),
       int? failedRowId,
       String? failedStatus,
       String? failedError}) async {
@@ -438,8 +437,8 @@ class ConfigApplier {
           err = tr('控制端点不可用');
         } else {
           api = MihomoApi(ep);
-          final port = Platform.isAndroid ? null : managed.mixedPort;
-          if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+          // On the port [target] listens on, not on the current settings'.
+          if (!await _healthy(api, mixedPort: target.mixedPort)) err = tr('内核启动后 5 秒内没有响应');
         }
       }
     } catch (e) {

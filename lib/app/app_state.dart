@@ -1469,7 +1469,7 @@ class AppState extends ChangeNotifier {
               _recovering = true;
               notifyListeners();
               try {
-                lastRecovery = await applier.rollBack(mine, managed: settings.managed);
+                lastRecovery = await applier.rollBack(mine);
               } finally {
                 _recovering = false;
               }

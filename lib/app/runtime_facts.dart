@@ -30,6 +30,7 @@ class Deployment {
     required this.contentHash,
     required this.yaml,
     this.nameByNodeId = const {},
+    this.mixedPort,
   });
 
   /// `applied_configs.id` of the row recorded for this load.
@@ -41,6 +42,11 @@ class Deployment {
   /// Node id → generated proxy name in [yaml], to compare the stored
   /// choices (by node id) with what the core selects (by name).
   final Map<int, String> nameByNodeId;
+
+  /// The app's proxy port this deployment listens on and was checked on
+  /// (desktop; null on Android, which serves through the VPN). A restore of
+  /// it is checked there, whatever the settings say now.
+  final int? mixedPort;
 
   @override
   String toString() => 'Deployment(row $rowId, profile $profileId)';
