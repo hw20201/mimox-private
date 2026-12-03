@@ -5,6 +5,7 @@ import 'package:mimox/core_bridge/android_session.dart';
 
 Map<String, Object?> _push(String? instance, int? generation, {String? auth = 'granted', int? coreRun}) => {
   'state': 'RUNNING',
+  'link': 'bound',
   'instance': instance,
   'generation': generation,
   'auth': auth,
@@ -81,12 +82,38 @@ void main() {
     test('the service process exited: unknown, and the gone object\'s late pushes are dropped', () {
       final v = AndroidSessionView();
       v.accept(_f('a', 4, coreRun: 4));
-      // MainActivity.onServiceDisconnected: state only.
-      expect(v.accept(AndroidSessionFacts.fromPush({'state': 'IDLE', 'error': 'core process exited'})), isTrue);
+      // MainActivity.onServiceDisconnected.
+      expect(
+        v.accept(
+          AndroidSessionFacts.fromPush({'state': 'IDLE', 'error': 'core process exited', 'link': 'disconnected'}),
+        ),
+        isTrue,
+      );
+      expect(v.facts.link, AndroidLink.disconnected);
       expect(v.facts.instance, isNull);
       expect(v.facts.authorization, VpnAuthorization.unknown);
       expect(v.accept(_f('a', 5, coreRun: 5)), isFalse);
       expect(v.accept(_f('c', 1)), isTrue);
+    });
+
+    test('a bound frame without the facts is not a disconnection: unknown, and the object is not forgotten', () {
+      final v = AndroidSessionView();
+      v.accept(_f('a', 4, coreRun: 4));
+      expect(v.accept(AndroidSessionFacts.fromPush({'state': 'RUNNING', 'link': 'bound'})), isTrue);
+      expect(v.facts.link, AndroidLink.bound);
+      expect(v.facts.instance, isNull);
+      expect(v.facts.coreRunsNow, isNull);
+      expect(v.accept(_f('a', 3)), isFalse, reason: 'an older generation of the same object');
+      expect(v.accept(_f('a', 4, coreRun: 4)), isTrue, reason: 'the same object goes on');
+      expect(v.facts.instance, 'a');
+    });
+
+    test('the frame before anything was pushed (unbound) forgets nothing either', () {
+      final v = AndroidSessionView();
+      v.accept(_f('a', 2));
+      expect(v.accept(AndroidSessionFacts.fromPush({'state': 'IDLE', 'link': 'unbound'})), isTrue);
+      expect(v.facts.link, AndroidLink.unbound);
+      expect(v.accept(_f('a', 2)), isTrue);
     });
 
     test('a push without a generation from the current object does not overwrite a known one', () {

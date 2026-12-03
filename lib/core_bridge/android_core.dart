@@ -11,8 +11,15 @@ class AndroidCore extends CoreController {
   static const _method = MethodChannel('mimox/core');
   static const _events = EventChannel('mimox/core/state');
 
-  late final Stream<CoreStatus> _status = _events.receiveBroadcastStream().map((e) {
+  /// The frames of the binding, each taken into [session] once, however
+  /// many listen.
+  late final Stream<({Map<String, dynamic> frame, bool taken})> _frames = _events.receiveBroadcastStream().map((e) {
     final m = Map<String, dynamic>.from(e as Map);
+    return (frame: m, taken: session.accept(AndroidSessionFacts.fromPush(m)));
+  }).asBroadcastStream();
+
+  late final Stream<CoreStatus> _status = _frames.map((f) {
+    final m = f.frame;
     final state = switch (m['state']) {
       'STARTING' => CoreState.starting,
       'RUNNING' => CoreState.running,
@@ -21,14 +28,24 @@ class AndroidCore extends CoreController {
       _ => CoreState.idle,
     };
     _running = state == CoreState.running;
-    session.accept(AndroidSessionFacts.fromPush(m));
     return CoreStatus(state, error: m['error'] as String?);
   }).asBroadcastStream();
 
   bool _running = false;
 
-  /// The `:core` service's session facts from its pushes (M4-AND-01, read only).
+  /// The `:core` service's session facts from the frames of the binding
+  /// (M4-AND-01, read only; nothing decides by them yet).
   final session = AndroidSessionView();
+
+  /// Inspect: the last frame of the current binding, taken into [session].
+  Future<AndroidSessionFacts> inspectSession() async {
+    final m = await _method.invokeMapMethod<String, Object?>('inspect');
+    if (m != null) session.accept(AndroidSessionFacts.fromPush(m));
+    return session.facts;
+  }
+
+  /// Watch: the facts after each frame of the binding that was not stale.
+  Stream<AndroidSessionFacts> watchSession() => _frames.where((f) => f.taken).map((_) => session.facts);
 
   @override
   Stream<CoreStatus> get status => _status;

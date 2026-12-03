@@ -6,16 +6,31 @@
 /// The VPN consent as the service last read it.
 enum VpnAuthorization { granted, notGranted, revoked, unknown }
 
-/// One state push of the `:core` service, as facts. A field the push does
-/// not carry (an older service, the service process gone) is unknown, never
-/// a default.
+/// How a frame came through the UI's binding to the service (MainActivity).
+enum AndroidLink {
+  /// A push of the service.
+  bound,
+
+  /// The `:core` process died: the binding was lost.
+  disconnected,
+
+  /// Nothing pushed yet, or a MainActivity that does not say.
+  unbound,
+}
+
+/// One frame of the binding, as facts. A field the frame does not carry is
+/// unknown, never a default: a bound frame without them is a service that
+/// does not send them, a disconnected one has none to send.
 class AndroidSessionFacts {
   const AndroidSessionFacts({
+    this.link = AndroidLink.unbound,
     this.instance,
     this.generation,
     this.authorization = VpnAuthorization.unknown,
     this.coreRun,
   });
+
+  final AndroidLink link;
 
   /// The service object that pushed (new each time the service is created).
   final String? instance;
@@ -30,12 +45,17 @@ class AndroidSessionFacts {
 
   static const unknown = AndroidSessionFacts();
 
-  /// The facts of the push [m] (see MainActivity.kt).
+  /// The facts of the frame [m] (see MainActivity.kt).
   factory AndroidSessionFacts.fromPush(Map<String, Object?> m) {
     final instance = m['instance'];
     final generation = m['generation'];
     final coreRun = m['coreRun'];
     return AndroidSessionFacts(
+      link: switch (m['link']) {
+        'bound' => AndroidLink.bound,
+        'disconnected' => AndroidLink.disconnected,
+        _ => AndroidLink.unbound,
+      },
       instance: instance is String && instance.isNotEmpty ? instance : null,
       generation: generation is int && generation >= 0 ? generation : null,
       authorization: switch (m['auth']) {
@@ -52,33 +72,41 @@ class AndroidSessionFacts {
   bool? get coreRunsNow => generation == null || coreRun == null ? null : coreRun == generation;
 }
 
-/// The latest facts: a push from a service object that was replaced, or an
-/// older generation of the current one, does not overwrite them.
+/// The latest facts. A push of a service object that was replaced or whose
+/// process died, or an older generation of the current one, does not
+/// overwrite them; a frame without facts makes them unknown without
+/// forgetting which object pushed last.
 class AndroidSessionView {
   AndroidSessionFacts _facts = AndroidSessionFacts.unknown;
-  final _replaced = <String>{};
+  String? _instance;
+  int? _generation;
+  final _gone = <String>{};
 
   AndroidSessionFacts get facts => _facts;
 
   /// Takes [f] when it is not stale; false when it was dropped.
   bool accept(AndroidSessionFacts f) {
-    final id = f.instance;
-    // Not attributable to a service object (the `:core` process exited, or
-    // an older service): nothing about the session is known, and the object
-    // that pushed before is gone.
-    if (id == null) {
-      if (_facts.instance case final gone?) _replaced.add(gone);
-      _facts = AndroidSessionFacts.unknown;
+    if (f.link == AndroidLink.disconnected) {
+      if (_instance case final dead?) _gone.add(dead);
+      _instance = null;
+      _generation = null;
+      _facts = f;
       return true;
     }
-    if (_replaced.contains(id)) return false;
-    final current = _facts.instance;
-    if (current == id) {
-      final last = _facts.generation;
-      if (last != null && (f.generation == null || f.generation! < last)) return false;
-    } else if (current != null) {
-      _replaced.add(current);
+    final id = f.instance;
+    if (id == null) {
+      _facts = f;
+      return true;
     }
+    if (_gone.contains(id)) return false;
+    if (_instance == id) {
+      final last = _generation;
+      if (last != null && (f.generation == null || f.generation! < last)) return false;
+    } else if (_instance case final replaced?) {
+      _gone.add(replaced);
+    }
+    _instance = id;
+    _generation = f.generation ?? _generation;
     _facts = f;
     return true;
   }
