@@ -514,8 +514,8 @@ class ProfileRepo {
           upstreamName: Value(p['name'] as String),
           fpFull: Value(fp.full),
           fpCore: Value(fp.core),
-          mihomoSpec: Value(xo ? null : jsonEncode(p)),
-          xrayOutbound: Value(incomingXray[e.key] == null ? null : jsonEncode(incomingXray[e.key])),
+          mihomoSpec: Value(ni.xrayOnly ? null : jsonEncode(p)),
+          xrayOutbound: Value(ni.xray == null ? null : jsonEncode(ni.xray)),
           caps: Value(ni.caps),
           engine: xo && isAutoChoice(engineOf[id]!) ? const Value(engineAutoXray) : const Value.absent(),
           stale: const Value(false),
@@ -765,7 +765,9 @@ class ProfileRepo {
 
   /// Assembles layers ① ② ③ of SPEC §3.9 for a profile. [xrayPlugin] false:
   /// the core reported the plugin missing, so no node is placed on it
-  /// ([engineRun]); [engineChoice] see [_genNode].
+  /// ([engineRun]); [engineChoice] see [_genNode]. Every member is passed
+  /// on, a record no backend can run included: [decideEngine] refuses it and
+  /// the generator names it, so it is neither deployed nor left out unseen.
   Future<gen.GenInput> buildGenInput(int profileId,
       {gen.ManagedSettings managed = const gen.ManagedSettings(),
       bool xrayPlugin = true,
@@ -773,7 +775,7 @@ class ProfileRepo {
     gen.GenNode genNode(Node n) => _genNode(n, xrayPlugin: xrayPlugin, engineChoice: engineChoice);
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     var own = await (db.select(db.nodes)
-          ..where((n) => n.ownerProfile.equals(profileId) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))
+          ..where((n) => n.ownerProfile.equals(profileId))
           ..orderBy([(n) => OrderingTerm.asc(n.sortOrder), (n) => OrderingTerm.asc(n.id)]))
         .get();
     final solo = p.kind == 'library' && p.soloNode != null ? own.where((n) => n.id == p.soloNode).toList() : const <Node>[];
@@ -788,7 +790,7 @@ class ProfileRepo {
       final pickIds = await libraryPickIds();
       final rows = pickIds.isEmpty
           ? const <Node>[]
-          : await (db.select(db.nodes)..where((n) => n.id.isIn(pickIds) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))).get();
+          : await (db.select(db.nodes)..where((n) => n.id.isIn(pickIds))).get();
       final byId = {for (final r in rows) r.id: r};
       own = [for (final id in pickIds) ?byId[id]];
     }
@@ -814,7 +816,7 @@ class ProfileRepo {
     ];
     final extra = extraIds.isEmpty
         ? <Node>[]
-        : await (db.select(db.nodes)..where((n) => n.id.isIn(extraIds) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))).get();
+        : await (db.select(db.nodes)..where((n) => n.id.isIn(extraIds))).get();
     // Chained nodes (`dialer-proxy`): also bring in any referenced node from
     // the database (library or another subscription) so solo nodes and cross-
     // profile chains resolve automatically without polluting proxy groups.
@@ -1117,9 +1119,14 @@ class ProfileRepo {
   Future<Node?> node(int id) => (db.select(db.nodes)..where((n) => n.id.equals(id))).getSingleOrNull();
 
   /// The node as mihomo will see it (user patch applied). For an Xray-only
-  /// node: a summary of its outbound (type, server, port), for display.
+  /// node: a summary of its outbound (type, server, port), for display. A
+  /// record stored with neither (before [NodeInput] refused it) shows its
+  /// stored name and type only; [decideEngine] refuses to run it.
   ProxyMap effectiveSpec(Node n) => n.mihomoSpec == null
-      ? xraySummary(xrayOf(n)!, name: n.upstreamName)
+      ? switch (xrayOf(n)) {
+          final x? => xraySummary(x, name: n.upstreamName),
+          null => {'name': n.upstreamName, 'type': n.type},
+        }
       : mergePatch(Map<String, Object?>.from(jsonDecode(n.mihomoSpec!) as Map),
           n.userPatch == null ? null : Map<String, Object?>.from(jsonDecode(n.userPatch!) as Map));
 
@@ -1401,9 +1408,16 @@ bool canRunOnXray(Node n) => xrayForEdits(capabilityOf(n)) != null;
 
 /// A node about to be stored: its mihomo map (a summary when [xrayOnly]),
 /// its Xray outbound, and where it came from.
+/// A node about to be stored. Every write of a node's specs goes through
+/// one (import, refresh, edits of its Xray outbound), so its invariant holds
+/// in the database: an Xray-only node has its Xray outbound, never neither.
 class NodeInput {
   NodeInput(this.spec, {this.xray, this.xrayOnly = false, this.raw, String? engine})
-      : engine = engine ?? engineAuto;
+      : engine = engine ?? engineAuto {
+    if (xrayOnly && xray == null) {
+      throw ArgumentError.value(spec['name'], 'xray', 'an Xray-only node needs its Xray outbound');
+    }
+  }
   final ProxyMap spec;
   final XrayOutbound? xray;
   final bool xrayOnly;
@@ -1413,7 +1427,7 @@ class NodeInput {
   late final NodeFingerprint fingerprint = () {
     final fp = _fingerprintOf(spec);
     // An Xray-only node is identified by its whole outbound.
-    return xrayOnly && xray != null ? NodeFingerprint(fp.core, xrayHash(xray!)) : fp;
+    return xrayOnly ? NodeFingerprint(fp.core, xrayHash(xray!)) : fp;
   }();
 
   int get caps =>

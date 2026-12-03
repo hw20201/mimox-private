@@ -57,7 +57,13 @@ enum EngineIssueCode {
   localPortUnavailable('local_port_unavailable'),
 
   /// The Xray plugin rejected the config.
-  outboundInvalid('outbound_invalid');
+  outboundInvalid('outbound_invalid'),
+
+  /// No backend can run the node, whatever the choice: it has neither a
+  /// mihomo map nor an Xray outbound (an Xray-only record stored without
+  /// its outbound before NodeInput refused that). App-only, like
+  /// [engineUnsupported].
+  noRunnableBackend('no_runnable_backend');
 
   const EngineIssueCode(this.code);
   final String code;

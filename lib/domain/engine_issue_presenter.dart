@@ -33,6 +33,7 @@ extension EngineIssueText on EngineIssue {
             : tr('节点「{0}」的 Xray 本机端口 {1} 无法监听（可能被其他程序占用）', [n, resource]),
       EngineIssueCode.outboundInvalid =>
         n == null ? tr('Xray 插件检查整个 Xray 配置没有通过（Xray 没有指出是哪个节点）') : tr('节点「{0}」的 Xray 出站没有通过 Xray 插件的检查', [n]),
+      EngineIssueCode.noRunnableBackend => tr('节点「{0}」既没有 mihomo 配置也没有 Xray 出站，没有后端能运行它', [n]),
     };
   }
 
@@ -50,6 +51,7 @@ extension EngineIssueText on EngineIssue {
     EngineIssueCode.localPortUnavailable => tr('再试一次，MimoX 会换一个端口'),
     EngineIssueCode.outboundInvalid when nodeId != null => tr('检查这个节点的 Xray 参数'),
     EngineIssueCode.outboundInvalid => tr('检查 Xray 节点的参数'),
+    EngineIssueCode.noRunnableBackend => tr('删除这个节点后重新导入'),
   };
 
   /// Everything the user needs, one line each: what failed (on which node or

@@ -2,6 +2,7 @@
 // node's capability (no database row).
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/domain/engine_capability.dart';
+import 'package:mimox/domain/engine_issue_presenter.dart';
 import 'package:mimox/domain/engine_policy.dart';
 import 'package:mimox/domain/xray.dart';
 
@@ -104,5 +105,40 @@ void main() {
       ),
       isA<OnMihomo>(),
     );
+  });
+
+  // Round 11 (P2-01): OnMihomo only when mihomo can run the node.
+  test('no backend can run it: refused for every choice, never OnMihomo', () {
+    for (final engine in [engineAuto, engineAutoXray, 'mihomo', 'xray']) {
+      for (final plugin in [true, false]) {
+        final r = decideEngine(NodeCapability(id: 7, engine: engine), xrayPlugin: plugin);
+        expect(r, isA<EngineBlocked>(), reason: '$engine, plugin $plugin');
+        final issue = (r as EngineBlocked).issue;
+        expect(issue.code, EngineIssueCode.noRunnableBackend);
+        expect(issue.nodeId, 7);
+        expect(issue.usable, isEmpty);
+        expect(issue.explain('N'), contains('N'));
+      }
+    }
+  });
+
+  test('locked to a backend that cannot run it: refused, never moved to the other', () {
+    final xrayOnly = NodeCapability(id: 7, engine: 'mihomo', xray: xrayOutboundFromMihomo(tcp));
+    final r = decideEngine(xrayOnly) as EngineBlocked;
+    expect(r.issue.code, EngineIssueCode.engineUnsupported);
+    expect(r.issue.backend, Backend.mihomo);
+    final mihomoOnly = decideEngine(cap(tcp, 'xray', xray: false)) as EngineBlocked;
+    expect(mihomoOnly.issue.code, EngineIssueCode.engineUnsupported);
+    expect(mihomoOnly.issue.backend, Backend.xray);
+  });
+
+  test('auto, Xray-only: runs on Xray with its outbound, refused without it', () {
+    final x = xrayOutboundFromMihomo(tcp)!;
+    for (final engine in [engineAuto, engineAutoXray]) {
+      final on = decideEngine(NodeCapability(id: 7, engine: engine, xray: x));
+      expect((on as OnXray).outbound, same(x));
+      final without = decideEngine(NodeCapability(id: 7, engine: engine));
+      expect((without as EngineBlocked).issue.code, EngineIssueCode.noRunnableBackend);
+    }
   });
 }

@@ -1477,6 +1477,10 @@ const en = <String, String>{
   '安装带 Xray 插件的版本，或把节点改为 mihomo 运行': 'Install a build with the Xray plugin, or run the node on mihomo',
   '再试一次，MimoX 会换一个端口': 'Try again; MimoX will pick another port',
   '检查 Xray 节点的参数': 'Check the parameters of the Xray nodes',
+  // ---- M2-ENG-01 round 11
+  '节点「{0}」既没有 mihomo 配置也没有 Xray 出站，没有后端能运行它':
+      'Node "{0}" has neither a mihomo config nor an Xray outbound: no backend can run it',
+  '删除这个节点后重新导入': 'Delete this node and import it again',
   // ---- M2-ENG-01 audit round 1
   '检查节点': 'node check',
   '启动前检查': 'preflight',

@@ -66,6 +66,8 @@ EngineRun decideEngine(NodeCapability c, {bool xrayPlugin = true}) {
       EngineBlocked(EngineIssue(backend: b, stage: stage, code: code, nodeId: c.id, field: field, usable: usable));
   EngineRun onXray(XrayOutbound x) =>
       xrayPlugin ? OnXray(x) : refused(Backend.xray, EngineIssueCode.pluginMissing, stage: EngineStage.preflight);
+  // Neither backend has anything to run, whatever the choice.
+  if (!mihomo && xray == null) return refused(Backend.xray, EngineIssueCode.noRunnableBackend);
   switch (c.engine) {
     case 'mihomo':
       return mihomo ? const OnMihomo() : refused(Backend.mihomo, EngineIssueCode.engineUnsupported);
@@ -84,6 +86,8 @@ EngineRun decideEngine(NodeCapability c, {bool xrayPlugin = true}) {
     if (!mihomo) return onXray(xray);
     if (prefersXray && xrayPlugin) return OnXray(xray);
   }
+  // Here mihomo can run it: without a mihomo map the node has an Xray
+  // outbound and returned above.
   return const OnMihomo();
 }
 
