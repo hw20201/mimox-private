@@ -480,7 +480,7 @@ class AppState extends ChangeNotifier {
       if (await h.close(last: release)) return;
     }
     await _guardTail;
-    await release();
+    await _underLock(release);
   }
 
   /// Set by [shutdown]: no write starts any more.
@@ -514,7 +514,7 @@ class AppState extends ChangeNotifier {
     final run = _guardTail.then((_) => switch (_host) {
           _ when _closing || _disposed => null,
           final h? when h.accepting => hosted(h),
-          _ => _guarded(body),
+          _ => _guarded(() => _underLock(body)),
         });
     _guardTail = run.catchError((_) {});
     return run;
@@ -745,10 +745,16 @@ class AppState extends ChangeNotifier {
     if (_opening case final o?) return o.then((_) => _releaseNow(label, body));
     final h = _host;
     if (h != null && !h.gone) return h.emergency(label, body);
-    final run = body();
+    // Refused once this window let the lock go: the resources are the next
+    // owner's, whose startup recovery reads them back.
+    final run = _underLock(body).catchError((_) {}, test: (e) => e is SessionLockLost);
     _oldPathReleases.add(run);
     return run.whenComplete(() => _oldPathReleases.remove(run));
   }
+
+  /// A write of the old path: admitted by the session lock, which is let go
+  /// only after it ended (no lock: a platform without one).
+  Future<void> _underLock(Future<void> Function() body) => _lock?.write(body) ?? body();
 
   /// The old path's releases running now ([_releaseNow]).
   final _oldPathReleases = <Future<void>>{};
