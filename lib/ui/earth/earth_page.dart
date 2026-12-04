@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -638,48 +637,25 @@ class _BottomPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final radius = floating ? BorderRadius.circular(28) : const BorderRadius.vertical(top: Radius.circular(28));
-    final edge = BorderSide(color: Colors.white.withValues(alpha: 0.14));
-    // The floating dock covers the bottom of the page: its background runs
-    // behind the pill, its content stays above it. A floating card is
-    // already placed above it by its padding.
+    // No card: the button and the mode bar stand on the page itself. The
+    // floating dock covers the bottom of the page, so the content keeps
+    // clear of it; a floating layout is already placed above it.
     final bottom = floating ? 0.0 : MediaQuery.paddingOf(context).bottom;
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        // The dock's glass, so the card and the pill read as one material.
-        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-        child: Container(
-          padding: EdgeInsets.fromLTRB(
-            dense ? 14 : 18,
-            dense ? 12 : 16,
-            dense ? 14 : 18,
-            (dense ? 10 : 14) + bottom,
-          ),
-          decoration: BoxDecoration(
-            // See-through: the space and the stars stay visible behind the
-            // blur, only the top edge catches light.
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [
-                Colors.white.withValues(alpha: 0.10),
-                Colors.white.withValues(alpha: 0.03),
-              ],
-            ),
-            borderRadius: radius,
-            border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // One thing to press, in the middle of the card.
-              _Orb(s: s, size: dense ? 56 : 72, glass: true),
-              SizedBox(height: dense ? 10 : 14),
-              _EarthMode(s: s, dense: dense),
-            ],
-          ),
-        ),
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        dense ? 14 : 18,
+        dense ? 12 : 16,
+        dense ? 14 : 18,
+        (dense ? 10 : 14) + bottom,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // One thing to press, in the middle.
+          _Orb(s: s, size: dense ? 56 : 72, glass: true),
+          SizedBox(height: dense ? 10 : 14),
+          _EarthMode(s: s, dense: dense),
+        ],
       ),
     );
   }
