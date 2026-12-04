@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mimox/app/runtime_facts.dart' show DeployPhase;
 import 'package:mimox/data/db.dart';
 
 import 'support/m1_fakes.dart';
@@ -203,6 +204,63 @@ void main() {
       ];
       await s.refreshGroups();
       expect(s.delays['A-node'], 38);
+    });
+
+    test('B loaded -> refreshGroups -> B fails and rolls back to A: pauses /proxies history while candidate unsettled and keeps A 70ms throughout', () async {
+      final f = await openM1();
+      final s = f.state;
+
+      await s.setActive(f.ids['A']!);
+      await s.connect();
+      final rowA = s.applier.serving!.rowId;
+
+      f.mihomo.delayMs['A-node'] = 70;
+      await s.testOne('A-node');
+      expect(s.delays['A-node'], 70);
+
+      // Pause B right after core.reload(B) succeeds (DeployPhase.loaded) and
+      // before health check fails and rolls back to A.
+      final bLoaded = Completer<void>();
+      final releaseB = Completer<void>();
+      f.core.unhealthy.add('B');
+      f.core.beforeEndpoint = (tag) async {
+        if (tag == 'B' && !bLoaded.isCompleted) {
+          bLoaded.complete();
+          await releaseB.future;
+        }
+      };
+
+      final switching = s.setActive(f.ids['B']!);
+      await bLoaded.future;
+
+      // Candidate B is loaded in core, not yet confirmed; serving is still A.
+      expect(s.applier.lastAttempt?.phase, DeployPhase.loaded);
+      expect(s.applier.serving?.rowId, rowA);
+      expect(s.delays['A-node'], 70);
+
+      // Even if GET /proxies now returns a fresh-looking history sample (999ms)
+      // while candidate B is loaded, refreshGroups must pause adopting it and
+      // keep A's trusted 70ms.
+      f.mihomo.proxyHistory['A-node'] = [
+        {'time': DateTime.now().toUtc().add(const Duration(seconds: 1)).toIso8601String(), 'delay': 999},
+      ];
+      await s.refreshGroups();
+      expect(
+        s.delays['A-node'],
+        70,
+        reason: 'while candidate B is loaded but unconfirmed, /proxies history must be paused and A 70ms preserved',
+      );
+
+      // Let B fail health check and roll back to A.
+      releaseB.complete();
+      await switching;
+
+      expect(s.applier.lastAttempt?.phase, DeployPhase.rolledBack);
+      expect(s.applier.serving?.rowId, rowA);
+      expect(s.delays['A-node'], 70, reason: 'A 70ms remains intact after rollback');
+
+      await s.reloadNodeIndex();
+      expect(s.delays['A-node'], 70, reason: 'A 70ms survives post-rollback node index prune');
     });
   });
 }

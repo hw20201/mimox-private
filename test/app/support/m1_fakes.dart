@@ -239,6 +239,11 @@ class ScriptedCore extends CoreController {
   /// Tags whose controller never answers after loading.
   final unhealthy = <String>{};
 
+  /// Optional hook invoked at the start of [endpoint] with the loaded tag
+  /// (lets a test pause while `DeployPhase.loaded` is active, before health
+  /// check fails or succeeds).
+  Future<void> Function(String? tag)? beforeEndpoint;
+
   /// Tag whose controller answers the health check but then fails (the
   /// next endpoint lookup after the load throws): a step after the commit fails.
   String? unhealthyAfterCommit;
@@ -404,6 +409,7 @@ class ScriptedCore extends CoreController {
   Future<ControllerEndpoint?> endpoint() async {
     if (!_running) return null;
     final tag = tagOf(loaded ?? '');
+    if (beforeEndpoint != null) await beforeEndpoint!(tag);
     if (unhealthy.contains(tag)) return null;
     if (tag != null && tag == unhealthyAfterCommit && ++_endpointCalls >= 2) {
       unhealthyAfterCommit = null; // once: a restored deployment of the same tag answers
