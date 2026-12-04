@@ -5,6 +5,9 @@
 //
 //   $env:MIMOX_SVC_LIVE_CORE = 'C:\path\to\mimox-core.exe'
 //   flutter test test/core_bridge/tun_service_live_test.dart
+//
+// It prints the reply and the decision: they are the evidence of the run.
+// ignore_for_file: avoid_print
 @TestOn('windows')
 library;
 
