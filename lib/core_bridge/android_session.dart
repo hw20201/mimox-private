@@ -105,8 +105,10 @@ class AndroidSessionView {
     } else if (_instance case final replaced?) {
       _gone.add(replaced);
     }
+    // A new object counts its own generations: what the replaced one
+    // reached says nothing about it.
     _instance = id;
-    _generation = f.generation ?? _generation;
+    _generation = f.generation;
     _facts = f;
     return true;
   }

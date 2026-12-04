@@ -117,6 +117,27 @@ void main() {
     ]);
   });
 
+  test(
+    'the UI attaches again to A at generation 10; A is destroyed and B created in the same :core '
+    'process (no disconnection), B first pushes without a generation, then B(1): B is not held to A\'s count',
+    () async {
+      final a = _Activity()..last = _bound('a', 10, coreRun: 10);
+      final core = AndroidCore();
+      expect((await core.inspectSession()).generation, 10);
+      final seen = <AndroidSessionFacts>[];
+      final w = core.watchSession().listen(seen.add);
+      addTearDown(w.cancel);
+      await pumpEventQueue();
+      await a.push({..._bound('b', 0), 'generation': null}); // B created, no generation yet
+      await a.push(_bound('b', 1, coreRun: 1));
+      expect(core.session.facts.instance, 'b');
+      expect(core.session.facts.generation, 1);
+      expect(core.session.facts.coreRunsNow, isTrue);
+      expect((await core.inspectSession()).generation, 1, reason: 'Inspect agrees with Watch');
+      expect(seen.map((f) => (f.instance, f.generation)), [('a', 10), ('b', null), ('b', 1)]);
+    },
+  );
+
   test('a service that sends no facts: bound but unknown, not a disconnection', () async {
     final a = _Activity()..last = _bound('a', 2, coreRun: 2);
     final core = AndroidCore();

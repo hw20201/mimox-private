@@ -122,5 +122,17 @@ void main() {
       expect(v.accept(_f('a', null)), isFalse);
       expect(v.facts.generation, 4);
     });
+
+    test('A(10) → B without a generation → B(1): the new object does not inherit A\'s generation', () {
+      final v = AndroidSessionView();
+      v.accept(_f('a', 10, coreRun: 10));
+      expect(v.accept(_f('b', null)), isTrue);
+      expect(v.facts.instance, 'b');
+      expect(v.facts.generation, isNull);
+      expect(v.accept(_f('b', 1, coreRun: 1)), isTrue, reason: 'B counts from its own start, not from A\'s 10');
+      expect(v.facts.generation, 1);
+      expect(v.facts.coreRunsNow, isTrue);
+      expect(v.accept(_f('a', 11)), isFalse);
+    });
   });
 }
