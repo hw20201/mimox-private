@@ -14,8 +14,11 @@ import 'app_state.dart';
 /// Desktop chrome (M5, SPEC §10): the tray icon and its menu, closing to the
 /// tray, and starting at login. Windows for now.
 class DesktopShell with TrayListener, WindowListener {
-  DesktopShell(this.s);
+  DesktopShell(this.s, {this.chrome = const QuitChrome()});
   final AppState s;
+
+  /// The window and tray calls of quitting.
+  final QuitChrome chrome;
 
   static bool get supported => Platform.isWindows;
 
@@ -48,6 +51,7 @@ class DesktopShell with TrayListener, WindowListener {
   }
 
   void _onState() {
+    if (_quitting != null) return;
     if (s.running != _lastRunning || s.settings.runMode != _lastMode) unawaited(_menu());
   }
 
@@ -70,16 +74,36 @@ class DesktopShell with TrayListener, WindowListener {
   }
 
   Future<void> show() async {
+    if (_quitting != null) return;
     await windowManager.show();
     await windowManager.focus();
   }
 
-  /// Quits for real: TUN and system proxy restored, core stopped.
-  Future<void> quit() async {
-    await s.shutdown();
-    await trayManager.destroy();
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
+  /// Quits for real: TUN and system proxy restored, core stopped. What
+  /// runs ends first (a connect can take a while): the window goes away at
+  /// once and the tray says MimoX is quitting until then. Asked again, the
+  /// same quit.
+  Future<void> quit() => _quitting ??= _quit();
+  Future<void>? _quitting;
+
+  Future<void> _quit() async {
+    // The release starts first and does not depend on the window or the
+    // tray: a native call that fails leaves only its own part undone.
+    final release = s.shutdown();
+    await _tryNative(chrome.hideWindow);
+    await _tryNative(chrome.trayToolTip);
+    await _tryNative(chrome.trayMenu);
+    await release;
+    await _tryNative(chrome.destroyTray);
+    await _tryNative(chrome.destroyWindow);
+  }
+
+  Future<void> _tryNative(Future<void> Function() call) async {
+    try {
+      await call();
+    } catch (e) {
+      stderr.writeln('quit: $e');
+    }
   }
 
   @override
@@ -206,5 +230,25 @@ class UrlSchemes {
     } catch (_) {
       // Never block app startup on registry errors.
     }
+  }
+}
+
+/// The native calls quitting makes, apart from the release ([AppState.shutdown]).
+class QuitChrome {
+  const QuitChrome();
+
+  Future<void> hideWindow() => windowManager.hide();
+
+  Future<void> trayToolTip() => trayManager.setToolTip(tr('MimoX · 正在退出'));
+
+  /// Nothing left to click while the release runs.
+  Future<void> trayMenu() =>
+      trayManager.setContextMenu(Menu(items: [MenuItem(key: 'quitting', label: tr('正在退出…'), disabled: true)]));
+
+  Future<void> destroyTray() => trayManager.destroy();
+
+  Future<void> destroyWindow() async {
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
   }
 }
