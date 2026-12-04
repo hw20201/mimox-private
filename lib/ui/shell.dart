@@ -1023,43 +1023,34 @@ class _TabBar extends StatelessWidget {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: tiny ? const EdgeInsets.fromLTRB(8, 2, 8, 6) : const EdgeInsets.fromLTRB(14, 4, 14, 10),
+        padding: tiny
+            ? const EdgeInsets.fromLTRB(8, 2, 8, 6)
+            : const EdgeInsets.fromLTRB(18, 6, 18, 12),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(tiny ? 20 : 26),
+          borderRadius: BorderRadius.circular(tiny ? 18 : 31),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 260),
-              curve: Curves.easeOutCubic,
-              height: tiny ? 48 : 64,
-              padding: const EdgeInsets.symmetric(horizontal: 6),
+            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+            child: Container(
+              height: tiny ? 48 : 62,
               decoration: BoxDecoration(
-                color: m.panel.withValues(alpha: 0.86),
-                borderRadius: BorderRadius.circular(tiny ? 20 : 26),
-                border: Border.all(color: m.border),
+                color: m.panel.withValues(alpha: 0.88),
+                borderRadius: BorderRadius.circular(tiny ? 18 : 31),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.07),
+                ),
               ),
-              // The selected tab takes two shares of the width; the widths
-              // animate, so the capsule glides to the new tab.
-              child: LayoutBuilder(
-                builder: (context, c) {
-                  final unit = c.maxWidth / (dests.length + (tiny ? 0 : 1));
-                  return Row(
-                    children: [
-                      for (var i = 0; i < dests.length; i++)
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 320),
-                          curve: Curves.easeOutCubic,
-                          width: i == index && !tiny ? unit * 2 : unit,
-                          child: _TabItem(
-                            d: dests[i],
-                            selected: i == index,
-                            compact: tiny,
-                            onTap: () => onSelect(i),
-                          ),
-                        ),
-                    ],
-                  );
-                },
+              child: Row(
+                children: [
+                  for (var i = 0; i < dests.length; i++)
+                    Expanded(
+                      child: _TabItem(
+                        d: dests[i],
+                        selected: i == index,
+                        compact: tiny,
+                        onTap: () => onSelect(i),
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
@@ -1128,8 +1119,11 @@ class _Rail extends StatelessWidget {
                                 child: IgnorePointer(
                                   child: Container(
                                     decoration: BoxDecoration(
-                                      gradient: m.accent,
-                                      borderRadius: BorderRadius.circular(16),
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary
+                                          .withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(14),
                                     ),
                                   ),
                                 ),
@@ -1154,7 +1148,11 @@ class _Rail extends StatelessWidget {
                                               builder: (context, t, _) => Icon(
                                                 i == index ? dests[i].selected : dests[i].icon,
                                                 size: 22,
-                                                color: Color.lerp(m.muted, Colors.white, t),
+                                                color: Color.lerp(
+                                                  m.muted,
+                                                  Theme.of(context).colorScheme.primary,
+                                                  t,
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -1182,7 +1180,7 @@ class _Rail extends StatelessWidget {
   }
 }
 
-class _TabItem extends StatelessWidget {
+class _TabItem extends StatefulWidget {
   const _TabItem({
     required this.d,
     required this.selected,
@@ -1195,71 +1193,78 @@ class _TabItem extends StatelessWidget {
   /// Icon only (tiny windows).
   final bool compact;
   final VoidCallback onTap;
+
+  @override
+  State<_TabItem> createState() => _TabItemState();
+}
+
+class _TabItemState extends State<_TabItem> {
+  bool _down = false;
+
+  void _set(bool v) {
+    if (_down != v) setState(() => _down = v);
+  }
+
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
+    final accent = Theme.of(context).colorScheme.primary;
+    final color = widget.selected ? accent : m.muted;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Center(
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          height: compact ? 36 : 44,
-          padding: EdgeInsets.symmetric(horizontal: selected ? (compact ? 9 : 14) : 0),
-          decoration: BoxDecoration(
-            gradient: selected ? m.accent : null,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedSwitcher(
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                duration: const Duration(milliseconds: 220),
-                transitionBuilder: (c, a) => ScaleTransition(
-                  scale: Tween(begin: 0.7, end: 1.0).animate(a),
-                  child: FadeTransition(opacity: a, child: c),
-                ),
-                child: Icon(
-                  selected ? d.selected : d.icon,
-                  key: ValueKey(selected),
-                  size: 22,
-                  color: selected ? Colors.white : m.muted,
-                ),
-              ),
-              // The label unfolds from the icon.
-              Flexible(
-                child: ClipRect(
-                  child: AnimatedAlign(
-                    duration: const Duration(milliseconds: 320),
-                    curve: Curves.easeOutCubic,
-                    alignment: Alignment.centerLeft,
-                    widthFactor: selected && !compact ? 1 : 0,
-                    child: AnimatedOpacity(
-                      curve: Curves.easeOutCubic,
-                      duration: const Duration(milliseconds: 220),
-                      opacity: selected && !compact ? 1 : 0,
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: Text(
-                          d.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.fade,
-                          softWrap: false,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    ),
+      onTapDown: (_) => _set(true),
+      onTapCancel: () => _set(false),
+      onTapUp: (_) => _set(false),
+      onTap: widget.onTap,
+      child: AnimatedScale(
+        scale: _down ? 0.9 : 1,
+        duration: const Duration(milliseconds: 110),
+        curve: Curves.easeOut,
+        child: Center(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            margin: widget.compact
+                ? EdgeInsets.zero
+                : const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+            decoration: BoxDecoration(
+              color: widget.selected
+                  ? accent.withValues(alpha: 0.13)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(widget.compact ? 12 : 18),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                AnimatedScale(
+                  scale: widget.selected ? 1.1 : 1,
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  child: Icon(
+                    widget.selected ? widget.d.selected : widget.d.icon,
+                    size: 21,
+                    color: color,
                   ),
                 ),
-              ),
-            ],
+                if (!widget.compact) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    widget.d.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.fade,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1,
+                      fontWeight: widget.selected
+                          ? FontWeight.w600
+                          : FontWeight.w500,
+                      color: color,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
         ),
       ),

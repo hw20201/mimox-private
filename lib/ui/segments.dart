@@ -28,12 +28,17 @@ class SlidingSegments<T> extends StatefulWidget {
     this.fontSize = 13,
     this.onDark = false,
     this.outlined = false,
+    this.plainHighlight = false,
   });
   final List<Segment<T>> segments;
 
   /// The choice is made but not in effect yet (the takeover while
   /// disconnected): the highlight is an outline; filled means running.
   final bool outlined;
+
+  /// A neutral highlight instead of the brand gradient: a soft white pill on
+  /// dark surfaces, the panel colour on light ones.
+  final bool plainHighlight;
   final T? selected;
 
   /// Null disables the control.
@@ -90,6 +95,18 @@ class _SlidingSegmentsState<T> extends State<SlidingSegments<T>> {
                           color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.10),
                           borderRadius: BorderRadius.circular(widget.radius - pad),
                           border: Border.all(color: Theme.of(context).colorScheme.primary, width: 1.5),
+                        )
+                      : widget.plainHighlight
+                      ? BoxDecoration(
+                          color: dark
+                              ? Colors.white.withValues(alpha: 0.10)
+                              : m.panelHigh,
+                          borderRadius: BorderRadius.circular(widget.radius - pad),
+                          border: Border.all(
+                            color: dark
+                                ? Colors.white.withValues(alpha: 0.10)
+                                : m.border,
+                          ),
                         )
                       : BoxDecoration(
                           gradient: m.accent,

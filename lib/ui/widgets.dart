@@ -194,8 +194,9 @@ class DelayPill extends StatelessWidget {
   }
 }
 
-/// The connect button: a glowing orb, gradient when connected, a spinning
-/// arc while starting or stopping.
+/// The connect button: one quiet circle. Off is an outlined disc; on is a
+/// solid accent disc. A thin arc turns only while the core is starting or
+/// stopping, so an idle page does not repaint every frame.
 class PowerOrb extends StatefulWidget {
   const PowerOrb({
     super.key,
@@ -216,7 +217,23 @@ class _PowerOrbState extends State<PowerOrb>
   late final _spin = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 2400),
-  )..repeat();
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.busy) _spin.repeat();
+  }
+
+  @override
+  void didUpdateWidget(covariant PowerOrb old) {
+    super.didUpdateWidget(old);
+    if (widget.busy && !_spin.isAnimating) {
+      _spin.repeat();
+    } else if (!widget.busy && _spin.isAnimating) {
+      _spin.stop();
+    }
+  }
 
   @override
   void dispose() {
@@ -228,60 +245,45 @@ class _PowerOrbState extends State<PowerOrb>
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final s = widget.size;
+    final accent = Theme.of(context).colorScheme.primary;
+    final disc = AnimatedContainer(
+      curve: Curves.easeOutCubic,
+      duration: const Duration(milliseconds: 350),
+      width: s * 0.7,
+      height: s * 0.7,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: widget.on ? accent : m.panelHigh,
+        border: widget.on ? null : Border.all(color: m.border, width: 1.5),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: widget.onTap,
+          child: Icon(
+            Icons.power_settings_new_rounded,
+            size: s * 0.3,
+            color: widget.on ? Colors.white : m.muted,
+          ),
+        ),
+      ),
+    );
     return SizedBox.square(
       dimension: s,
       child: AnimatedBuilder(
         animation: _spin,
-        builder: (context, _) => CustomPaint(
+        builder: (context, child) => CustomPaint(
           painter: _OrbRing(
             t: _spin.value,
-            on: widget.on,
             busy: widget.busy,
             m: m,
+            accent: accent,
           ),
-          child: Center(
-            child: AnimatedContainer(
-              curve: Curves.easeOutCubic,
-              duration: const Duration(milliseconds: 350),
-              width: s * 0.7,
-              height: s * 0.7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: widget.on ? m.accent : null,
-                color: widget.on ? null : m.panelHigh,
-                border: widget.on
-                    ? null
-                    : Border.all(color: m.border, width: 1.5),
-                boxShadow: widget.on
-                    ? [
-                        BoxShadow(
-                          color: Mimo.violet.withValues(
-                            alpha:
-                                0.45 +
-                                0.15 * math.sin(_spin.value * 2 * math.pi),
-                          ),
-                          blurRadius: s * 0.28,
-                          spreadRadius: s * 0.02,
-                        ),
-                      ]
-                    : null,
-              ),
-              child: Material(
-                type: MaterialType.transparency,
-                shape: const CircleBorder(),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: widget.onTap,
-                  child: Icon(
-                    Icons.power_settings_new_rounded,
-                    size: s * 0.3,
-                    color: widget.on ? Colors.white : m.muted,
-                  ),
-                ),
-              ),
-            ),
-          ),
+          child: child,
         ),
+        child: Center(child: disc),
       ),
     );
   }
@@ -290,13 +292,14 @@ class _PowerOrbState extends State<PowerOrb>
 class _OrbRing extends CustomPainter {
   _OrbRing({
     required this.t,
-    required this.on,
     required this.busy,
     required this.m,
+    required this.accent,
   });
   final double t;
-  final bool on, busy;
+  final bool busy;
   final Mimo m;
+  final Color accent;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -307,27 +310,27 @@ class _OrbRing extends CustomPainter {
       r,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.5
-        ..color = (on ? Mimo.violet : m.border).withValues(
-          alpha: on ? 0.35 : 1,
-        ),
+        ..strokeWidth = 1
+        ..color = m.border,
     );
-    if (busy || on) {
-      final rect = Rect.fromCircle(center: c, radius: r);
-      final p = Paint()
+    if (!busy) return;
+    final rect = Rect.fromCircle(center: c, radius: r);
+    canvas.drawArc(
+      rect,
+      t * 2 * math.pi,
+      1.6,
+      false,
+      Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = busy ? 3 : 2
+        ..strokeWidth = 2.5
         ..strokeCap = StrokeCap.round
-        ..shader = SweepGradient(
-          colors: [const Color(0x00FFFFFF), Mimo.cyan, Mimo.violet],
-          transform: GradientRotation(t * 2 * math.pi),
-        ).createShader(rect);
-      canvas.drawArc(rect, t * 2 * math.pi, busy ? 2.2 : 1.2, false, p);
-    }
+        ..color = accent,
+    );
   }
 
   @override
-  bool shouldRepaint(covariant _OrbRing old) => true;
+  bool shouldRepaint(covariant _OrbRing old) =>
+      old.t != t || old.busy != busy || old.m != m || old.accent != accent;
 }
 
 /// Smooth upload / download area chart (F-MON-1).

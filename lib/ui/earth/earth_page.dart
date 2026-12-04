@@ -1,6 +1,5 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -558,15 +557,15 @@ class _TopBar extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  StatusDot(on: s.running),
+                  StatusDot(on: s.running, size: 7),
                   const SizedBox(width: 8),
                   Text(
                     s.running ? tr('已连接') : tr('未连接'),
                     style: const TextStyle(
                       color: Colors.white,
-                      fontSize: 24,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.4,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
                     ),
                   ),
                 ],
@@ -595,41 +594,35 @@ class _TopBar extends StatelessWidget {
             ],
           ),
         ),
-        Material(
-          color: Colors.white.withValues(alpha: 0.08),
-          shape: StadiumBorder(
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.14)),
-          ),
-          child: Builder(builder: (context) => InkWell(
-            customBorder: const StadiumBorder(),
-            onTap: () => showProfilePicker(context),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.layers_outlined,
-                    size: 16,
-                    color: Colors.white70,
-                  ),
-                  const SizedBox(width: 6),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 130),
-                    child: Text(
-                      s.activeLabel,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                      ),
+        InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: () => showProfilePicker(context),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 130),
+                  child: Text(
+                    s.activeLabel,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.62),
+                      fontWeight: FontWeight.w500,
+                      fontSize: 13,
                     ),
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 16,
+                  color: Colors.white.withValues(alpha: 0.4),
+                ),
+              ],
             ),
-          )),
+          ),
         ),
       ],
     );
@@ -671,92 +664,80 @@ class _BottomPanel extends StatelessWidget {
       if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
     ];
     if (dense) {
-      return ClipRRect(
-        borderRadius: radius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0C0E15).withValues(alpha: 0.78),
-              borderRadius: radius,
-              border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      return Container(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0C0E15),
+          borderRadius: radius,
+          border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Expanded(child: _CurrentNode(s: s, leaf: leaf, dense: true)),
-                    const SizedBox(width: 10),
-                    _Orb(s: s, size: 58),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                _EarthMode(s: s, dense: true),
-                if (TunService.supported) ...[const SizedBox(height: 8), TakeoverModes(s: s, dense: true)],
-                const SizedBox(height: 8),
-                _RegionChips(s: s, regions: regions, best: best, onRegion: onRegion, height: 32),
+                Expanded(child: _CurrentNode(s: s, leaf: leaf, dense: true)),
+                const SizedBox(width: 10),
+                _Orb(s: s, size: 58),
               ],
             ),
-          ),
+            const SizedBox(height: 8),
+            _EarthMode(s: s, dense: true),
+            if (TunService.supported) ...[const SizedBox(height: 8), TakeoverModes(s: s, dense: true)],
+            const SizedBox(height: 8),
+            _RegionChips(s: s, regions: regions, best: best, onRegion: onRegion, height: 32),
+          ],
         ),
       );
     }
-    return ClipRRect(
-      borderRadius: radius,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
-          decoration: BoxDecoration(
-            color: const Color(0xFF0C0E15).withValues(alpha: 0.78),
-            borderRadius: radius,
-            border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (floating)
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _CurrentNode(s: s, leaf: leaf),
-                          const SizedBox(height: 12),
-                          ...controls,
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 18),
-                    _Orb(s: s, size: 96),
-                  ],
-                )
-              else ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: _CurrentNode(s: s, leaf: leaf),
-                    ),
-                    const SizedBox(width: 12),
-                    _Orb(s: s, size: 84),
-                  ],
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+      decoration: BoxDecoration(
+        color: const Color(0xFF0C0E15),
+        borderRadius: radius,
+        border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (floating)
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _CurrentNode(s: s, leaf: leaf),
+                      const SizedBox(height: 12),
+                      ...controls,
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 12),
-                ...controls,
+                const SizedBox(width: 18),
+                _Orb(s: s, size: 96),
               ],
-              const SizedBox(height: 12),
-              _RegionChips(
-                s: s,
-                regions: regions,
-                best: best,
-                onRegion: onRegion,
-              ),
-            ],
+            )
+          else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: _CurrentNode(s: s, leaf: leaf),
+                ),
+                const SizedBox(width: 12),
+                _Orb(s: s, size: 84),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...controls,
+          ],
+          const SizedBox(height: 12),
+          _RegionChips(
+            s: s,
+            regions: regions,
+            best: best,
+            onRegion: onRegion,
           ),
-        ),
+        ],
       ),
     );
   }
@@ -865,31 +846,35 @@ class _CurrentNode extends StatelessWidget {
   }
 }
 
-/// Two-letter region code in a gradient tile (flag emoji do not render on
+/// Two-letter region code in a quiet tile (flag emoji do not render on
 /// Windows, so codes are used everywhere).
 class _CodeBadge extends StatelessWidget {
   const _CodeBadge(this.code, {this.size = 44});
   final String code;
   final double size;
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      gradient: Mimo.of(context).accent,
-      borderRadius: BorderRadius.circular(size * 0.3),
-    ),
-    child: Text(
-      code,
-      style: TextStyle(
-        color: Colors.white,
-        fontWeight: FontWeight.w800,
-        fontSize: size * 0.32,
-        letterSpacing: 0.5,
+  Widget build(BuildContext context) {
+    final m = Mimo.of(context);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: m.panelHigh,
+        border: Border.all(color: m.border),
+        borderRadius: BorderRadius.circular(size * 0.3),
       ),
-    ),
-  );
+      child: Text(
+        code,
+        style: TextStyle(
+          color: Colors.white.withValues(alpha: 0.82),
+          fontWeight: FontWeight.w600,
+          fontSize: size * 0.3,
+          letterSpacing: 0.2,
+        ),
+      ),
+    );
+  }
 }
 
 class _RegionChips extends StatelessWidget {
@@ -942,43 +927,40 @@ class _RegionChips extends StatelessWidget {
       itemBuilder: (context, i) {
         final r = regions[i];
         final b = best(r.nodes);
-        return Material(
-          color: Colors.white.withValues(alpha: 0.07),
-          shape: StadiumBorder(
-            side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
-          ),
-          child: InkWell(
-            customBorder: const StadiumBorder(),
-            onTap: () => onRegion(r),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      color: b == null ? m.muted : m.delay(b),
-                      shape: BoxShape.circle,
-                    ),
+        return InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => onRegion(r),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: b == null ? m.muted : m.delay(b),
+                    shape: BoxShape.circle,
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    r.name,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                      fontSize: 13,
-                    ),
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  r.name,
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.78),
+                    fontWeight: FontWeight.w500,
+                    fontSize: 12.5,
                   ),
-                  const SizedBox(width: 6),
-                  Text(
-                    '${r.nodes.length}',
-                    style: TextStyle(color: m.muted, fontSize: 12),
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '${r.nodes.length}',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.38),
+                    fontSize: 11.5,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
         );
@@ -1274,6 +1256,7 @@ class _EarthMode extends StatelessWidget {
     final cur = s.settings.runMode;
     return SlidingSegments<String>(
       onDark: true,
+      plainHighlight: true,
       height: dense ? 36 : 40,
       radius: dense ? 12 : 14,
       segments: [
@@ -1287,88 +1270,39 @@ class _EarthMode extends StatelessWidget {
   }
 }
 
-/// Phone: four glass chips under the status line.
+/// Phone: one quiet line of numbers under the status line.
 class _StatsStrip extends StatelessWidget {
   const _StatsStrip({required this.s});
   final AppState s;
   @override
   Widget build(BuildContext context) {
     final st = s.stats;
-    Widget chip(IconData icon, Color c, String v, String label) => Expanded(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.09)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(icon, size: 12, color: c),
-                const SizedBox(width: 3),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.fade,
-                    softWrap: false,
-                    style: TextStyle(
-                      fontSize: 10.5,
-                      color: Colors.white.withValues(alpha: 0.55),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Text(
-              v,
-              maxLines: 1,
-              overflow: TextOverflow.fade,
-              softWrap: false,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                fontFeatures: [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-    return Row(
+    final muted = Colors.white.withValues(alpha: 0.40);
+    Widget item(IconData icon, String value) => Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        chip(
-          Icons.arrow_upward_rounded,
-          Mimo.cyan,
-          fmtRate(s.traffic.up),
-          tr('上传'),
+        Icon(icon, size: 12, color: muted),
+        const SizedBox(width: 4),
+        Text(
+          value,
+          style: TextStyle(
+            color: Colors.white.withValues(alpha: 0.70),
+            fontSize: 12,
+            fontWeight: FontWeight.w500,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
-        const SizedBox(width: 8),
-        chip(
-          Icons.arrow_downward_rounded,
-          Mimo.violet,
-          fmtRate(s.traffic.down),
-          tr('下载'),
-        ),
-        const SizedBox(width: 8),
-        chip(
-          Icons.data_usage_rounded,
-          Mimo.indigo,
-          fmtBytes(st.upTotal + st.downTotal),
-          tr('本次流量'),
-        ),
-        const SizedBox(width: 8),
-        chip(
-          Icons.swap_vert_rounded,
-          Mimo.of(context).good,
-          '${st.connections}',
-          tr('连接'),
-        ),
+      ],
+    );
+    return Wrap(
+      spacing: 18,
+      runSpacing: 5,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        item(Icons.arrow_upward_rounded, fmtRate(s.traffic.up)),
+        item(Icons.arrow_downward_rounded, fmtRate(s.traffic.down)),
+        item(Icons.data_usage_rounded, fmtBytes(st.upTotal + st.downTotal)),
+        item(Icons.swap_vert_rounded, '${st.connections}'),
       ],
     );
   }
