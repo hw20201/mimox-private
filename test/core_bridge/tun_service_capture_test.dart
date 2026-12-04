@@ -133,6 +133,21 @@ void main() {
     });
   });
 
+  // The replies of core/svc/testdata/status_replies.json as `mimox-core svc`
+  // prints them: CallRaw passes them through the pipe unchanged
+  // (core/svc/reply_test.go), so a field the service left out reaches the
+  // read-back missing and it says unknown, never off.
+  group('service replies through the pipe, as printed', () {
+    final cases = jsonDecode(File('core/svc/testdata/status_replies.json').readAsStringSync()) as List;
+    for (final c in cases.cast<Map<String, Object?>>()) {
+      test('${c['name']}: ${c['capture']}', () async {
+        final r = await _svc(_Proc('${c['reply']}\n', 0)).captureState(budget: const Duration(seconds: 5));
+        expect(r.state, c['capture']);
+        if (r.state == 'unknown') expect(r.evidence, startsWith('exit 0, not a'));
+      });
+    }
+  });
+
   group('one budget for start, exit, output and reaping', () {
     test('an answer within the budget', () async {
       final p = _Proc('{"ok":true,"running":true,"version":5}\n', 0);

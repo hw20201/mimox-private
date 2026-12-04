@@ -1,0 +1,11 @@
+[
+  {"name": "off", "reply": "{\"ok\":true,\"running\":false,\"rules\":0,\"version\":\"7\"}", "capture": "off"},
+  {"name": "tun", "reply": "{\"ok\":true,\"running\":true,\"rules\":3,\"version\":\"7\"}", "capture": "tun"},
+  {"name": "proxify", "reply": "{\"ok\":true,\"running\":false,\"rules\":0,\"version\":\"7\",\"proxify\":true}", "capture": "proxify"},
+  {"name": "running missing", "reply": "{\"ok\":true,\"rules\":0,\"version\":\"7\"}", "capture": "unknown"},
+  {"name": "running null", "reply": "{\"ok\":true,\"running\":null}", "capture": "unknown"},
+  {"name": "running not a bool", "reply": "{\"ok\":true,\"running\":\"false\"}", "capture": "unknown"},
+  {"name": "empty object", "reply": "{}", "capture": "unknown"},
+  {"name": "not an object", "reply": "[false]", "capture": "unknown"},
+  {"name": "bare value", "reply": "false", "capture": "unknown"}
+]

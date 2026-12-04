@@ -2,6 +2,7 @@ package svc
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -375,14 +376,8 @@ func (h *Handler) serveConn(c net.Conn) {
 
 // Call sends one command over conn and reads the reply (the client side).
 func Call(conn net.Conn, r Request) (Response, error) {
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(30 * time.Second))
-	b, _ := json.Marshal(r)
-	if _, err := conn.Write(append(b, '\n')); err != nil {
-		return Response{}, err
-	}
-	line, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil && len(line) == 0 {
+	line, err := CallRaw(conn, r)
+	if err != nil {
 		return Response{}, err
 	}
 	var out Response
@@ -390,4 +385,25 @@ func Call(conn net.Conn, r Request) (Response, error) {
 		return Response{}, err
 	}
 	return out, nil
+}
+
+// CallRaw is Call without decoding: the reply line as the service sent it,
+// so a field it left out stays out (Response would make a missing "running"
+// false). An error when the line is not JSON.
+func CallRaw(conn net.Conn, r Request) (json.RawMessage, error) {
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	b, _ := json.Marshal(r)
+	if _, err := conn.Write(append(b, '\n')); err != nil {
+		return nil, err
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return nil, err
+	}
+	line = bytes.TrimSpace(line)
+	if !json.Valid(line) {
+		return nil, fmt.Errorf("reply is not JSON: %.80q", line)
+	}
+	return line, nil
 }

@@ -40,12 +40,13 @@ func cmdSvc(args []string) error {
 		}
 		os.Exit(3)
 	}
-	resp, err := msvc.Call(c, r)
+	// Printed as the service sent it: the app reads a field the service
+	// left out as unknown, not as its zero value.
+	reply, err := msvc.CallRaw(c, r)
 	if err != nil {
 		return err
 	}
-	b, _ := json.Marshal(resp)
-	fmt.Println(string(b))
+	fmt.Println(string(reply))
 	return nil
 }
 
