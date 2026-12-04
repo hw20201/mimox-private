@@ -204,10 +204,15 @@ class PowerOrb extends StatefulWidget {
     required this.busy,
     required this.onTap,
     this.size = 120,
+    this.glass = false,
   });
   final bool on, busy;
   final VoidCallback? onTap;
   final double size;
+
+  /// Over a glass surface: the off disc is a lit pane instead of a solid
+  /// one, so the button reads as part of the pane rather than a hole in it.
+  final bool glass;
   @override
   State<PowerOrb> createState() => _PowerOrbState();
 }
@@ -253,8 +258,23 @@ class _PowerOrbState extends State<PowerOrb>
       height: s * 0.7,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: widget.on ? accent : m.panelHigh,
-        border: widget.on ? null : Border.all(color: m.border, width: 1.5),
+        color: widget.on || !widget.glass ? (widget.on ? accent : m.panelHigh) : null,
+        gradient: widget.on || !widget.glass
+            ? null
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Colors.white.withValues(alpha: 0.16),
+                  Colors.white.withValues(alpha: 0.03),
+                ],
+              ),
+        border: widget.on
+            ? null
+            : Border.all(
+                color: widget.glass ? Colors.white.withValues(alpha: 0.22) : m.border,
+                width: 1.5,
+              ),
       ),
       child: Material(
         type: MaterialType.transparency,
@@ -265,7 +285,9 @@ class _PowerOrbState extends State<PowerOrb>
           child: Icon(
             Icons.power_settings_new_rounded,
             size: s * 0.3,
-            color: widget.on ? Colors.white : m.muted,
+            color: widget.on
+                ? Colors.white
+                : (widget.glass ? Colors.white.withValues(alpha: 0.85) : m.muted),
           ),
         ),
       ),

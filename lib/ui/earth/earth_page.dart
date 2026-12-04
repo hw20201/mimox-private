@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
@@ -482,10 +483,7 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                                   constraints: const BoxConstraints(maxWidth: 580),
                                   child: _BottomPanel(
                                     s: s,
-                                    regions: regions,
                                     leaf: leaf,
-                                    best: (n) => _best(s, n),
-                                    onRegion: (r) => _openRegion(s, r),
                                     floating: true,
                                     dense: dense,
                                   ),
@@ -494,10 +492,7 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                             )
                           : _BottomPanel(
                               s: s,
-                              regions: regions,
                               leaf: leaf,
-                              best: (n) => _best(s, n),
-                              onRegion: (r) => _openRegion(s, r),
                               dense: dense,
                             ),
                       ),
@@ -629,30 +624,23 @@ class _TopBar extends StatelessWidget {
   }
 }
 
-/// Phone: frosted panel with the current node, the connect orb and the
-/// region chips.
+/// Phone: the node and the start button on a glass card, with the mode
+/// selector under them - the same glass as the dock below it, nothing else.
 class _BottomPanel extends StatelessWidget {
   const _BottomPanel({
     required this.s,
-    required this.regions,
     required this.leaf,
-    required this.best,
-    required this.onRegion,
     this.floating = false,
     this.dense = false,
   });
   final AppState s;
-  final List<RegionNodes> regions;
   final String? leaf;
-  final int? Function(List<String>) best;
-  final ValueChanged<RegionNodes> onRegion;
 
-  /// Short windows: thinner rows, icons for the takeover, no captions, a
-  /// smaller orb - the globe keeps its size instead.
+  /// Short windows: thinner rows and a smaller orb.
   final bool dense;
 
   /// A card floating over space (portrait windows, tablets): rounded all
-  /// round, the orb beside the controls so the globe keeps the height.
+  /// round.
   final bool floating;
 
   @override
@@ -663,94 +651,59 @@ class _BottomPanel extends StatelessWidget {
     // behind the pill, its content stays above it. A floating card is
     // already placed above it by its padding.
     final bottom = floating ? 0.0 : MediaQuery.paddingOf(context).bottom;
-    final controls = [
-      _EarthMode(s: s),
-      if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
-    ];
-    if (dense) {
-      return Container(
-        padding: EdgeInsets.fromLTRB(14, 12, 14, 10 + bottom),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0C0E15),
-          borderRadius: radius,
-          border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(child: _CurrentNode(s: s, leaf: leaf, dense: true)),
-                const SizedBox(width: 10),
-                _Orb(s: s, size: 58),
-              ],
-            ),
-            const SizedBox(height: 8),
-            _EarthMode(s: s, dense: true),
-            if (TunService.supported) ...[const SizedBox(height: 8), TakeoverModes(s: s, dense: true)],
-            const SizedBox(height: 8),
-            _RegionChips(s: s, regions: regions, best: best, onRegion: onRegion, height: 32),
-          ],
-        ),
-      );
-    }
-    return Container(
-      padding: EdgeInsets.fromLTRB(18, 16, 18, 14 + bottom),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0C0E15),
-        borderRadius: radius,
-        border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (floating)
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _CurrentNode(s: s, leaf: leaf),
-                      const SizedBox(height: 12),
-                      ...controls,
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 18),
-                _Orb(s: s, size: 96),
-              ],
-            )
-          else ...[
-            Row(
-              children: [
-                Expanded(
-                  child: _CurrentNode(s: s, leaf: leaf),
-                ),
-                const SizedBox(width: 12),
-                _Orb(s: s, size: 84),
-              ],
-            ),
-            const SizedBox(height: 12),
-            ...controls,
-          ],
-          const SizedBox(height: 12),
-          _RegionChips(
-            s: s,
-            regions: regions,
-            best: best,
-            onRegion: onRegion,
+    return ClipRRect(
+      borderRadius: radius,
+      child: BackdropFilter(
+        // The dock's glass, so the card and the pill read as one material.
+        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        child: Container(
+          padding: EdgeInsets.fromLTRB(
+            dense ? 14 : 18,
+            dense ? 12 : 16,
+            dense ? 14 : 18,
+            (dense ? 10 : 14) + bottom,
           ),
-        ],
+          decoration: BoxDecoration(
+            color: const Color(0xFF0C0E15).withValues(alpha: 0.62),
+            borderRadius: radius,
+            border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      leaf ?? (s.running ? '-' : tr('连接后显示')),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: dense ? 16 : 19,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _Orb(s: s, size: dense ? 48 : 56, glass: true),
+                ],
+              ),
+              SizedBox(height: dense ? 8 : 12),
+              _EarthMode(s: s, dense: dense),
+            ],
+          ),
+        ),
       ),
     );
   }
 }
 
 class _Orb extends StatelessWidget {
-  const _Orb({required this.s, required this.size});
+  const _Orb({required this.s, required this.size, this.glass = false});
   final AppState s;
   final double size;
+  final bool glass;
   @override
   Widget build(BuildContext context) {
     final busy =
@@ -762,41 +715,20 @@ class _Orb extends StatelessWidget {
       busy: busy,
       onTap: busy ? null : (s.running ? s.disconnect : s.connect),
       size: size,
+      glass: glass,
     );
   }
 }
 
 class _CurrentNode extends StatelessWidget {
-  const _CurrentNode({required this.s, required this.leaf, this.dense = false});
+  const _CurrentNode({required this.s, required this.leaf});
   final AppState s;
   final String? leaf;
 
-  /// One line: badge, name, delay (the compact panel).
-  final bool dense;
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final r = leaf == null ? null : nodeRegion(s, leaf!);
-    if (dense) {
-      return Row(
-        children: [
-          _CodeBadge(r?.code ?? '··', size: 34),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Text(
-              leaf ?? (s.running ? '-' : tr('连接后显示')),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700),
-            ),
-          ),
-          if (leaf != null) ...[
-            const SizedBox(width: 8),
-            DelayPill(s.delays[leaf], testing: s.testing.contains(leaf), onTap: () => s.testOne(leaf!)),
-          ],
-        ],
-      );
-    }
     return Row(
       children: [
         _CodeBadge(r?.code ?? '··'),
@@ -876,108 +808,6 @@ class _CodeBadge extends StatelessWidget {
           fontSize: size * 0.3,
           letterSpacing: 0.2,
         ),
-      ),
-    );
-  }
-}
-
-class _RegionChips extends StatelessWidget {
-  const _RegionChips({
-    required this.s,
-    required this.regions,
-    required this.best,
-    required this.onRegion,
-    this.height = 40,
-  });
-  final AppState s;
-  final List<RegionNodes> regions;
-  final int? Function(List<String>) best;
-  final ValueChanged<RegionNodes> onRegion;
-  final double height;
-
-  @override
-  Widget build(BuildContext context) {
-    final m = Mimo.of(context);
-    // Same height with and without chips, so connecting does not resize the
-    // panel and shrink the globe.
-    return SizedBox(
-      height: height,
-      child: AnimatedSwitcher(
-        switchInCurve: Curves.easeOutCubic,
-        switchOutCurve: Curves.easeInCubic,
-        duration: const Duration(milliseconds: 260),
-        child: regions.isEmpty
-            ? Align(
-                key: const ValueKey('empty'),
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  s.running ? tr('默认出口组里没有节点') : tr('连接后，节点会按地区出现在地球上'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(color: m.muted, fontSize: 13),
-                ),
-              )
-            : _chips(m),
-      ),
-    );
-  }
-
-  Widget _chips(Mimo m) {
-    // The row scrolls sideways: fade its edges so a chip the viewport cuts
-    // in half dissolves instead of ending on a hard vertical line.
-    return ShaderMask(
-      shaderCallback: (rect) => const LinearGradient(
-        colors: [Colors.transparent, Colors.black, Colors.black, Colors.transparent],
-        stops: [0, 0.05, 0.95, 1],
-      ).createShader(rect),
-      blendMode: BlendMode.dstIn,
-      child: ListView.separated(
-      key: const ValueKey('chips'),
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      scrollDirection: Axis.horizontal,
-      itemCount: regions.length,
-      separatorBuilder: (_, _) => const SizedBox(width: 8),
-      itemBuilder: (context, i) {
-        final r = regions[i];
-        final b = best(r.nodes);
-        return InkWell(
-          borderRadius: BorderRadius.circular(8),
-          onTap: () => onRegion(r),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 6,
-                  height: 6,
-                  decoration: BoxDecoration(
-                    color: b == null ? m.muted : m.delay(b),
-                    shape: BoxShape.circle,
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  r.name,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.78),
-                    fontWeight: FontWeight.w500,
-                    fontSize: 12.5,
-                  ),
-                ),
-                const SizedBox(width: 5),
-                Text(
-                  '${r.nodes.length}',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.38),
-                    fontSize: 11.5,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
       ),
     );
   }
