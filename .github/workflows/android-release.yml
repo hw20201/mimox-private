@@ -46,10 +46,16 @@ jobs:
             core/go.sum
             plugins/xray/go.sum
 
-      - uses: android-actions/setup-android@v3
-
+      # The runner already ships the Android SDK; only the pinned NDK may
+      # be missing.
       - name: Install NDK
-        run: sdkmanager --install "ndk;27.0.12077973" > /dev/null
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1)/sdkmanager"
+          if [ ! -d "$ANDROID_HOME/ndk/27.0.12077973" ]; then
+            yes | "$SDKMANAGER" --install "ndk;27.0.12077973" > /dev/null
+          fi
+          echo "NDK: $(ls "$ANDROID_HOME/ndk")"
 
       - name: Flutter dependencies
         run: flutter pub get

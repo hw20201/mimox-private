@@ -919,8 +919,17 @@ class _RegionChips extends StatelessWidget {
   }
 
   Widget _chips(Mimo m) {
-    return ListView.separated(
+    // The row scrolls sideways: fade its edges so a chip the viewport cuts
+    // in half dissolves instead of ending on a hard vertical line.
+    return ShaderMask(
+      shaderCallback: (rect) => const LinearGradient(
+        colors: [Colors.transparent, Colors.black, Colors.black, Colors.transparent],
+        stops: [0, 0.05, 0.95, 1],
+      ).createShader(rect),
+      blendMode: BlendMode.dstIn,
+      child: ListView.separated(
       key: const ValueKey('chips'),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
       scrollDirection: Axis.horizontal,
       itemCount: regions.length,
       separatorBuilder: (_, _) => const SizedBox(width: 8),
@@ -965,6 +974,7 @@ class _RegionChips extends StatelessWidget {
           ),
         );
       },
+      ),
     );
   }
 }
