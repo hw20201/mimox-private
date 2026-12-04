@@ -11,6 +11,7 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/app_state.dart';
+import 'package:mimox/app/desktop_shell.dart';
 import 'package:mimox/app/dns_guard.dart' show DnsProbeResult;
 import 'package:mimox/app/session_host.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
@@ -1699,8 +1700,50 @@ void main() {
         expect(f.core.writes.map((w) => w.op), ['start:A', 'proxy:set', 'proxy:release', 'stop']);
         if (h != null) expect(h.handoffs.where((r) => r.to == 'exit'), hasLength(1));
       });
+
+      test('host ${hostOn ? 'on' : 'off'}: the tray quit releases once even when the window and the tray '
+          'calls fail', () async {
+        final f = await _hosted(proxy: true, enable: hostOn);
+        final s = f.state;
+        final h = s.sessionHost;
+        await s.setActive(f.ids['A']!);
+        final gate = f.core.startGate = Completer<void>();
+        final c = s.connect();
+        await until(() => f.core.writes.isNotEmpty);
+        final chrome = _FailingChrome();
+        final shell = DesktopShell(s, chrome: chrome);
+        final quits = [shell.quit(), shell.quit(), shell.quit()];
+        await pumpEventQueue();
+        expect(chrome.calls, ['hideWindow', 'trayToolTip', 'trayMenu'], reason: 'each tried, none waits for the connect');
+        gate.complete();
+        await Future.wait([c, ...quits]);
+        expect(f.core.writes.map((w) => w.op), ['start:A', 'proxy:set', 'proxy:release', 'stop']);
+        if (h != null) expect(h.handoffs.where((r) => r.to == 'exit'), hasLength(1));
+        expect(chrome.calls, ['hideWindow', 'trayToolTip', 'trayMenu', 'destroyTray', 'destroyWindow']);
+      });
     }
   });
+}
+
+/// Every native call of quitting fails.
+class _FailingChrome implements QuitChrome {
+  final calls = <String>[];
+
+  Future<void> _fail(String call) async {
+    calls.add(call);
+    throw StateError('$call: no window');
+  }
+
+  @override
+  Future<void> hideWindow() => _fail('hideWindow');
+  @override
+  Future<void> trayToolTip() => _fail('trayToolTip');
+  @override
+  Future<void> trayMenu() => _fail('trayMenu');
+  @override
+  Future<void> destroyTray() => _fail('destroyTray');
+  @override
+  Future<void> destroyWindow() => _fail('destroyWindow');
 }
 
 class _StaleRestoreFails extends _AttributingCore {
