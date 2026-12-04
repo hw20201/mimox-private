@@ -48,6 +48,7 @@ class DesktopShell with TrayListener, WindowListener {
   }
 
   void _onState() {
+    if (_quitting != null) return;
     if (s.running != _lastRunning || s.settings.runMode != _lastMode) unawaited(_menu());
   }
 
@@ -70,12 +71,22 @@ class DesktopShell with TrayListener, WindowListener {
   }
 
   Future<void> show() async {
+    if (_quitting != null) return;
     await windowManager.show();
     await windowManager.focus();
   }
 
-  /// Quits for real: TUN and system proxy restored, core stopped.
-  Future<void> quit() async {
+  /// Quits for real: TUN and system proxy restored, core stopped. What
+  /// runs ends first (a connect can take a while): the window goes away at
+  /// once and the tray says MimoX is quitting until then. Asked again, the
+  /// same quit.
+  Future<void> quit() => _quitting ??= _quit();
+  Future<void>? _quitting;
+
+  Future<void> _quit() async {
+    await windowManager.hide();
+    await trayManager.setToolTip(tr('MimoX · 正在退出'));
+    await trayManager.setContextMenu(Menu(items: [MenuItem(key: 'quitting', label: tr('正在退出…'), disabled: true)]));
     await s.shutdown();
     await trayManager.destroy();
     await windowManager.setPreventClose(false);
