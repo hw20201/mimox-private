@@ -19,6 +19,7 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub"
 	"github.com/metacubex/mihomo/hub/executor"
+	"github.com/metacubex/mihomo/listener"
 	"github.com/metacubex/mihomo/log"
 	"github.com/metacubex/mihomo/tunnel/statistic"
 
@@ -55,11 +56,12 @@ var (
 )
 
 var (
-	mu         sync.Mutex
-	running    bool
-	current    Options
-	currentTun = config.General{}.Tun
-	activeWGs  []*dualStackWG
+	mu                sync.Mutex
+	running           bool
+	current           Options
+	currentTun        = config.General{}.Tun
+	activeWGs         []*dualStackWG
+	mixedPortVerified bool
 )
 
 // ErrNotRunning is returned by Reload when Start has not succeeded.
@@ -112,10 +114,25 @@ func Start(opts Options, configYAML []byte) error {
 	applySelections(cfg, sel)
 	hub.ApplyConfig(cfg)
 	applySelections(cfg, sel)
+	verified := false
+	if shouldVerifyDesktopMixedPort(opts, cfg.General.MixedPort) {
+		if err := verifyMixedPort(cfg.General.MixedPort, cfg.Users); err != nil {
+			empty, eErr := config.Parse([]byte("mode: direct\n"))
+			if eErr == nil {
+				empty.General.Tun.Enable = false
+				hub.ApplyConfig(empty)
+			}
+			executor.Shutdown()
+			xrayplug.Default.Stop()
+			return err
+		}
+		verified = true
+	}
 
 	current = opts
 	currentTun = cfg.General.Tun
 	activeWGs = wgs
+	mixedPortVerified = verified
 	running = true
 	return nil
 }
@@ -150,6 +167,13 @@ func Reload(configYAML []byte) error {
 		}
 		cfg.General.Tun = currentTun
 	}
+	prevMixed := listener.GetPorts().MixedPort
+	verifyDesktopMixed := shouldVerifyDesktopMixedPort(current, cfg.General.MixedPort)
+	if verifyDesktopMixed && cfg.General.MixedPort != prevMixed {
+		if err := checkMixedPortFree(cfg.General.MixedPort); err != nil {
+			return err
+		}
+	}
 	if err := applyXray(current, configYAML); err != nil {
 		return err
 	}
@@ -159,7 +183,16 @@ func Reload(configYAML []byte) error {
 	// recreating them asynchronously on every reload.
 	executor.ApplyConfig(cfg, true)
 	applySelections(cfg, sel)
+	verified := false
+	if verifyDesktopMixed {
+		if err := verifyMixedPort(cfg.General.MixedPort, cfg.Users); err != nil {
+			mixedPortVerified = false
+			return err
+		}
+		verified = true
+	}
 	activeWGs = wgs
+	mixedPortVerified = verified
 	return nil
 }
 
@@ -179,9 +212,11 @@ func applyXray(opts Options, configYAML []byte) error {
 // Failure codes the app turns into a diagnosis (lib/domain/engine_capability.dart).
 // They are stable: a code keeps its meaning across versions.
 const (
-	CodePluginMissing   = "plugin_missing"
-	CodePortUnavailable = "local_port_unavailable"
-	CodeOutboundInvalid = "outbound_invalid"
+	CodePluginMissing        = "plugin_missing"
+	CodePluginIncompatible   = "plugin_incompatible"
+	CodePluginVersionUnknown = "plugin_version_unknown"
+	CodePortUnavailable      = "local_port_unavailable"
+	CodeOutboundInvalid      = "outbound_invalid"
 )
 
 // CodedError carries a failure code across the desktop CLI and the Android
@@ -206,9 +241,14 @@ func (e *CodedError) Unwrap() error { return e.Err }
 // coded gives err the code of the first known failure it carries, if any.
 func coded(err error) error {
 	var port *xrayplug.PortUnavailableError
+	var incompat *xrayplug.VersionIncompatibleError
 	switch {
 	case errors.Is(err, xrayplug.ErrNoBinary):
 		return &CodedError{Code: CodePluginMissing, Err: err}
+	case errors.As(err, &incompat):
+		return &CodedError{Code: CodePluginIncompatible, Resource: incompat.Found, Err: err}
+	case errors.Is(err, xrayplug.ErrPluginVersionUnknown):
+		return &CodedError{Code: CodePluginVersionUnknown, Err: err}
 	case errors.As(err, &port):
 		return &CodedError{Code: CodePortUnavailable, Resource: port.Addr, Err: err}
 	case errors.Is(err, xrayplug.ErrOutboundInvalid):
@@ -234,6 +274,7 @@ func Stop() {
 	executor.Shutdown()
 	xrayplug.Default.Stop()
 	activeWGs = nil
+	mixedPortVerified = false
 	running = false
 }
 
@@ -242,6 +283,16 @@ func Running() bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return running
+}
+
+// MixedPortOwnershipVerified reports whether the running deployment's
+// mixed-port listener ownership was verified at the OS socket level.
+// Always false when not running, when mixed-port is 0, on Android/TunFd
+// sessions, or on platforms where OS loopback peer-socket lookup is unsupported.
+func MixedPortOwnershipVerified() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return running && mixedPortVerified
 }
 
 // Validate parses the config the same way Start would, without applying it.

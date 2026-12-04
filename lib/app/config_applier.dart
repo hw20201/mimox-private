@@ -17,6 +17,7 @@ import '../domain/compile_plan.dart';
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
+import '../domain/xray.dart' show XrayEndpoint;
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'runtime_facts.dart';
@@ -80,6 +81,22 @@ class ApplyOutcome {
   final List<String> warnings;
 }
 
+/// Result of probing the installed Xray plugin (M2-5).
+enum XrayPluginStatus {
+  /// Plugin exists and reported a version within the supported range.
+  compatible,
+
+  /// Plugin binary is not installed.
+  missing,
+
+  /// Plugin exists but reported a version outside the supported range.
+  incompatible,
+
+  /// Plugin exists and passed the probe config check, but its version could
+  /// not be identified (legacy/custom plugin: runs in compatibility mode).
+  unknown,
+}
+
 /// Turns a profile into a running config as one transaction (SPEC §3.9):
 /// candidate → static check → core check → apply → health check → commit,
 /// otherwise put back the deployment that was serving before (M1-WIN-01).
@@ -101,8 +118,22 @@ class ConfigApplier {
   Deployment? get serving => _serving;
   Deployment? _serving;
 
+  /// UTC time right before the core start/reload that activated [serving].
+  /// Null whenever [serving] is null; used to reject `/proxies` history
+  /// entries stamped before the current deployment took effect.
+  DateTime? get servingLoadedAt => _servingLoadedAt;
+  DateTime? _servingLoadedAt;
+
+  void _setServing(Deployment? deployment, {DateTime? loadedAt}) {
+    _serving = deployment;
+    _servingLoadedAt = deployment == null ? null : loadedAt;
+  }
+
   /// The core stopped or this process lost track of it.
-  void forgetServing() => _serving = null;
+  void forgetServing() {
+    _setServing(null);
+    xrayPorts.releaseDeployments();
+  }
 
   /// The last deployment attempt (also a dry run) and its evidence.
   DeployAttempt? lastAttempt;
@@ -114,12 +145,35 @@ class ConfigApplier {
   /// Loopback endpoints of the Xray nodes (SPEC §6.4).
   final xrayPorts = XrayPorts();
 
-  /// M2-ENG-01: whether the core finds the Xray plugin, as it last said;
-  /// null until a deployment with Xray nodes asked ([build] `askPlugin`).
-  /// While false, builds place no node on Xray and the auto engine does not
-  /// move nodes there.
-  bool? xrayPluginFound;
+  /// M2-ENG-01 / M2-5: Xray plugin availability and version handshake status,
+  /// as the core last reported; null until a deployment with Xray nodes asked
+  /// ([build] `askPlugin`).
+  XrayPluginStatus? xrayPluginStatus;
+
+  /// Version string reported by the plugin when known (e.g. when incompatible).
+  String? xrayPluginVersion;
+
+  bool? get xrayPluginFound => switch (xrayPluginStatus) {
+        null => null,
+        XrayPluginStatus.compatible || XrayPluginStatus.unknown => true,
+        XrayPluginStatus.missing || XrayPluginStatus.incompatible => false,
+      };
+  set xrayPluginFound(bool? v) {
+    xrayPluginStatus = switch (v) {
+      null => null,
+      true => XrayPluginStatus.compatible,
+      false => XrayPluginStatus.missing,
+    };
+    if (v != false) xrayPluginVersion = null;
+  }
+
+  /// True when Xray cannot be used (either missing or incompatible version):
+  /// auto-engine nodes fall back to mihomo and auto-engine does not retry Xray.
   bool get xrayPluginMissing => xrayPluginFound == false;
+
+  EngineIssueCode get _xrayPluginIssue => xrayPluginStatus == XrayPluginStatus.incompatible
+      ? EngineIssueCode.pluginIncompatible
+      : EngineIssueCode.pluginMissing;
 
   /// M2-PLAN-01: every build also compiles a frozen copy of its input,
   /// replaying the scripts' recorded output, and compares the plans
@@ -146,12 +200,19 @@ class ConfigApplier {
 
   AppDb get db => repo.db;
 
-  /// Asks the core about the plugin with [xrayPluginProbe]: null when its
-  /// answer is about something else (asked again next time).
-  Future<bool?> _pluginFound() async {
+  /// Asks the core about the plugin with [xrayPluginProbe] (existence +
+  /// version handshake): null when its answer is about something else (asked
+  /// again next time).
+  Future<(XrayPluginStatus, String?)?> _probePlugin() async {
     final err = await core.validate(xrayPluginProbe);
-    if (err == null) return true;
-    return CoreFailure.parse(err)?.code == EngineIssueCode.pluginMissing ? false : null;
+    if (err == null) return (XrayPluginStatus.compatible, null);
+    final f = CoreFailure.parse(err);
+    return switch (f?.code) {
+      EngineIssueCode.pluginMissing => (XrayPluginStatus.missing, null),
+      EngineIssueCode.pluginIncompatible => (XrayPluginStatus.incompatible, f?.resource),
+      EngineIssueCode.pluginVersionUnknown => (XrayPluginStatus.unknown, null),
+      _ => null,
+    };
   }
 
   /// The core's coded failure as a diagnosis. Every code the core reports so
@@ -159,7 +220,7 @@ class ConfigApplier {
   /// so does the outbound Xray rejected by its tag (core/xrayplug
   /// RejectedOutbound), through the inbound [gen]'s plugin config pairs with
   /// it. A rejection that names no outbound is about the whole config.
-  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage, GenResult gen) {
+  EngineIssue? _coreIssue(CoreFailure? f, EngineStage stage, GenResult gen, {int? mixedPort}) {
     if (f == null) return null;
     final outbound = f.code == EngineIssueCode.outboundInvalid;
     final port = switch (f.code) {
@@ -167,12 +228,14 @@ class ConfigApplier {
       EngineIssueCode.outboundInvalid => _portOfOutbound(gen.xrayPlugin, f.resource),
       _ => null,
     };
+    final nodeId = port == null ? null : xrayPorts.nodeAt(port);
+    final isMihomoPort = f.code == EngineIssueCode.localPortUnavailable && nodeId == null && port == mixedPort;
     return EngineIssue(
-      backend: Backend.xray,
+      backend: isMihomoPort ? Backend.mihomo : Backend.xray,
       stage: stage,
       code: f.code,
       resource: outbound ? null : f.resource,
-      nodeId: port == null ? null : xrayPorts.nodeAt(port),
+      nodeId: nodeId,
     );
   }
 
@@ -196,8 +259,12 @@ class ConfigApplier {
     List<Map<String, Object?>> extraListeners = const [],
   }) async {
     // ①–⑦ candidate + overrides + static checks
-    final built = await build(profileId, managed: managed, persistOrphans: true, askPlugin: true);
-    if (!built.ok) return built;
+    final (built, xrayBindings) =
+        await _buildInternal(profileId, managed: managed, persistOrphans: true, askPlugin: true);
+    if (!built.ok) {
+      xrayPorts.discardCandidate(xrayBindings.keys);
+      return built;
+    }
     final gen = built.gen!;
     final warnings = built.warnings;
     final logs = built.scriptLogs;
@@ -210,13 +277,24 @@ class ConfigApplier {
     final invalid = await core.validate(yaml);
     if (invalid != null) {
       final failure = CoreFailure.parse(invalid);
-      // The plugin was found and is gone now: this attempt fails by name,
-      // the next one is built without it.
-      if (failure?.code == EngineIssueCode.pluginMissing) xrayPluginFound = false;
+      final issue = _coreIssue(failure, EngineStage.preflight, gen);
+      xrayPorts.discardCandidate(xrayBindings.keys);
+      // The plugin was found and is gone or incompatible now: this attempt
+      // fails by name, the next one is built without it.
+      if (failure?.code == EngineIssueCode.pluginMissing) {
+        xrayPluginStatus = XrayPluginStatus.missing;
+        xrayPluginVersion = null;
+      } else if (failure?.code == EngineIssueCode.pluginIncompatible) {
+        xrayPluginStatus = XrayPluginStatus.incompatible;
+        xrayPluginVersion = failure?.resource;
+      }
       return ApplyOutcome.fail(tr('内核检查'), invalid,
-          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: _coreIssue(failure, EngineStage.preflight, gen));
+          gen: gen, warnings: warnings, scriptLogs: logs, coreIssue: issue);
     }
-    if (gen.xrayNodeIds.isNotEmpty) xrayPluginFound = true;
+    if (gen.xrayNodeIds.isNotEmpty && xrayPluginStatus != XrayPluginStatus.unknown) {
+      xrayPluginStatus = XrayPluginStatus.compatible;
+      xrayPluginVersion = null;
+    }
 
     // record the candidate
     final rel = 'applied/${DateTime.now().millisecondsSinceEpoch}.yaml';
@@ -249,6 +327,7 @@ class ConfigApplier {
     lastAttempt = attempt;
     if (!wasRunning && startRequest == null) {
       // dry run: validated but not applied
+      xrayPorts.discardCandidate(xrayBindings.keys);
       await _setStatus(rowId, 'validated');
       return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
     }
@@ -257,6 +336,7 @@ class ConfigApplier {
     // Stop before the core is touched.
     final capture = attempt.previousLive;
     if (capture is LiveUnavailable) {
+      xrayPorts.discardCandidate(xrayBindings.keys);
       final why = tr('无法读取正在运行的策略组选择，切换已取消，内核没有改动：{0}', [capture.reason]);
       try {
         await _setStatus(rowId, 'failed', error: why);
@@ -273,6 +353,7 @@ class ConfigApplier {
     attempt.phase = DeployPhase.coreChanging;
     // Desktop: the app's own proxy port too (Android serves through the VPN).
     final port = Platform.isAndroid ? null : managed.mixedPort;
+    final loadedAt = DateTime.now().toUtc();
     try {
       err = wasRunning ? await core.reload(yaml) : await _startAndWait(startRequest!(yaml));
       if (err == null) {
@@ -283,10 +364,11 @@ class ConfigApplier {
           err = tr('控制端点不可用');
         } else {
           api = MihomoApi(ep);
-          if (await _healthy(api, mixedPort: port)) {
+          final healthErr = await _healthy(api, mixedPort: port);
+          if (healthErr == null) {
             attempt.phase = DeployPhase.healthy;
           } else {
-            err = tr('内核启动后 5 秒内没有响应');
+            err = healthErr;
           }
         }
       }
@@ -313,9 +395,14 @@ class ConfigApplier {
               .write(const AppliedConfigsCompanion(status: Value('superseded')));
           await _setStatus(rowId, 'last_good');
         });
-        _serving = deployment;
+        _setServing(deployment, loadedAt: loadedAt);
         attempt.deployment = deployment;
         attempt.phase = DeployPhase.committed;
+        final activeBindings = {
+          for (final id in gen.xrayRunIds) id: ?xrayBindings[id],
+        };
+        xrayPorts.commitDeployment(rowId, activeBindings, previousRowId: previous?.rowId);
+        xrayPorts.discardCandidate(xrayBindings.keys.where((id) => !activeBindings.containsKey(id)));
       } catch (e) {
         // The core serves the new config but it could not be recorded:
         // the record and the core must not disagree (P1-01).
@@ -324,17 +411,18 @@ class ConfigApplier {
     }
     if (err != null) {
       api?.close();
-      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start, gen);
-      if (gen.xrayPlugin != null) xrayPorts.reset();
+      final issue = _coreIssue(CoreFailure.parse(err), EngineStage.start, gen, mixedPort: port);
+      xrayPorts.discardCandidate(xrayBindings.keys);
       if (wasRunning && previous != null) {
         // Whatever the core runs now is unproven until the restore is
         // checked. The candidate's 'failed' is recorded in the same
         // transaction as the restored deployment.
-        _serving = null;
+        _setServing(null);
         attempt.recovery = await _restoreFor(attempt, previous, 'failed', err);
         return ApplyOutcome.fail(tr('应用'), err,
             gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
       }
+      xrayPorts.releaseDeployments();
       try {
         await _setStatus(rowId, 'failed', error: err);
       } catch (_) {
@@ -342,13 +430,13 @@ class ConfigApplier {
         // claims it served; the outcome reports the failure.
       }
       if (wasRunning) {
-        _serving = null;
+        _setServing(null);
         attempt.recovery = const RecoveryResult.noEvidence();
       } else {
         // Cold start failed: never leave the new core running or load any
         // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态"). Stopped is
         // recorded only once the core is.
-        _serving = null;
+        _setServing(null);
         attempt.cleanupError = await _stopAfterFailedStart();
         attempt.phase = attempt.cleanupError == null ? DeployPhase.stopped : DeployPhase.stopUnconfirmed;
       }
@@ -394,18 +482,54 @@ class ConfigApplier {
       bool persistOrphans = false,
       bool compare = true,
       bool askPlugin = false}) async {
-    var input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: !xrayPluginMissing);
-    if (askPlugin && xrayPluginFound == null && input.nodes.any((n) => n.xray != null)) {
-      // M2-ENG-01: asked before anything below runs (scripts included), so a
-      // missing plugin costs one more input, never a second script run.
-      // Without it auto-engine nodes run on mihomo; a node only Xray runs,
-      // or one the user locked to Xray, is refused by name.
-      xrayPluginFound = await _pluginFound();
-      if (xrayPluginMissing) input = await repo.buildGenInput(profileId, managed: managed, xrayPlugin: false);
+    final (out, _) = await _buildInternal(profileId,
+        managed: managed,
+        overrides: overrides,
+        persistOrphans: persistOrphans,
+        compare: compare,
+        askPlugin: askPlugin);
+    return out;
+  }
+
+  Future<(ApplyOutcome, Map<int, XrayEndpoint>)> _buildInternal(int profileId,
+      {ManagedSettings managed = const ManagedSettings(),
+      List<OverrideItem>? overrides,
+      bool persistOrphans = false,
+      bool compare = true,
+      bool askPlugin = false}) async {
+    var input = await repo.buildGenInput(
+      profileId,
+      managed: managed,
+      xrayPlugin: !xrayPluginMissing,
+      pluginIssue: _xrayPluginIssue,
+      pluginVersion: xrayPluginVersion,
+    );
+    var hadXrayCandidates = input.nodes.any((n) => n.xray != null);
+    if (askPlugin && xrayPluginStatus == null && hadXrayCandidates) {
+      // M2-ENG-01 / M2-5: asked before anything below runs (scripts included),
+      // so a missing or incompatible plugin costs one more input, never a
+      // second script run. Without a compatible plugin auto-engine nodes run
+      // on mihomo; a node only Xray runs, or one locked to Xray, is refused
+      // by name. An unknown-version plugin keeps the compatibility path.
+      final probed = await _probePlugin();
+      if (probed != null) {
+        xrayPluginStatus = probed.$1;
+        xrayPluginVersion = probed.$2;
+      }
+      if (xrayPluginMissing) {
+        input = await repo.buildGenInput(
+          profileId,
+          managed: managed,
+          xrayPlugin: false,
+          pluginIssue: _xrayPluginIssue,
+          pluginVersion: xrayPluginVersion,
+        );
+      }
     }
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;
+    final bindings = xray ?? const <int, XrayEndpoint>{};
     // M2-PLAN-01: the input as the old path is about to use it. Nothing on
     // the shadow side may change or stop the old path: every failure there
     // ends up as the report's error.
@@ -424,13 +548,13 @@ class ConfigApplier {
     // generateConfig below (no await in between): the shadow generates in it.
     final english = L10n.english;
     final tape = ScriptTape();
-    Future<ApplyOutcome> done(ApplyOutcome out) async {
-      if (!compare) return out;
+    Future<(ApplyOutcome, Map<int, XrayEndpoint>)> done(ApplyOutcome out) async {
+      if (!compare) return (out, bindings);
       final seq = ++_shadowSeq;
       lastShadow = null;
       if (!shadowing) {
         _shadowLatest = null;
-        return out;
+        return (out, bindings);
       }
       final oldLayer = out.ok ? null : out.layer;
       ShadowReport failed(Object e) => ShadowReport(inputDigest: '', oldLayer: oldLayer, error: 'shadow: $e');
@@ -462,11 +586,17 @@ class ConfigApplier {
         if (seq == _shadowSeq) lastShadow = r;
         return r;
       });
-      return out;
+      return (out, bindings);
     }
 
     final gen = generateConfig(input, xrayEndpoints: xray);
-    final warnings = [for (final w in gen.warnings) '$w'];
+    final warnings = [
+      for (final w in gen.warnings) '$w',
+      if (xrayPluginStatus == XrayPluginStatus.unknown && input.nodes.any((n) => n.xray != null))
+        tr('无法识别 Xray 插件版本，已按兼容模式运行；如遇节点异常请更新 Xray 插件'),
+      if (xrayPluginStatus == XrayPluginStatus.incompatible && hadXrayCandidates && gen.ok)
+        tr('Xray 插件版本（{0}）不兼容，自动节点已回退到 mihomo 运行', [xrayPluginVersion ?? '?']),
+    ];
     if (persistOrphans) {
       if (gen.orphanedAdditionIds.isNotEmpty) {
         await (db.update(db.groupAdditions)..where((a) => a.id.isIn(gen.orphanedAdditionIds)))
@@ -560,7 +690,7 @@ class ConfigApplier {
       attempt.recovery = const RecoveryResult.noEvidence();
       return attempt.recovery!;
     }
-    _serving = null;
+    _setServing(null);
     attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null);
     return attempt.recovery!;
   }
@@ -646,11 +776,13 @@ class ConfigApplier {
       String? failedStatus,
       String? failedError}) async {
     if (!core.isRunning) {
-      _serving = null;
+      _setServing(null);
+      xrayPorts.releaseDeployments();
       return RecoveryResult.failed(target, tr('内核已经停止'));
     }
     String? err;
     MihomoApi? api;
+    final loadedAt = DateTime.now().toUtc();
     try {
       err = await core.reload(target.yaml);
       if (err == null) {
@@ -660,7 +792,7 @@ class ConfigApplier {
         } else {
           api = MihomoApi(ep);
           // On the port [target] listens on, not on the current settings'.
-          if (!await _healthy(api, mixedPort: target.mixedPort)) err = tr('内核启动后 5 秒内没有响应');
+          err = await _healthy(api, mixedPort: target.mixedPort);
         }
       }
     } catch (e) {
@@ -668,10 +800,12 @@ class ConfigApplier {
     }
     if (err != null) {
       api?.close();
-      _serving = null;
+      _setServing(null);
+      xrayPorts.releaseDeployments();
       return RecoveryResult.failed(target, err);
     }
-    _serving = target;
+    _setServing(target, loadedAt: loadedAt);
+    xrayPorts.restoreDeployment(target.rowId);
     List<String> issues;
     try {
       // One deadline for every request of the selection restore: past it
@@ -816,7 +950,9 @@ class ConfigApplier {
     final sub = core.status.listen((s) {
       if (done.isCompleted) return;
       if (s.state == CoreState.running) done.complete(null);
-      if (s.state == CoreState.error) done.complete(s.error ?? tr('内核启动失败'));
+      if (s.state == CoreState.error || (s.state == CoreState.stopping && s.error != null)) {
+        done.complete(s.error ?? tr('内核启动失败'));
+      }
     });
     try {
       if (!await core.start(req)) return tr('没有获得 VPN 权限');
@@ -841,9 +977,10 @@ class ConfigApplier {
 
   /// Within 5 s overall (each request too: a connected request waiting for
   /// its answer used to be able to run past it): the controller answers
-  /// and, on desktop, the proxy port takes connections; the system proxy is
-  /// pointed at it right after (review 0.7.5 #7).
-  Future<bool> _healthy(MihomoApi api, {int? mixedPort}) async {
+  /// and, on desktop, the proxy port accepts connections (the core already
+  /// proved mixed-port ownership on Start/Reload; review 0.7.5 #7, M2-4).
+  /// Returns null when healthy, otherwise the failure reason.
+  Future<String?> _healthy(MihomoApi api, {int? mixedPort}) async {
     final deadline = DateTime.now().add(const Duration(seconds: 5));
     Duration left() => deadline.difference(DateTime.now());
     var controller = false;
@@ -857,12 +994,12 @@ class ConfigApplier {
           final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
           s.destroy();
         }
-        return true;
+        return null;
       } catch (_) {
         if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
       }
     }
-    return false;
+    return tr('内核启动后 5 秒内没有响应');
   }
 
   /// The stored choice of each group as {group: member name}, for the

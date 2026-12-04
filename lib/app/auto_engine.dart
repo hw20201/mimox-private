@@ -16,23 +16,59 @@ Map<String, Node> xrayRetryCandidates(
   DateTime? now,
   Duration retryAfter = const Duration(minutes: 30),
   bool xrayPluginMissing = false,
+  NodeCapability Function(Node) capability = capabilityOf,
 }) {
   if (xrayPluginMissing) return const {};
   final t = now ?? DateTime.now();
-  return {
-    for (final name in failed)
-      if (nodeByName[name] case final n?)
-        if (n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) &&
-            t.difference(triedAt[n.id] ?? DateTime(2000)) > retryAfter)
-          name: n,
-  };
+  final out = <String, Node>{};
+  final seen = <String>{};
+  for (final name in failed) {
+    if (!seen.add(name)) continue;
+    final n = nodeByName[name];
+    if (n == null || n.engine != engineAuto) continue;
+    if (t.difference(triedAt[n.id] ?? DateTime(2000)) <= retryAfter) continue;
+    if (canRetryOnXray(capability(n))) out[name] = n;
+  }
+  return out;
+}
+
+/// True when at least one node in [failed] is eligible for [xrayRetryCandidates],
+/// stopping on the first match so callers avoid decoding the rest before
+/// waiting for a write turn.
+bool hasXrayRetryCandidate(
+  Iterable<String> failed,
+  Map<String, Node> nodeByName,
+  Map<int, DateTime> triedAt, {
+  DateTime? now,
+  Duration retryAfter = const Duration(minutes: 30),
+  bool xrayPluginMissing = false,
+  NodeCapability Function(Node) capability = capabilityOf,
+}) {
+  if (xrayPluginMissing) return false;
+  final t = now ?? DateTime.now();
+  final seen = <String>{};
+  for (final name in failed) {
+    if (!seen.add(name)) continue;
+    final n = nodeByName[name];
+    if (n == null || n.engine != engineAuto) continue;
+    if (t.difference(triedAt[n.id] ?? DateTime(2000)) <= retryAfter) continue;
+    if (canRetryOnXray(capability(n))) return true;
+  }
+  return false;
 }
 
 /// What a [tryOnXray] trial found, by node name: the delays of the nodes
 /// it left on Xray, of the ones its deployment ran on mihomo after all (the
 /// plugin found missing, an override that replaced the plugin's proxy),
-/// and the nodes no confirmed deployment says anything about.
-typedef XrayTrial = ({Map<String, int> onXray, Map<String, int> onMihomo, Set<String> unknown});
+/// the nodes no confirmed deployment says anything about ([unknown]), and
+/// the nodes whose trial measurement no longer matches the final confirmed
+/// deployment or backend ([stale]).
+typedef XrayTrial = ({
+  Map<String, int> onXray,
+  Map<String, int> onMihomo,
+  Set<String> unknown,
+  Set<String> stale,
+});
 
 /// Moves [cands] to Xray ([engineAutoXray]), re-applies, tests them again,
 /// and moves the ones Xray does not reach back to [engineAuto] (one more
@@ -60,7 +96,12 @@ Future<XrayTrial> tryOnXray(
   required Deployment? Function() serving,
   required Future<int?> Function(String name) delay,
 }) async {
-  const none = (onXray: <String, int>{}, onMihomo: <String, int>{}, unknown: <String>{});
+  const none = (
+    onXray: <String, int>{},
+    onMihomo: <String, int>{},
+    unknown: <String>{},
+    stale: <String>{},
+  );
   if (cands.isEmpty) return none;
   final switched = <Node>[];
   // The deployments made here, by applied_configs row: one counts once the
@@ -95,9 +136,10 @@ Future<XrayTrial> tryOnXray(
     final trial = serving();
     final names = cands.keys.toList();
     final results = await Future.wait([for (final name in names) delay(name)]);
-    final onXray = <String, int>{}, onMihomo = <String, int>{}, kept = <String, int>{};
-    final unknown = <String>{};
-    final reverted = <Node>[];
+    final onXray = <String, int>{}, onMihomo = <String, int>{};
+    final kept = <String, int>{}, mihomoTried = <String, int>{};
+    final unknown = <String>{}, stale = <String>{};
+    final reverted = <(String, Node)>[];
     for (final (i, name) in names.indexed) {
       final d = results[i];
       final node = cands[name]!;
@@ -109,34 +151,88 @@ Future<XrayTrial> tryOnXray(
       } else if (!trial.xrayNodeIds.contains(node.id)) {
         // Not on Xray in what runs: nothing moved, nothing to re-apply.
         await setEngine(node.id, engineAuto);
-        if (reached) onMihomo[name] = d;
+        if (reached) mihomoTried[name] = d;
       } else if (reached) {
         kept[name] = d;
       } else {
         await setEngine(node.id, engineAuto);
-        reverted.add(node);
+        reverted.add((name, node));
       }
     }
     if (reverted.isNotEmpty && await deploy() != null) {
       // The trial deployment still runs: the stored engines say so.
-      for (final n in reverted) {
+      for (final (_, n) in reverted) {
         await setEngine(n.id, engineAutoXray);
       }
     }
     // Read again after the tests and the re-apply: the last deployment
-    // confirmed decides. One that does not run a kept node on Xray has it
-    // on auto; with none confirmed nothing is claimed.
+    // confirmed decides. When a follow-up deploy changed the deployment row,
+    // kept Xray nodes keep engineAutoXray (their effective engine) and are
+    // retested on `last` (discarding the old row's sample if the retest fails
+    // or the deployment changes again).
     final last = serving();
+    bool sameNodeConfig(Deployment a, Deployment b, int id) =>
+        a.configKeyByNodeId[id] == b.configKeyByNodeId[id];
+    final retestXray = <String>[];
     for (final MapEntry(key: name, value: d) in kept.entries) {
       final node = cands[name]!;
       if (last != null && last.xrayNodeIds.contains(node.id)) {
-        onXray[name] = d;
+        if (last.rowId == trial!.rowId && sameNodeConfig(trial, last, node.id)) {
+          onXray[name] = d;
+        } else {
+          retestXray.add(name);
+        }
       } else {
         await setEngine(node.id, engineAuto);
-        if (last == null) unknown.add(name);
+        if (last == null) {
+          unknown.add(name);
+        } else {
+          stale.add(name);
+        }
       }
     }
-    return (onXray: onXray, onMihomo: onMihomo, unknown: unknown);
+    if (retestXray.isNotEmpty) {
+      final fresh = await Future.wait([for (final name in retestXray) delay(name)]);
+      final after = serving();
+      for (final (i, name) in retestXray.indexed) {
+        final node = cands[name]!;
+        final d = fresh[i];
+        if (after == null) {
+          await setEngine(node.id, engineAuto);
+          unknown.add(name);
+        } else if (!after.xrayNodeIds.contains(node.id)) {
+          await setEngine(node.id, engineAuto);
+          stale.add(name);
+        } else if (after.rowId == last!.rowId &&
+            sameNodeConfig(last, after, node.id) &&
+            d != null &&
+            d > 0) {
+          onXray[name] = d;
+        } else {
+          // Discard the old row's Xray sample without reverting the effective
+          // engineAutoXray choice because `after` still runs the node on Xray.
+          stale.add(name);
+        }
+      }
+    }
+    for (final MapEntry(key: name, value: d) in mihomoTried.entries) {
+      final node = cands[name]!;
+      if (last == null) {
+        unknown.add(name);
+      } else if (last.rowId == trial!.rowId &&
+          !last.xrayNodeIds.contains(node.id) &&
+          sameNodeConfig(trial, last, node.id)) {
+        onMihomo[name] = d;
+      } else {
+        stale.add(name);
+      }
+    }
+    if (last == null) {
+      for (final (name, _) in reverted) {
+        unknown.add(name);
+      }
+    }
+    return (onXray: onXray, onMihomo: onMihomo, unknown: unknown, stale: stale);
   } catch (e, st) {
     // Back to the auto engine, and the core on that only when a deploy here
     // may have changed what runs (the one from before is not known to

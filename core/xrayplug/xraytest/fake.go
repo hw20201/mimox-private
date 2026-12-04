@@ -16,6 +16,7 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
 )
 
 // Env names the fake's mode. A TestMain that finds it set runs [Main]
@@ -35,6 +36,44 @@ type inbound struct {
 
 // Main is the fake Xray process in mode.
 func Main(mode string) {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		switch mode {
+		case "version-ok":
+			fmt.Println("Xray 26.3.27 (Xray, Penetrates Everything.) Custom (go1.27.4 linux/amd64)")
+			os.Exit(0)
+		case "version-old":
+			fmt.Println("Xray 1.8.24 (Xray, Penetrates Everything.) Custom (go1.22.0 linux/amd64)")
+			os.Exit(0)
+		case "version-future":
+			fmt.Println("Xray 27.1.0 (Xray, Penetrates Everything.) Custom (go1.28.0 linux/amd64)")
+			os.Exit(0)
+		case "version-garbage":
+			fmt.Println("custom-xray-wrapper build 42")
+			os.Exit(0)
+		case "version-hang":
+			time.Sleep(30 * time.Second)
+			os.Exit(0)
+		case "version-nonzero-old-banner":
+			// Non-zero exit even when stdout/stderr prints a version banner.
+			fmt.Println("Xray 1.8.24 (Xray, Penetrates Everything.) unknown subcommand 'version'")
+			os.Exit(1)
+		case "version-nonzero-ok-banner":
+			fmt.Println("Xray 26.3.27 (Xray, Penetrates Everything.) unknown subcommand 'version'")
+			os.Exit(1)
+		default:
+			// Legacy/fake plugins that do not implement `version`.
+			os.Exit(1)
+		}
+	}
+	for _, arg := range os.Args[1:] {
+		if arg == "-test" {
+			if mode == "exit" {
+				fmt.Println("fake xray: test rejected")
+				os.Exit(1)
+			}
+			os.Exit(0)
+		}
+	}
 	raw, _ := io.ReadAll(os.Stdin)
 	var c struct {
 		Inbounds  []inbound `json:"inbounds"`
