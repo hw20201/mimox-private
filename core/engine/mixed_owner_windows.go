@@ -13,6 +13,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+const mixedPortOwnershipSupported = true
+
 var (
 	modIphlpapi             = windows.NewLazySystemDLL("iphlpapi.dll")
 	procGetExtendedTcpTable = modIphlpapi.NewProc("GetExtendedTcpTable")

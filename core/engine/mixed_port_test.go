@@ -325,4 +325,151 @@ func TestMixedPortNormalReloadSameAndNewPort(t *testing.T) {
 	if err := verifyMixedPort(portB, nil); err != nil {
 		t.Fatalf("verifyMixedPort(%d) after port-switch reload failed: %v", portB, err)
 	}
+	if !MixedPortOwnershipVerified() {
+		t.Fatalf("MixedPortOwnershipVerified() = false after desktop Reload, want true")
+	}
+	Stop()
+	if MixedPortOwnershipVerified() {
+		t.Fatalf("MixedPortOwnershipVerified() = true after Stop, want false")
+	}
+}
+
+func TestMixedPortOwnerBuildSelection(t *testing.T) {
+	cases := []struct {
+		name     string
+		goos     string
+		goarch   string
+		tags     string
+		wantFile string
+		forbid   []string
+	}{
+		{
+			name:     "windows_desktop",
+			goos:     "windows",
+			goarch:   "amd64",
+			wantFile: "mixed_owner_windows.go",
+			forbid:   []string{"mixed_owner_linux.go", "mixed_owner_other.go"},
+		},
+		{
+			name:     "linux_desktop",
+			goos:     "linux",
+			goarch:   "amd64",
+			wantFile: "mixed_owner_linux.go",
+			forbid:   []string{"mixed_owner_windows.go", "mixed_owner_other.go"},
+		},
+		{
+			name:     "android_arm64_cmfa",
+			goos:     "android",
+			goarch:   "arm64",
+			tags:     "cmfa,with_gvisor,no_tailscale,no_easytier,no_zerotier,no_fake_tcp",
+			wantFile: "mixed_owner_other.go",
+			forbid:   []string{"mixed_owner_linux.go", "mixed_owner_windows.go"},
+		},
+		{
+			name:     "android_amd64_default",
+			goos:     "android",
+			goarch:   "amd64",
+			wantFile: "mixed_owner_other.go",
+			forbid:   []string{"mixed_owner_linux.go", "mixed_owner_windows.go"},
+		},
+		{
+			name:     "darwin",
+			goos:     "darwin",
+			goarch:   "arm64",
+			wantFile: "mixed_owner_other.go",
+			forbid:   []string{"mixed_owner_linux.go", "mixed_owner_windows.go"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"list"}
+			if tc.tags != "" {
+				args = append(args, "-tags", tc.tags)
+			}
+			args = append(args, "-f", "{{join .GoFiles \",\"}}", ".")
+			cmd := exec.Command("go", args...)
+			// Strip existing GOOS/GOARCH/CGO_ENABLED before applying target env.
+			env := make([]string, 0, len(os.Environ())+3)
+			for _, kv := range os.Environ() {
+				if strings.HasPrefix(kv, "GOOS=") || strings.HasPrefix(kv, "GOARCH=") || strings.HasPrefix(kv, "CGO_ENABLED=") {
+					continue
+				}
+				env = append(env, kv)
+			}
+			cmd.Env = append(env, "GOOS="+tc.goos, "GOARCH="+tc.goarch, "CGO_ENABLED=0")
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("go list (GOOS=%s GOARCH=%s) failed: %v\n%s", tc.goos, tc.goarch, err, out)
+			}
+			files := strings.Split(strings.TrimSpace(string(out)), ",")
+			has := func(name string) bool {
+				for _, f := range files {
+					if f == name {
+						return true
+					}
+				}
+				return false
+			}
+			if !has(tc.wantFile) {
+				t.Fatalf("GOOS=%s GOARCH=%s selected files %v, missing %s", tc.goos, tc.goarch, files, tc.wantFile)
+			}
+			for _, bad := range tc.forbid {
+				if has(bad) {
+					t.Fatalf("GOOS=%s GOARCH=%s must not select %s (got %v)", tc.goos, tc.goarch, bad, files)
+				}
+			}
+		})
+	}
+}
+
+func TestMixedPortUnsupportedAndAndroidSemantics(t *testing.T) {
+	defer Stop()
+
+	// Even on supported desktop OSes, TunFd > 0 (Android VpnService) must not
+	// invoke desktop loopback mixed-port ownership checks.
+	if shouldVerifyDesktopMixedPort(Options{TunFd: 42}, 7890) {
+		t.Fatalf("shouldVerifyDesktopMixedPort(TunFd=42, 7890) = true, want false")
+	}
+	if shouldVerifyDesktopMixedPort(Options{}, 0) {
+		t.Fatalf("shouldVerifyDesktopMixedPort(port=0) = true, want false")
+	}
+
+	// Simulate an unsupported platform (such as Android or macOS):
+	// - direct verification calls must return ErrMixedPortOwnerUnsupported (never nil);
+	// - Start and Reload preserve original start/reload semantics without failing
+	//   on the unsupported desktop check;
+	// - MixedPortOwnershipVerified() stays false (unchecked is never reported verified).
+	prev := mixedPortOwnerSupported
+	mixedPortOwnerSupported = false
+	t.Cleanup(func() { mixedPortOwnerSupported = prev })
+
+	portA := freePort(t)
+	portB := freePort(t)
+	if err := verifyMixedPort(portA, nil); !errors.Is(err, ErrMixedPortOwnerUnsupported) {
+		t.Fatalf("verifyMixedPort on unsupported platform = %v, want ErrMixedPortOwnerUnsupported", err)
+	}
+	if err := probeMixedPortOwner(portA, nil); !errors.Is(err, ErrMixedPortOwnerUnsupported) {
+		t.Fatalf("probeMixedPortOwner on unsupported platform = %v, want ErrMixedPortOwnerUnsupported", err)
+	}
+
+	if err := Start(Options{HomeDir: mixedTempHome(t)}, mixedConfig(portA)); err != nil {
+		t.Fatalf("Start on unsupported/Android platform failed: %v", err)
+	}
+	if MixedPortOwnershipVerified() {
+		t.Fatalf("MixedPortOwnershipVerified() = true after unchecked Start, want false")
+	}
+	if err := Reload(mixedConfig(portB)); err != nil {
+		t.Fatalf("Reload on unsupported/Android platform failed: %v", err)
+	}
+	if MixedPortOwnershipVerified() {
+		t.Fatalf("MixedPortOwnershipVerified() = true after unchecked Reload, want false")
+	}
+	// Reload with auth enabled also succeeds without running desktop ownership lookup.
+	if err := Reload(mixedAuthConfig(portB, false, "u:p")); err != nil {
+		t.Fatalf("Reload(auth) on unsupported/Android platform failed: %v", err)
+	}
+	if MixedPortOwnershipVerified() {
+		t.Fatalf("MixedPortOwnershipVerified() = true after unchecked auth Reload, want false")
+	}
 }

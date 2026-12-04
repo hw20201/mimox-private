@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && !android
 
 package engine
 
@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 )
+
+const mixedPortOwnershipSupported = true
 
 func procLoopbackV4Hex() string {
 	return fmt.Sprintf("%08X", binary.NativeEndian.Uint32([]byte{127, 0, 0, 1}))

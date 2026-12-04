@@ -15,6 +15,19 @@ import (
 
 const mixedProbeTimeout = 2 * time.Second
 
+// ErrMixedPortOwnerUnsupported is returned when OS-level mixed-port socket
+// ownership verification is requested on a platform that does not support it
+// (e.g. Android or macOS). Unchecked ownership is never reported as verified.
+var ErrMixedPortOwnerUnsupported = errors.New("mixed-port socket ownership verification is unsupported on this platform")
+
+// mixedPortOwnerSupported defaults to the compile-time platform capability;
+// overridden only in tests to exercise unsupported-platform semantics.
+var mixedPortOwnerSupported = mixedPortOwnershipSupported
+
+func shouldVerifyDesktopMixedPort(opts Options, mixedPort int) bool {
+	return mixedPortOwnerSupported && opts.TunFd <= 0 && mixedPort > 0
+}
+
 func portUnavailableError(port int, err error) error {
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	return &CodedError{
@@ -36,10 +49,14 @@ func checkMixedPortFree(port int) error {
 }
 
 // verifyMixedPort runs strictly AFTER ApplyConfig (mihomo's single config
-// entry point for authentication, routing, and listeners) and proves that
-// 127.0.0.1:port is bound by mihomo's mixed listener, owned by this core
-// process at the OS socket level, and serving with the active auth config.
+// entry point for authentication, routing, and listeners) on platforms that
+// support OS-level loopback peer-socket owner lookup (Windows and non-Android
+// Linux). On unsupported platforms it returns ErrMixedPortOwnerUnsupported and
+// never reports unchecked ownership as verified.
 func verifyMixedPort(port int, users []auth.AuthUser) error {
+	if !mixedPortOwnerSupported {
+		return ErrMixedPortOwnerUnsupported
+	}
 	if got := listener.GetPorts().MixedPort; got != port {
 		return portUnavailableError(port, fmt.Errorf("listener not bound (active mixed-port=%d)", got))
 	}
@@ -54,6 +71,9 @@ func verifyMixedPort(port int, users []auth.AuthUser) error {
 // to this core process (not an external proxy occupying or sharing the port),
 // and completes an HTTP CONNECT (:0) handshake using the applied credentials.
 func probeMixedPortOwner(port int, users []auth.AuthUser) error {
+	if !mixedPortOwnerSupported {
+		return ErrMixedPortOwnerUnsupported
+	}
 	addr := fmt.Sprintf("127.0.0.1:%d", port)
 	conn, err := net.DialTimeout("tcp4", addr, mixedProbeTimeout)
 	if err != nil {

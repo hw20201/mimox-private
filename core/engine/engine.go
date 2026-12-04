@@ -56,11 +56,12 @@ var (
 )
 
 var (
-	mu         sync.Mutex
-	running    bool
-	current    Options
-	currentTun = config.General{}.Tun
-	activeWGs  []*dualStackWG
+	mu                sync.Mutex
+	running           bool
+	current           Options
+	currentTun        = config.General{}.Tun
+	activeWGs         []*dualStackWG
+	mixedPortVerified bool
 )
 
 // ErrNotRunning is returned by Reload when Start has not succeeded.
@@ -113,7 +114,8 @@ func Start(opts Options, configYAML []byte) error {
 	applySelections(cfg, sel)
 	hub.ApplyConfig(cfg)
 	applySelections(cfg, sel)
-	if cfg.General.MixedPort > 0 {
+	verified := false
+	if shouldVerifyDesktopMixedPort(opts, cfg.General.MixedPort) {
 		if err := verifyMixedPort(cfg.General.MixedPort, cfg.Users); err != nil {
 			empty, eErr := config.Parse([]byte("mode: direct\n"))
 			if eErr == nil {
@@ -124,11 +126,13 @@ func Start(opts Options, configYAML []byte) error {
 			xrayplug.Default.Stop()
 			return err
 		}
+		verified = true
 	}
 
 	current = opts
 	currentTun = cfg.General.Tun
 	activeWGs = wgs
+	mixedPortVerified = verified
 	running = true
 	return nil
 }
@@ -164,7 +168,8 @@ func Reload(configYAML []byte) error {
 		cfg.General.Tun = currentTun
 	}
 	prevMixed := listener.GetPorts().MixedPort
-	if cfg.General.MixedPort > 0 && cfg.General.MixedPort != prevMixed {
+	verifyDesktopMixed := shouldVerifyDesktopMixedPort(current, cfg.General.MixedPort)
+	if verifyDesktopMixed && cfg.General.MixedPort != prevMixed {
 		if err := checkMixedPortFree(cfg.General.MixedPort); err != nil {
 			return err
 		}
@@ -178,12 +183,16 @@ func Reload(configYAML []byte) error {
 	// recreating them asynchronously on every reload.
 	executor.ApplyConfig(cfg, true)
 	applySelections(cfg, sel)
-	if cfg.General.MixedPort > 0 {
+	verified := false
+	if verifyDesktopMixed {
 		if err := verifyMixedPort(cfg.General.MixedPort, cfg.Users); err != nil {
+			mixedPortVerified = false
 			return err
 		}
+		verified = true
 	}
 	activeWGs = wgs
+	mixedPortVerified = verified
 	return nil
 }
 
@@ -265,6 +274,7 @@ func Stop() {
 	executor.Shutdown()
 	xrayplug.Default.Stop()
 	activeWGs = nil
+	mixedPortVerified = false
 	running = false
 }
 
@@ -273,6 +283,16 @@ func Running() bool {
 	mu.Lock()
 	defer mu.Unlock()
 	return running
+}
+
+// MixedPortOwnershipVerified reports whether the running deployment's
+// mixed-port listener ownership was verified at the OS socket level.
+// Always false when not running, when mixed-port is 0, on Android/TunFd
+// sessions, or on platforms where OS loopback peer-socket lookup is unsupported.
+func MixedPortOwnershipVerified() bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return running && mixedPortVerified
 }
 
 // Validate parses the config the same way Start would, without applying it.
