@@ -659,13 +659,17 @@ class _BottomPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final radius = floating ? BorderRadius.circular(28) : const BorderRadius.vertical(top: Radius.circular(28));
     final edge = BorderSide(color: Colors.white.withValues(alpha: 0.10));
+    // The floating dock covers the bottom of the page: its background runs
+    // behind the pill, its content stays above it. A floating card is
+    // already placed above it by its padding.
+    final bottom = floating ? 0.0 : MediaQuery.paddingOf(context).bottom;
     final controls = [
       _EarthMode(s: s),
       if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
     ];
     if (dense) {
       return Container(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+        padding: EdgeInsets.fromLTRB(14, 12, 14, 10 + bottom),
         decoration: BoxDecoration(
           color: const Color(0xFF0C0E15),
           borderRadius: radius,
@@ -691,7 +695,7 @@ class _BottomPanel extends StatelessWidget {
       );
     }
     return Container(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 14),
+      padding: EdgeInsets.fromLTRB(18, 16, 18, 14 + bottom),
       decoration: BoxDecoration(
         color: const Color(0xFF0C0E15),
         borderRadius: radius,
@@ -1426,7 +1430,7 @@ class _MiniHome extends StatelessWidget {
         );
         return Center(
           child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(12, pad.top + 12, 12, 12),
+            padding: EdgeInsets.fromLTRB(12, pad.top + 12, 12, 12 + pad.bottom),
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 320),
               child: Column(

@@ -93,7 +93,8 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                   ? const <Node>[]
                   : info?.byProfile[lib.id] ?? const <Node>[];
               return _TwoPane(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 110),
+                // 110 clears the import button; the dock floats below it.
+                padding: EdgeInsets.fromLTRB(16, 4, 16, 110 + MediaQuery.paddingOf(context).bottom),
                 children: [
                   _Section(
                     tr('节点库'),
@@ -197,19 +198,23 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
           ),
         ],
       ),
-      floatingActionButton: _ImportDial(
-        open: _dial,
-        busy: s.busy,
-        onToggle: () => setState(() => _dial = !_dial),
-        onPick: (src) {
-          setState(() => _dial = false);
-          push(
-            context,
-            src == ImportStart.form
-                ? const NodeBuilderPage()
-                : ImportPage(start: src),
-          );
-        },
+      // The dock floats over the page, so the button keeps its distance.
+      floatingActionButton: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
+        child: _ImportDial(
+          open: _dial,
+          busy: s.busy,
+          onToggle: () => setState(() => _dial = !_dial),
+          onPick: (src) {
+            setState(() => _dial = false);
+            push(
+              context,
+              src == ImportStart.form
+                  ? const NodeBuilderPage()
+                  : ImportPage(start: src),
+            );
+          },
+        ),
       ),
     );
   }

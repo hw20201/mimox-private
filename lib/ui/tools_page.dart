@@ -40,7 +40,8 @@ class ToolsPage extends ConsumerWidget {
           onTap: () => push(context, page),
         );
     return AdaptiveListView(
-      padding: const EdgeInsets.only(top: 8, bottom: 24),
+      // The dock floats over the page: keep the last row above it.
+      padding: EdgeInsets.only(top: 8, bottom: 24 + MediaQuery.paddingOf(context).bottom),
       children: [
         SettingsGroup(
           title: tr('监控'),

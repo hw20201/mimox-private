@@ -384,8 +384,14 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     // One scaffold for every layout, the pages always in the same keyed slot:
     // turning the phone swaps the navigation around them without rebuilding
     // them (the globe keeps its state and can glide to its new place).
+    //
+    // The dock floats: the pages run behind it instead of ending at a strip
+    // of scaffold colour, so there is no seam at its top edge (and the pill's
+    // blur has something to blur). Scaffold adds the dock's height to the
+    // body's bottom MediaQuery padding, and pages pad their content by it.
     return themed(
       Scaffold(
+        extendBody: true,
         body: Row(
           children: [
             // Sidebar, rail or nothing: the slot's width glides between them

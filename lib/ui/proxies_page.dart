@@ -64,7 +64,8 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     return RefreshIndicator(
       onRefresh: s.refreshGroups,
       child: ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+        // The dock floats over the page: keep the last row above it.
+        padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
         itemCount: groups.length + 1,
         itemBuilder: (context, i) => i == 0
             ? Padding(

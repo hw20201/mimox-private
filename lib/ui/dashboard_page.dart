@@ -54,7 +54,8 @@ class _Phone extends StatelessWidget {
     final m = Mimo.of(context);
     final p = s.active;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      // The dock floats over the page: keep the last row above it.
+      padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 8, 0, 16),
