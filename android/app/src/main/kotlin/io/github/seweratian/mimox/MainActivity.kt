@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -67,7 +68,7 @@ class MainActivity : FlutterActivity() {
                 "auth" to d.getString(CoreProtocol.KEY_AUTH),
                 "coreRun" to d.getInt(CoreProtocol.KEY_CORE_RUN, -2).takeIf { it >= -1 },
             )
-            stateSink?.success(lastState)
+            sendState("push")
         }
         true
     })
@@ -91,8 +92,23 @@ class MainActivity : FlutterActivity() {
                 "error" to "core process exited",
                 "link" to "disconnected",
             )
-            stateSink?.success(lastState)
+            sendState("disconnected")
         }
+    }
+
+    /**
+     * Sends [lastState] to Dart. Its session facts (never the secret) go to
+     * logcat under [SESSION_TAG], so a device check can follow a UI that
+     * re-attaches (M4-AND-01).
+     */
+    private fun sendState(why: String) {
+        val f = lastState
+        Log.i(
+            SESSION_TAG,
+            "$why link=${f["link"]} state=${f["state"]} instance=${f["instance"]} " +
+                "generation=${f["generation"]} auth=${f["auth"]} coreRun=${f["coreRun"]}",
+        )
+        stateSink?.success(f)
     }
 
     private fun failPending(reason: String) {
@@ -195,7 +211,7 @@ class MainActivity : FlutterActivity() {
         EventChannel(messenger, "mimox/core/state").setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 stateSink = events
-                events?.success(lastState)
+                sendState("listen")
             }
 
             override fun onCancel(arguments: Any?) {
@@ -715,6 +731,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private const val SESSION_TAG = "MimoXSession"
         private const val REQ_VPN = 1001
         private const val REQ_NOTIFY = 1002
     }
