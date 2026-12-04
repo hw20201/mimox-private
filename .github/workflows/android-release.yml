@@ -53,8 +53,11 @@ jobs:
           set -euo pipefail
           SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1)/sdkmanager"
           if [ ! -d "$ANDROID_HOME/ndk/27.0.12077973" ]; then
-            yes | "$SDKMANAGER" --install "ndk;27.0.12077973" > /dev/null
+            # sdkmanager exits after the licences are read; yes then dies of
+            # SIGPIPE, so that pipeline must not be fatal.
+            yes 2>/dev/null | "$SDKMANAGER" --install "ndk;27.0.12077973" > /dev/null || true
           fi
+          [ -d "$ANDROID_HOME/ndk/27.0.12077973" ] || { echo "NDK 27.0.12077973 missing"; ls "$ANDROID_HOME/ndk" || true; exit 1; }
           echo "NDK: $(ls "$ANDROID_HOME/ndk")"
 
       - name: Flutter dependencies
