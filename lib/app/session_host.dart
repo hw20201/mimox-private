@@ -34,6 +34,16 @@ const hostJournalFormat = 1;
 /// OS change to its writer with it).
 const sessionWriterKey = #mimox.sessionWriter;
 
+/// Zone key: where the capture writes of the running host write are noted
+/// ([noteCaptureWrite]); absent outside one, or with M4-WIN-02 off.
+const _captureLogKey = #mimox.captureLog;
+
+/// Notes a write to the MimoX service's capture (M4-WIN-02) in the receipt
+/// of the host write it runs under. Outside one, or with
+/// [SessionHost.recordCapture] off, nothing is noted.
+void noteCaptureWrite(Map<String, Object?> step) =>
+    (Zone.current[_captureLogKey] as List<Map<String, Object?>>?)?.add(Map.unmodifiable(step));
+
 /// The commands a client can submit.
 enum HostCommand {
   connect('connect'),
@@ -152,6 +162,7 @@ class Receipt {
     this.error,
     this.settledBy,
     this.settledAt,
+    this.captureWrites,
   }) : payload = Map.unmodifiable(payload);
 
   final String clientId;
@@ -176,8 +187,19 @@ class Receipt {
   final String? settledBy;
   final int? settledAt;
 
-  Receipt settle(ReceiptStatus s, {required String by, required int at, HostObservation? after, String? error}) =>
-      Receipt(
+  /// The writes to the service's capture it made, in order, each with its
+  /// result and the capture read after it (M4-WIN-02); null when none, or
+  /// not recorded.
+  final List<Map<String, Object?>>? captureWrites;
+
+  Receipt settle(
+    ReceiptStatus s, {
+    required String by,
+    required int at,
+    HostObservation? after,
+    String? error,
+    List<Map<String, Object?>>? captureWrites,
+  }) => Receipt(
         clientId: clientId,
         requestId: requestId,
         catalogEpoch: catalogEpoch,
@@ -193,6 +215,7 @@ class Receipt {
         error: error,
         settledBy: s.settled ? by : null,
         settledAt: s.settled ? at : null,
+        captureWrites: captureWrites ?? this.captureWrites,
       );
 
   Map<String, Object?> toJson() => {
@@ -211,6 +234,7 @@ class Receipt {
     'error': error,
     'settledBy': settledBy,
     'settledAt': settledAt,
+    if (captureWrites != null) 'captureWrites': captureWrites,
   };
 
   static Receipt fromJson(Map j) => Receipt(
@@ -229,6 +253,10 @@ class Receipt {
     error: j['error'] as String?,
     settledBy: j['settledBy'] as String?,
     settledAt: j['settledAt'] as int?,
+    captureWrites: switch (j['captureWrites']) {
+      final List l => [for (final w in l) if (w is Map) Map<String, Object?>.from(w)],
+      _ => null,
+    },
   );
 }
 
@@ -975,8 +1003,11 @@ class SessionHost {
     r = _put(key, r.settle(ReceiptStatus.running, by: instanceId, at: _now));
     _emit('running', r: r);
     String? err;
+    final captureLog = recordCapture ? <Map<String, Object?>>[] : null;
     try {
-      err = await lock.write(() => _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload)));
+      err = await lock.write(
+        () => _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload), captureLog: captureLog),
+      );
     } catch (e) {
       err = '$e';
     }
@@ -996,6 +1027,7 @@ class SessionHost {
         at: _now,
         after: after,
         error: err,
+        captureWrites: captureLog == null || captureLog.isEmpty ? null : List.unmodifiable(captureLog),
       ),
     );
   }
@@ -1034,8 +1066,16 @@ class SessionHost {
     }
   }
 
-  Future<T> _inZone<T>(String label, Future<T> Function() body) =>
-      runZoned(body, zoneValues: {sessionWriterKey: 'host:$instanceId:$label'});
+  Future<T> _inZone<T>(String label, Future<T> Function() body, {List<Map<String, Object?>>? captureLog}) => runZoned(
+    body,
+    zoneValues: {sessionWriterKey: 'host:$instanceId:$label', _captureLogKey: ?captureLog},
+  );
+
+  /// M4-WIN-02, off by default: the capture writes of every host write are
+  /// noted in a receipt (an internal write that made some gets one of its
+  /// own), and the session is not handed back while the capture reads
+  /// unknown.
+  bool recordCapture = false;
 
   /// A write the app makes on its own (the system proxy switch, a reload,
   /// editing the running profile, the auto engine, restoring a backup): in
@@ -1051,17 +1091,59 @@ class SessionHost {
     _tail = _tail.then((_) async {
       _queued--;
       if (gone || _closing) return c.completeError(StateError('session host is ${gone ? 'gone' : 'closing'}'));
+      final captureLog = recordCapture ? <Map<String, Object?>>[] : null;
+      final before = _observed;
+      final at = _now;
       try {
         await _commit('internal');
-        final v = await lock.write(() => _inZone('$label#$gen', body));
-        await _readBack('observe#$gen');
+        final v = await lock.write(() => _inZone('$label#$gen', body, captureLog: captureLog));
+        final (after, readErr) = await _readBack('observe#$gen');
+        await _internalReceipt(label, gen, at, before, after, readErr, captureLog);
         c.complete(v);
       } catch (e, s) {
-        await _readBack('observe#$gen');
+        final (after, readErr) = await _readBack('observe#$gen');
+        await _internalReceipt(label, gen, at, before, after, '$e', captureLog);
         c.completeError(e, s);
       }
     });
     return c.future;
+  }
+
+  /// An internal write has no receipt, unless it wrote the capture with
+  /// [recordCapture] on: then one, settled, holds those writes. Not
+  /// accepted first: a crash before it is written leaves the capture to the
+  /// next read-back. A receipt that cannot be written does not fail the
+  /// write (the journal error is kept for the next one).
+  Future<void> _internalReceipt(
+    String label,
+    int gen,
+    int at,
+    HostObservation? before,
+    HostObservation after,
+    String? error,
+    List<Map<String, Object?>>? captureLog,
+  ) async {
+    if (captureLog == null || captureLog.isEmpty || gone) return;
+    final r = Receipt(
+      clientId: 'host:$instanceId',
+      requestId: 'internal#$gen',
+      catalogEpoch: _epoch,
+      digest: '',
+      command: 'internal:$label',
+      payload: const {},
+      generation: gen,
+      acceptedBy: instanceId,
+      status: error == null ? ReceiptStatus.succeeded : ReceiptStatus.failed,
+      acceptedAt: at,
+      before: before,
+      after: after,
+      error: error,
+      settledBy: instanceId,
+      settledAt: _now,
+      captureWrites: List.unmodifiable(captureLog),
+    );
+    _compact();
+    await _finish(_keyOf(r.clientId, r.requestId, r.catalogEpoch), r);
   }
 
   /// Releases running now ([emergency]); a hand-back waits for them.
@@ -1177,6 +1259,9 @@ class SessionHost {
         // A release came in while reading: read again after it.
         if (started != _releasesStarted) continue;
         if (err != null || !obs.verified) throw StateError('the resources could not be read back: ${err ?? obs}');
+        if (recordCapture && obs.capture == 'unknown') {
+          throw StateError('the capture could not be read back: ${obs.captureEvidence}');
+        }
         if (_unsettled != 0) throw StateError('unsettled requests remain: $_unsettled');
         final rec = HandoffRecord(
           at: _now,

@@ -217,6 +217,21 @@ void main() {
       expect(clock.elapsed, lessThan(const Duration(seconds: 1)));
     });
   });
+
+  group('capture writes with a budget (M4-WIN-02)', () {
+    test('answered in time: the reply, as without a budget', () async {
+      final p = _Proc('{"ok":true,"running":false,"version":"7"}\n', 0);
+      final t = await _svc(p).stop(budget: _short);
+      expect(t.running, isFalse);
+      expect(p.killed, 0);
+    });
+
+    test('not answered in time: the call is killed and throws; whether the service acted is not known', () async {
+      final p = _Proc('', null);
+      await expectLater(_svc(p).stop(budget: _short), throwsA(isA<TimeoutException>()));
+      expect(p.killed, 1);
+    });
+  });
 }
 
 Future<void> until(bool Function() ok) async {

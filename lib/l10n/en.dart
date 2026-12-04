@@ -1526,6 +1526,8 @@ const en = <String, String>{
   '资料没有恢复：新的资料世代没有写入会话日志：{0}': 'The data were not restored: the new data epoch could not be written to the session journal: {0}',
   '实验': 'Experimental',
   '单一会话宿主（M3）': 'Single session host (M3)',
+  '捕获写入归宿主（M4）': 'Capture writes by the host (M4)',
+  '宿主管理连接时，TUN 与进程代理的启停记进回执并限时；捕获状态读不到时不交回': 'While the host manages the connection, TUN and process proxy starts and stops are recorded in receipts and time-limited; the session is not handed back while the capture cannot be read',
   '另一个 MimoX 窗口正在管理连接': 'Another MimoX window manages the connection',
   '；上次交接 {0} → {1}，第 {2} 代，部署 {3}，{4}': '; last handoff {0} → {1}, generation {2}, deployment {3}, {4}',
   '资源已核对': 'resources verified',

@@ -416,13 +416,13 @@ class FakeTun extends TunService {
   @override
   Future<TunStatus> status() async => current;
   @override
-  Future<TunStatus> stop() async {
+  Future<TunStatus> stop({Duration? budget}) async {
     if (stopFails) throw const SocketException('service did not answer');
     return current = const TunStatus(installed: true, version: TunStatus.wantVersion);
   }
 
   @override
-  Future<TunStatus> stopProxify() => stop();
+  Future<TunStatus> stopProxify({Duration? budget}) => stop(budget: budget);
 
   /// [status], read the way the host records it (no process is started).
   @override

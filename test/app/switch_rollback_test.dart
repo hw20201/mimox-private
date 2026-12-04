@@ -147,10 +147,10 @@ class _FakeTun extends TunService {
   Future<TunStatus> status() async =>
       const TunStatus(installed: true, version: TunStatus.wantVersion);
   @override
-  Future<TunStatus> stop() async =>
+  Future<TunStatus> stop({Duration? budget}) async =>
       const TunStatus(installed: true, version: TunStatus.wantVersion);
   @override
-  Future<TunStatus> stopProxify() async =>
+  Future<TunStatus> stopProxify({Duration? budget}) async =>
       const TunStatus(installed: true, version: TunStatus.wantVersion);
 }
 

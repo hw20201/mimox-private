@@ -167,6 +167,13 @@ class AppSettings extends ChangeNotifier {
   bool get sessionHost => _get('session.host', false);
   set sessionHost(bool v) => _set('session.host', v);
 
+  /// M4-WIN-02: while the session host owns the session, its writes to the
+  /// MimoX service's capture are recorded in receipts, bounded in time, and
+  /// the session is not handed back while the capture reads unknown. Off by
+  /// default; nothing changes without the host.
+  bool get sessionHostCapture => _get('session.hostCapture', false);
+  set sessionHostCapture(bool v) => _set('session.hostCapture', v);
+
   /// Desktop TUN through mimox-svc (M5, SPEC §6.5.6): all programs, plus
   /// per-program rules (§6.5.7). Off by default.
   bool get desktopTun => _get('desktop.tun', false);

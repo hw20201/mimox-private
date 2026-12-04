@@ -167,10 +167,30 @@ class TunService {
     return '$dir${Platform.pathSeparator}mimox-svc.exe';
   }
 
-  Future<Map<String, Object?>?> _call(Map<String, Object?> req) async {
-    final r = await Process.run(DesktopCore.coreExe(), ['svc', jsonEncode(req)], stdoutEncoding: utf8);
-    final out = '${r.stdout}'.trim().split('\n').last.trim();
-    if (r.exitCode == 3) return null; // not installed / not running
+  /// One `mimox-core svc` call. With [budget] (the host's capture writes,
+  /// M4-WIN-02) a call not answered in time is killed and throws
+  /// [TimeoutException]: whether the service acted is then not known.
+  Future<Map<String, Object?>?> _call(Map<String, Object?> req, {Duration? budget}) async {
+    final args = ['svc', jsonEncode(req)];
+    final int code;
+    final String text;
+    if (budget == null) {
+      final r = await Process.run(DesktopCore.coreExe(), args, stdoutEncoding: utf8);
+      (code, text) = (r.exitCode, '${r.stdout}');
+    } else {
+      final p = await startProcess(DesktopCore.coreExe(), args).timeout(budget);
+      final out = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
+      unawaited(p.stderr.drain<void>().catchError((_) {}));
+      try {
+        code = await p.exitCode.timeout(budget);
+      } on TimeoutException {
+        p.kill();
+        rethrow;
+      }
+      text = await out;
+    }
+    final out = text.trim().split('\n').last.trim();
+    if (code == 3) return null; // not installed / not running
     if (!out.startsWith('{')) throw StateError(out.replaceFirst(RegExp(r'^ERROR '), ''));
     return Map<String, Object?>.from(jsonDecode(out) as Map);
   }
@@ -290,8 +310,9 @@ class TunService {
     bool ipv6 = false,
     bool proxify = false,
     bool only = false,
+    Duration? budget,
   }) async =>
-      _status(await _call({
+      _status(await _call(budget: budget, {
         // M6a: the same parameters run the process proxy without TUN.
         'cmd': proxify ? 'proxify' : 'start',
         'tun': {
@@ -306,9 +327,10 @@ class TunService {
         },
       }));
 
-  Future<TunStatus> stop() async => _status(await _call({'cmd': 'stop'}));
+  Future<TunStatus> stop({Duration? budget}) async => _status(await _call({'cmd': 'stop'}, budget: budget));
 
-  Future<TunStatus> stopProxify() async => _status(await _call({'cmd': 'proxify_stop'}));
+  Future<TunStatus> stopProxify({Duration? budget}) async =>
+      _status(await _call({'cmd': 'proxify_stop'}, budget: budget));
 
   /// Runs `mimox-svc install` elevated: Windows shows its UAC prompt and the
   /// user approves it. Returns an error text, or null when installed.

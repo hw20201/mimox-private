@@ -556,6 +556,13 @@ class AdvancedSettingsPage extends ConsumerWidget {
                     if (context.mounted && s.lastError != null) snack(context, s.lastError!);
                   },
                 ),
+                SwitchListTile(
+                  secondary: icon(Icons.shield_moon_rounded, Mimo.cyan),
+                  title: Text(tr('捕获写入归宿主（M4）')),
+                  subtitle: Text(tr('宿主管理连接时，TUN 与进程代理的启停记进回执并限时；捕获状态读不到时不交回')),
+                  value: s.settings.sessionHostCapture,
+                  onChanged: s.setSessionHostCapture,
+                ),
               ],
             ),
         ],

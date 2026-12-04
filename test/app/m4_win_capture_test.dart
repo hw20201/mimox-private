@@ -25,9 +25,9 @@ class _Svc extends FakeTun {
   var stops = 0;
 
   @override
-  Future<TunStatus> stop() {
+  Future<TunStatus> stop({Duration? budget}) {
     stops++;
-    return super.stop();
+    return super.stop(budget: budget);
   }
 }
 
@@ -36,6 +36,9 @@ Future<(M1Fixture, _Svc)> _open({bool? tun}) async {
   // The suite may run with the host on already: its hand-back reads the
   // fixture's service, not the one counted here.
   await f.state.disableSessionHost();
+  // M4-WIN-01 alone: the suite may run with M4-WIN-02 on, which refuses a
+  // hand-back while the capture reads unknown.
+  f.state.setSessionHostCapture(false);
   final svc = _Svc();
   f.state.tunService = svc;
   f.state.tunSupportedOverride = tun;
