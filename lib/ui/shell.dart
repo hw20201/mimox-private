@@ -1007,8 +1007,9 @@ class _StatusCard extends StatelessWidget {
 
 // ---------------------------------------------------------------- phone
 
-/// Floating, blurred tab bar; the selected tab grows a gradient capsule
-/// with its label.
+/// The bottom navigation, FlClash style: a full-width bar sitting on the
+/// bottom edge, an icon over its label for every entry, and the selected
+/// entry's icon in a tinted pill. No floating capsule, no outer corners.
 class _TabBar extends StatelessWidget {
   const _TabBar({
     super.key,
@@ -1026,39 +1027,29 @@ class _TabBar extends StatelessWidget {
     // A tiny window (the mini Earth home): icons only, a thinner bar.
     final sz = MediaQuery.sizeOf(context);
     final tiny = sz.width < 300 || sz.height < 480;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: tiny
-            ? const EdgeInsets.fromLTRB(8, 2, 8, 6)
-            : const EdgeInsets.fromLTRB(18, 6, 18, 12),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(tiny ? 18 : 31),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-            child: Container(
-              height: tiny ? 48 : 62,
-              decoration: BoxDecoration(
-                color: m.panel.withValues(alpha: 0.88),
-                borderRadius: BorderRadius.circular(tiny ? 18 : 31),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.07),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: m.panel.withValues(alpha: 0.94),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: tiny ? 48 : 64,
+          child: Row(
+            children: [
+              for (var i = 0; i < dests.length; i++)
+                Expanded(
+                  child: _TabItem(
+                    d: dests[i],
+                    selected: i == index,
+                    compact: tiny,
+                    onTap: () => onSelect(i),
+                  ),
                 ),
-              ),
-              child: Row(
-                children: [
-                  for (var i = 0; i < dests.length; i++)
-                    Expanded(
-                      child: _TabItem(
-                        d: dests[i],
-                        selected: i == index,
-                        compact: tiny,
-                        onTap: () => onSelect(i),
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            ],
           ),
         ),
       ),
@@ -1223,55 +1214,48 @@ class _TabItemState extends State<_TabItem> {
       onTapUp: (_) => _set(false),
       onTap: widget.onTap,
       child: AnimatedScale(
-        scale: _down ? 0.9 : 1,
+        scale: _down ? 0.94 : 1,
         duration: const Duration(milliseconds: 110),
         curve: Curves.easeOut,
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-            margin: widget.compact
-                ? EdgeInsets.zero
-                : const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
-            decoration: BoxDecoration(
-              color: widget.selected
-                  ? accent.withValues(alpha: 0.13)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(widget.compact ? 12 : 18),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            // The pill behind the icon, like a Material navigation bar's
+            // indicator: it grows in under the selected entry only.
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutCubic,
+              width: widget.compact ? 32 : 52,
+              height: widget.compact ? 26 : 30,
+              decoration: BoxDecoration(
+                color: widget.selected
+                    ? accent.withValues(alpha: 0.15)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(15),
+              ),
+              child: Icon(
+                widget.selected ? widget.d.selected : widget.d.icon,
+                size: 21,
+                color: color,
+              ),
             ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                AnimatedScale(
-                  scale: widget.selected ? 1.1 : 1,
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
-                  child: Icon(
-                    widget.selected ? widget.d.selected : widget.d.icon,
-                    size: 21,
-                    color: color,
-                  ),
+            if (!widget.compact) ...[
+              const SizedBox(height: 2),
+              Text(
+                widget.d.label,
+                maxLines: 1,
+                overflow: TextOverflow.fade,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  height: 1,
+                  fontWeight:
+                      widget.selected ? FontWeight.w600 : FontWeight.w500,
+                  color: color,
                 ),
-                if (!widget.compact) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    widget.d.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.fade,
-                    softWrap: false,
-                    style: TextStyle(
-                      fontSize: 10,
-                      height: 1,
-                      fontWeight: widget.selected
-                          ? FontWeight.w600
-                          : FontWeight.w500,
-                      color: color,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+              ),
+            ],
+          ],
         ),
       ),
     );
