@@ -149,8 +149,11 @@ func Validate(cfg []byte) error {
 
 // ValidateWithBinary is the preflight of a config that is about to run:
 // the static checks of [Validate] first, then the plugin must exist
-// ([ErrNoBinary]) and accept the config (`xray run -test`,
-// [ErrOutboundInvalid]). A config without Xray nodes needs neither.
+// ([ErrNoBinary]), pass the version check ([ErrPluginIncompatible] fails
+// closed; unknown version keeps the compatibility path), and accept the config
+// (`xray run -test`, [ErrOutboundInvalid]). For an empty probe config (`{}`),
+// an unknown version reports [ErrPluginVersionUnknown] after `xray run -test`
+// succeeds so callers can warn while continuing in compatibility mode.
 func ValidateWithBinary(bin string, cfg []byte) error {
 	if len(cfg) == 0 {
 		return nil
@@ -158,7 +161,8 @@ func ValidateWithBinary(bin string, cfg []byte) error {
 	if err := Validate(cfg); err != nil {
 		return err
 	}
-	if err := locate(bin); err != nil {
+	probe, err := ProbeVersion(bin)
+	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -177,7 +181,18 @@ func ValidateWithBinary(bin string, cfg []byte) error {
 		}
 		return fmt.Errorf("%w: %s", ErrOutboundInvalid, msg)
 	}
+	if probe.Status == VersionUnknown && isEmptyProbe(cfg) {
+		return fmt.Errorf("%w (%s)", ErrPluginVersionUnknown, probe.Reason)
+	}
 	return nil
+}
+
+func isEmptyProbe(cfg []byte) bool {
+	var c struct {
+		Inbounds  []json.RawMessage `json:"inbounds"`
+		Outbounds []json.RawMessage `json:"outbounds"`
+	}
+	return json.Unmarshal(cfg, &c) == nil && len(c.Inbounds) == 0 && len(c.Outbounds) == 0
 }
 
 func validateOutbounds(cfg []byte) error {
@@ -372,7 +387,7 @@ func (s *Supervisor) Apply(bin string, cfg []byte) error {
 	if s.proc != nil && bin == s.bin && bytes.Equal(cfg, s.cfg) && !s.proc.exited() {
 		return nil
 	}
-	if err := locate(bin); err != nil {
+	if _, err := ProbeVersion(bin); err != nil {
 		return err
 	}
 	hadPrev := s.proc != nil && len(s.cfg) > 0

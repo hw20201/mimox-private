@@ -1465,6 +1465,26 @@ const en = <String, String>{
   '节点「{0}」锁定由 {1} 运行，但 {1} 不能运行它': 'Node "{0}" is locked to {1}, but {1} cannot run it',
   '配置需要 Xray 插件，但本机没有安装': 'The config needs the Xray plugin, which is not installed',
   '节点「{0}」需要 Xray 插件运行，但本机没有安装': 'Node "{0}" needs the Xray plugin, which is not installed',
+  '本机 Xray 插件版本（{0}）不兼容，无法运行 Xray 配置':
+      'The installed Xray plugin version ({0}) is incompatible and cannot run Xray configs',
+  '节点「{0}」需要兼容版本的 Xray 插件，但本机版本（{1}）不兼容':
+      'Node "{0}" needs a compatible Xray plugin, but the installed version ({1}) is incompatible',
+  '无法识别 Xray 插件版本，已按兼容模式运行；如遇节点异常请更新 Xray 插件':
+      'Could not identify the Xray plugin version; continuing in compatibility mode. Update the Xray plugin if nodes fail',
+  'Xray 插件版本（{0}）不兼容，自动节点已回退到 mihomo 运行':
+      'Xray plugin version ({0}) is incompatible; auto-engine nodes fell back to mihomo',
+  '自动：Xray 插件版本（{0}）不兼容，由 mihomo 运行，不会自动试 Xray。':
+      'Auto: Xray plugin version ({0}) is incompatible, running on mihomo without trying Xray.',
+  '更新带兼容 Xray 插件的版本，或把节点改为 mihomo 运行':
+      'Update to a build with a compatible Xray plugin, or switch the node to mihomo',
+  '更新带兼容 Xray 插件的版本：只有 Xray 能运行这个节点':
+      'Update to a build with a compatible Xray plugin: only Xray can run this node',
+  '更新带兼容 Xray 插件的版本': 'Update to a build with a compatible Xray plugin',
+  '更新带兼容 Xray 插件的版本以确保完全支持': 'Update to a build with a compatible Xray plugin for full support',
+  '本机代理端口 {0} 无法监听（可能被其他程序占用）':
+      'Cannot listen on local proxy port {0} (another program may be using it)',
+  '在设置里更换代理端口，或关闭占用该端口的程序后重试':
+      'Choose a different proxy port in Settings, or close the program using it and try again',
   'Xray 插件的本机端口 {0} 无法监听（可能被其他程序占用）':
       'The Xray plugin cannot listen on local port {0} (another program may be using it)',
   '节点「{0}」的 Xray 本机端口 {1} 无法监听（可能被其他程序占用）':

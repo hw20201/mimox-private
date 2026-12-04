@@ -27,6 +27,12 @@ extension EngineIssueText on EngineIssue {
             : tr('节点「{0}」锁定由 Xray 运行，但 Xray 不能运行它当前的参数（{1}）', [n, field]),
       EngineIssueCode.engineUnsupported => tr('节点「{0}」锁定由 {1} 运行，但 {1} 不能运行它', [n, backend.label]),
       EngineIssueCode.pluginMissing => n == null ? tr('配置需要 Xray 插件，但本机没有安装') : tr('节点「{0}」需要 Xray 插件运行，但本机没有安装', [n]),
+      EngineIssueCode.pluginIncompatible => n == null
+          ? tr('本机 Xray 插件版本（{0}）不兼容，无法运行 Xray 配置', [resource ?? '?'])
+          : tr('节点「{0}」需要兼容版本的 Xray 插件，但本机版本（{1}）不兼容', [n, resource ?? '?']),
+      EngineIssueCode.pluginVersionUnknown => tr('无法识别 Xray 插件版本，已按兼容模式运行；如遇节点异常请更新 Xray 插件'),
+      EngineIssueCode.localPortUnavailable when backend == Backend.mihomo =>
+        tr('本机代理端口 {0} 无法监听（可能被其他程序占用）', [resource]),
       EngineIssueCode.localPortUnavailable =>
         n == null
             ? tr('Xray 插件的本机端口 {0} 无法监听（可能被其他程序占用）', [resource])
@@ -48,6 +54,11 @@ extension EngineIssueText on EngineIssue {
     EngineIssueCode.pluginMissing when usable.contains(Backend.mihomo) => tr('安装带 Xray 插件的版本，或把节点改为 mihomo 运行'),
     EngineIssueCode.pluginMissing when nodeId != null => tr('安装带 Xray 插件的版本：只有 Xray 能运行这个节点'),
     EngineIssueCode.pluginMissing => tr('安装带 Xray 插件的版本'),
+    EngineIssueCode.pluginIncompatible when usable.contains(Backend.mihomo) => tr('更新带兼容 Xray 插件的版本，或把节点改为 mihomo 运行'),
+    EngineIssueCode.pluginIncompatible when nodeId != null => tr('更新带兼容 Xray 插件的版本：只有 Xray 能运行这个节点'),
+    EngineIssueCode.pluginIncompatible => tr('更新带兼容 Xray 插件的版本'),
+    EngineIssueCode.pluginVersionUnknown => tr('更新带兼容 Xray 插件的版本以确保完全支持'),
+    EngineIssueCode.localPortUnavailable when backend == Backend.mihomo => tr('在设置里更换代理端口，或关闭占用该端口的程序后重试'),
     EngineIssueCode.localPortUnavailable => tr('再试一次，MimoX 会换一个端口'),
     EngineIssueCode.outboundInvalid when nodeId != null => tr('检查这个节点的 Xray 参数'),
     EngineIssueCode.outboundInvalid => tr('检查 Xray 节点的参数'),

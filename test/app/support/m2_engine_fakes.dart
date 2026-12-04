@@ -25,9 +25,16 @@ class PluginCore extends ScriptedCore {
   /// What the check answers for a config with Xray nodes (the plugin there).
   String? xrayCheck;
 
+  /// Optional override returned for [xrayPluginProbe] (e.g. M2-5 version
+  /// handshake answers `[plugin_incompatible 1.8.24]` or `[plugin_version_unknown]`).
+  String? pluginProbeAnswer;
+
   @override
   Future<String?> validate(String configYaml) async {
     checked.add(configYaml);
+    if (configYaml == xrayPluginProbe && pluginProbeAnswer != null) {
+      return pluginProbeAnswer;
+    }
     if (!plugin && configYaml.contains(xrayPluginKey)) {
       return '[plugin_missing] xray plugin: xray plugin is not installed';
     }

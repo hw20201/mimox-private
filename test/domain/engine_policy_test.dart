@@ -156,4 +156,26 @@ void main() {
     final locked = (decideEngine(cap(tcp, 'xray', xray: false)) as EngineBlocked).issue.explain('N');
     expect(locked, contains('后端：Xray　阶段：检查节点'));
   });
+
+  test('M2-1: canRetryOnXray agrees with single-pass capability and engine policy across cases', () {
+    final x = xrayOutboundFromMihomo(tcp)!;
+    final cases = <NodeCapability>[
+      cap(tcp, engineAuto),
+      cap(xhttp, engineAuto),
+      cap(tcp, engineAutoXray),
+      cap(tcp, 'mihomo'),
+      cap(tcp, 'xray'),
+      cap(tcp, engineAuto, xray: false),
+      cap(tcp, engineAuto, patch: {'dialer-proxy': 'Front'}),
+      NodeCapability(id: 7, engine: engineAuto, xray: x), // Xray-only
+      NodeCapability(id: 7, engine: engineAuto), // no runnable backend
+    ];
+    for (final c in cases) {
+      for (final plugin in [true, false]) {
+        final expected =
+            plugin && c.engine == engineAuto && xrayForEdits(c) != null && decideEngine(c, xrayPlugin: plugin) is! OnXray;
+        expect(canRetryOnXray(c, xrayPlugin: plugin), expected, reason: 'engine=${c.engine}, plugin=$plugin');
+      }
+    }
+  });
 }

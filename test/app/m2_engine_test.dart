@@ -13,7 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/auto_engine.dart';
 import 'package:mimox/app/dns_guard.dart' show DnsAdvisory, DnsProbeResult;
 import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/app/runtime_facts.dart' show Deployment;
+import 'package:mimox/app/runtime_facts.dart' show DeployPhase, Deployment;
 import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart' show Node;
 import 'package:mimox/data/profile_repo.dart';
@@ -25,6 +25,7 @@ import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/member_ref.dart';
 import 'package:mimox/domain/node_builder.dart';
 import 'package:mimox/domain/overrides.dart' show OverrideKind;
+import 'package:mimox/domain/xray.dart' show xrayOutboundFromLink, xraySummary;
 
 import 'support/m1_fakes.dart';
 import 'support/m2_engine_fakes.dart';
@@ -301,6 +302,86 @@ void main() {
     });
   });
 
+  group('M2-5: Xray plugin version handshake', () {
+    test('incompatible plugin: Xray-only node refused with version hint, A keeps serving', () async {
+      final [k] = await library([xrayOnly(vlessKcp)]);
+      await serveA();
+      core.pluginProbeAnswer =
+          '[plugin_incompatible 1.8.24] xray plugin: xray plugin version is incompatible: found 1.8.24, requires >=25.1.1 <27.0.0';
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(applier.xrayPluginStatus, XrayPluginStatus.incompatible);
+      expect(applier.xrayPluginVersion, '1.8.24');
+      expect(applier.xrayPluginMissing, isTrue);
+      final issue = out.issues.single;
+      expect(issue.code, EngineIssueCode.pluginIncompatible);
+      expect(issue.resource, '1.8.24');
+      expect(issue.nodeId, k);
+      expect(issue.describe('K-kcp'), allOf(contains('K-kcp'), contains('1.8.24'), contains('不兼容')));
+      expect(issue.action, contains('更新带兼容 Xray 插件的版本'));
+      expect(tagOf(core.loaded!), 'A', reason: 'A keeps serving when candidate is refused');
+    });
+
+    test('incompatible plugin: auto dual-engine node falls back to mihomo with version warning', () async {
+      final [x] = await library([dual(vlessXhttp)]);
+      await serveA();
+      core.pluginProbeAnswer =
+          '[plugin_incompatible 1.8.24] xray plugin: xray plugin version is incompatible: found 1.8.24, requires >=25.1.1 <27.0.0';
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isTrue, reason: '${out.error}');
+      expect(applier.serving!.xrayNodeIds, isNot(contains(x)), reason: 'auto XHTTP falls back to mihomo');
+      expect(out.warnings, anyElement(allOf(contains('1.8.24'), contains('不兼容'))));
+    });
+
+    test('unknown plugin version: runs Xray in compatibility path with version warning and keeps config preflight',
+        () async {
+      final [k] = await library([xrayOnly(vlessKcp)]);
+      await serveA();
+      core.pluginProbeAnswer = '[plugin_version_unknown] xray plugin: xray plugin version could not be determined';
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isTrue, reason: 'legacy/unversioned plugin keeps compatibility path: ${out.error}');
+      expect(applier.xrayPluginStatus, XrayPluginStatus.unknown);
+      expect(applier.xrayPluginMissing, isFalse);
+      expect(applier.serving!.xrayNodeIds, contains(k));
+      expect(out.warnings, anyElement(allOf(contains('无法识别 Xray 插件版本'), contains('兼容模式'))));
+      expect(core.checked.length, greaterThanOrEqualTo(2),
+          reason: 'plugin probe ran AND real config preflight still ran');
+    });
+
+    test('P1-2: valid subscription updates despite incompatible local plugin; structural errors rejected; deploy still refuses',
+        () async {
+      const incompatErr =
+          '[plugin_incompatible 1.8.24] xray plugin: xray plugin version is incompatible: found 1.8.24, requires >=25.1.1 <27.0.0';
+      core.pluginProbeAnswer = incompatErr;
+      core.xrayCheck = incompatErr;
+      await serveA();
+
+      final sub = await repo.createSubscription(url: 'https://sub.example.com/incompat', name: 'S-incompat');
+      // 1. Valid subscription with Xray nodes updates cleanly even when local plugin is incompatible.
+      final validBody = base64.encode(utf8.encode('$vlessKcp\n$vlessXhttp\n'));
+      await repo.applySubscriptionContent(sub, FetchResult(body: validBody));
+      final nodes = await repo.nodesOf(sub);
+      expect(nodes, hasLength(2));
+
+      // 2. Structural error in subscription content is STILL rejected despite incompatible local plugin.
+      core.xrayCheck = 'mihomo parse error: invalid proxy config';
+      await expectLater(
+        () => repo.applySubscriptionContent(sub, FetchResult(body: validBody)),
+        throwsA(isA<ProfileRejected>()),
+      );
+
+      // 3. Deploying the updated subscription still refuses Xray-only nodes due to incompatible plugin.
+      core.xrayCheck = incompatErr;
+      final out = await applier.apply(sub, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(out.issues, anyElement(predicate<EngineIssue>((i) => i.code == EngineIssueCode.pluginIncompatible)));
+      expect(tagOf(core.loaded!), 'A', reason: 'A keeps serving when deploy refuses incompatible plugin');
+    });
+  });
+
   group('DATA-05: the plugin cannot listen on its port', () {
     Future<(int, int)> xrayNodeWithPort() async {
       final [k] = await library([xrayOnly(vlessKcp)]);
@@ -344,6 +425,129 @@ void main() {
     });
   });
 
+  group('M2-3: XrayPorts per-deployment bindings', () {
+    Map<String, Object?> inboundOf(String yaml, int index) {
+      final plugin = configOf(yaml)[xrayPluginKey] as Map;
+      return Map<String, Object?>.from((plugin['inbounds'] as List)[index] as Map);
+    }
+
+    Map<String, Object?> accountOf(Map<String, Object?> inbound) {
+      final settings = inbound['settings'] as Map;
+      return Map<String, Object?>.from((settings['accounts'] as List).single as Map);
+    }
+
+    test('B with Xray fails and restores A with Xray: A port & SOCKS5 auth unchanged, identical re-apply needs no Xray restart',
+        () async {
+      // Deployment A: library with Xray node K1.
+      final [k1] = await library([xrayOnly(vlessKcp)]);
+      await f.state.setActive(lib);
+      await f.state.connect();
+      expect(f.state.running, isTrue);
+      final yamlA = core.loaded!;
+      final pluginA = jsonEncode(configOf(yamlA)[xrayPluginKey]);
+      final inA = inboundOf(yamlA, 0);
+      final portA = inA['port'] as int;
+      final accA = accountOf(inA);
+      final proxyA = proxyNamed(yamlA, 'K-kcp');
+      expect(proxyA['port'], portA);
+      expect(proxyA['username'], accA['user']);
+      expect(proxyA['password'], accA['pass']);
+      expect(applier.xrayPorts.nodeAt(portA), k1);
+
+      // Candidate B adds a second Xray node K2 whose port fails to listen; B fails and rolls back to A.
+      final k2Link = vlessKcp.replaceFirst('k.example.com:2053', 'k2.example.com:2053').replaceFirst('#K-kcp', '#K-kcp-2');
+      final k2Out = xrayOutboundFromLink(k2Link);
+      final [k2] = await library([
+        NodeInput(xraySummary(k2Out, name: 'K-kcp-2'), xray: k2Out, xrayOnly: true),
+      ]);
+      final portB = (await applier.xrayPorts.forNodes([k2]))[k2]!.port;
+      // Fail only candidate B's reload; allow the rollback reload of A to succeed.
+      core.reloadErrors['?'] =
+          '[local_port_unavailable 127.0.0.1:$portB] xray plugin: xray inbound 127.0.0.1:$portB cannot listen: in use';
+      core.beforeReload = () async {
+        // Arm the next reload (restoring A) to clear the injected error.
+        core.beforeReload = () async => core.reloadErrors.clear();
+      };
+
+      final out = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(out.ok, isFalse);
+      expect(out.issues.single.nodeId, k2);
+      expect(out.recovery!.restored, isTrue);
+      expect(core.loaded, yamlA, reason: 'A restored verbatim');
+      expect(applier.xrayPorts.nodeAt(portB), isNull, reason: 'failed candidate B port discarded');
+      expect(applier.xrayPorts.nodeAt(portA), k1, reason: 'serving deployment A binding must be preserved');
+
+      // Verify restored A still has matching SOCKS5 auth credentials between mihomo proxy and xray inbound.
+      final restoredIn = inboundOf(core.loaded!, 0);
+      final restoredAcc = accountOf(restoredIn);
+      final restoredProxy = proxyNamed(core.loaded!, 'K-kcp');
+      expect(restoredIn['port'], portA);
+      expect(restoredAcc['user'], accA['user']);
+      expect(restoredAcc['pass'], accA['pass']);
+      expect(restoredProxy['port'], portA);
+      expect(restoredProxy['username'], accA['user']);
+      expect(restoredProxy['password'], accA['pass']);
+
+      // Remove K2 and re-apply A: identical x-mimox-xray JSON means Supervisor.Apply skips Xray restart.
+      core.reloadErrors.clear();
+      await repo.deleteNodes([k2]);
+      final reapplied = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(reapplied.ok, isTrue, reason: '${reapplied.error}');
+      expect(jsonEncode(configOf(core.loaded!)[xrayPluginKey]), pluginA,
+          reason: 'identical config keeps exact port and SOCKS5 credentials without restarting Xray');
+    });
+
+    test('post-commit rollBack restores A bindings so re-applying A keeps identical Xray config', () async {
+      final [k1] = await library([xrayOnly(vlessKcp)]);
+      await f.state.setActive(lib);
+      await f.state.connect();
+      final pluginA = jsonEncode(configOf(core.loaded!)[xrayPluginKey]);
+      final portA = inboundOf(core.loaded!, 0)['port'] as int;
+
+      // Switch to profile A (no Xray nodes) and commit B.
+      final outB = await applier.apply(f.ids['A']!, managed: f.state.settings.managed);
+      expect(outB.ok, isTrue);
+      final attemptB = applier.lastAttempt!;
+      expect(attemptB.phase, DeployPhase.committed);
+      // Roll back committed B to previous deployment A (which had k1).
+      final rec = await applier.rollBack(attemptB);
+      expect(rec.restored, isTrue);
+      expect(applier.xrayPorts.nodeAt(portA), k1, reason: 'rollbackable A binding restored to serving');
+
+      // Re-apply lib (A): must still match pluginA byte-for-byte.
+      final reapplied = await applier.apply(lib, managed: f.state.settings.managed);
+      expect(reapplied.ok, isTrue);
+      expect(jsonEncode(configOf(core.loaded!)[xrayPluginKey]), pluginA);
+    });
+
+    test('delete Xray node, deploy without it, then re-add gets a fresh port and credentials', () async {
+      final [k1] = await library([xrayOnly(vlessKcp)]);
+      await f.state.setActive(lib);
+      await f.state.connect();
+      final in1 = inboundOf(core.loaded!, 0);
+      final port1 = in1['port'] as int;
+      final acc1 = accountOf(in1);
+
+      // Delete k1, add a mihomo-only node so lib is still valid, and deploy B (without k1).
+      await repo.deleteNodes([k1]);
+      await library([mihomoOnly()]);
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
+      expect(configOf(core.loaded!)[xrayPluginKey], isNull);
+
+      // Re-add the same Xray node and deploy C: must get a brand new binding (port/creds not reused).
+      final [k1Again] = await library([xrayOnly(vlessKcp)]);
+      expect((await applier.apply(lib, managed: f.state.settings.managed)).ok, isTrue);
+      final in2 = inboundOf(core.loaded!, 0);
+      final port2 = in2['port'] as int;
+      final acc2 = accountOf(in2);
+      expect(port2, isNot(port1), reason: 'old rollbackable port must not be reused for re-added node');
+      expect(acc2['user'], isNot(acc1['user']));
+      expect(acc2['pass'], isNot(acc1['pass']));
+      expect(applier.xrayPorts.nodeAt(port1), isNull, reason: 'old deployment A binding recycled once C committed');
+      expect(applier.xrayPorts.nodeAt(port2), k1Again);
+    });
+  });
+
   // M1/M2 final audit, item 6: the frozen input carries why a node cannot
   // run (GenNode.unavailable), so the shadow compile refuses it where and
   // as the production path does, from the real ConfigApplier entry.
@@ -384,6 +588,83 @@ void main() {
       final byName = {'R-reality': (await repo.node(r))!};
       expect(xrayRetryCandidates(['R-reality'], byName, {}).keys, ['R-reality']);
       expect(xrayRetryCandidates(['R-reality'], byName, {}, xrayPluginMissing: true), isEmpty);
+    });
+
+    test('M2-1: xrayRetryCandidates decodes each checked node at most once per evaluation', () async {
+      final lockedLink = realityTcp.replaceFirst('r.example.com:443', 'locked.example.com:443');
+      final recentLink = realityTcp.replaceFirst('r.example.com:443', 'recent.example.com:443');
+      final [r, x, m, locked, recent] = await library([
+        dual(realityTcp),
+        dual(vlessXhttp),
+        mihomoOnly(),
+        dual(lockedLink, engine: 'xray'),
+        dual(recentLink),
+      ]);
+      final byName = {
+        'R-reality': (await repo.node(r))!,
+        'X-xhttp': (await repo.node(x))!,
+        'M-socks': (await repo.node(m))!,
+        'L-locked': (await repo.node(locked))!,
+        'R-recent': (await repo.node(recent))!,
+      };
+      final now = DateTime(2026, 6, 1, 12);
+      final tried = {recent: now.subtract(const Duration(minutes: 5))};
+      final calls = <int, int>{};
+      NodeCapability counting(Node n) {
+        calls[n.id] = (calls[n.id] ?? 0) + 1;
+        return capabilityOf(n);
+      }
+
+      // Include a duplicate failed name as well to ensure it is not re-evaluated.
+      final cands = xrayRetryCandidates(
+        ['R-reality', 'R-reality', 'X-xhttp', 'M-socks', 'L-locked', 'R-recent'],
+        byName,
+        tried,
+        now: now,
+        capability: counting,
+      );
+      expect(cands.keys, ['R-reality']);
+      expect(calls[r], 1, reason: 'eligible auto node decoded once, even when listed twice');
+      expect(calls[x], 1, reason: 'XHTTP auto node decoded once');
+      expect(calls[m], 1, reason: 'mihomo-only auto node decoded once');
+      expect(calls[locked], isNull, reason: 'non-auto node filtered before decoding');
+      expect(calls[recent], isNull, reason: 'recently-tried node filtered before decoding');
+    });
+
+    test('M2-1: AppState._checkNodeInUse and _autoEngine evaluate each node once per pass', () async {
+      final [r, m] = await library([dual(realityTcp), mihomoOnly()]);
+      await f.state.setActive(lib);
+      f.mihomo.delayMs['R-reality'] = 42;
+      f.mihomo.delayMs.remove('M-socks');
+
+      final calls = <int, int>{};
+      f.state.capabilityOfOverride = (n) {
+        calls[n.id] = (calls[n.id] ?? 0) + 1;
+        return capabilityOf(n);
+      };
+
+      // Connect triggers _checkNodeInUse on the active primary node ('R-reality').
+      // Because delay succeeds (42 > 0), _autoEngine does not run; _checkNodeInUse must decode R-reality once.
+      await f.state.connect();
+      await pumpEventQueue();
+      expect(calls[r], 1, reason: '_checkNodeInUse checks capability once, not canRunOnXray + runsOnXray');
+
+      // Failed test on an ineligible node (mihomo-only): _autoEngine rejects before _guard with a single decode.
+      calls.clear();
+      await f.state.testMany(['M-socks']);
+      expect(calls[m], 1, reason: 'ineligible failed node decoded once before skipping _guard');
+
+      // Failed test on an eligible node: short-circuits pre-_guard (1) and re-verifies inside _guard (1).
+      calls.clear();
+      f.mihomo.delayMs.remove('R-reality');
+      f.mihomo.delayMs.remove('M-socks');
+      f.state.capabilityOfOverride = (n) {
+        calls[n.id] = (calls[n.id] ?? 0) + 1;
+        return capabilityOf(n);
+      };
+      await f.state.testMany(['R-reality', 'M-socks']);
+      expect(calls[r], 2, reason: 'once in pre-_guard check, once in post-async _guard re-verification');
+      expect(calls[m], 1, reason: 'pre-_guard short-circuited on R-reality; M-socks only decoded inside _guard');
     });
 
     group('audit P2-03: the stored engine matches what runs', () {
@@ -704,6 +985,193 @@ void main() {
         expect(t.onMihomo, isEmpty);
         expect(t.unknown, {'R-reality', 'X-xhttp'});
         expect(engines, {r: engineAuto, k: engineAuto});
+      });
+
+      test('M2-2: mixed batch measured X on mihomo, then follow-up deploy moves X to Xray: mihomo sample discarded',
+          () async {
+        // Trial (row 2) runs R on mihomo (75ms) and K on Xray (fails);
+        // re-apply (row 3) reverts K and now runs R on Xray.
+        var applies = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {k}) : dep(3, {r});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async => name == 'R-reality' ? 75 : null,
+        );
+        expect(applies, 2);
+        expect(t.onMihomo, isEmpty, reason: 'R moved to Xray in row 3; row 2 mihomo delay must be discarded');
+        expect(t.onXray, isEmpty);
+      });
+
+      test('M2-2: mixed batch where follow-up deploy fails and restores trial keeps same-deployment mihomo sample',
+          () async {
+        // Trial (row 2) runs R on mihomo (75ms) and K on Xray (fails);
+        // re-apply to revert K fails and restores row 2.
+        var applies = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            if (++applies == 1) {
+              serving = dep(2, {k});
+              return null;
+            }
+            return 'reload failed';
+          },
+          serving: () => serving,
+          delay: (name) async => name == 'R-reality' ? 75 : null,
+        );
+        expect(applies, 2);
+        expect(t.onMihomo, {'R-reality': 75}, reason: 'same deployment (row 2) and same backend (mihomo) preserved');
+        expect(t.onXray, isEmpty);
+        expect(t.unknown, isEmpty);
+      });
+
+      test('P2-1: deployment row change retests kept Xray node on new row and keeps effective engineAutoXray',
+          () async {
+        // Trial (row 2) runs R (70ms) and K (fails) on Xray; deploy #2 (row 3)
+        // reverts K and keeps R on Xray. Retest on row 3 returns fresh 115ms.
+        var applies = 0;
+        var rAsks = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {r, k}) : dep(3, {r});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async {
+            if (name != 'R-reality') return null;
+            return ++rAsks == 1 ? 70 : 115;
+          },
+        );
+        expect(applies, 2);
+        expect(rAsks, 2, reason: 'R retested on row 3 instead of keeping stale row-2 sample');
+        expect(t.onXray, {'R-reality': 115}, reason: 'fresh row-3 sample recorded, not old 70ms');
+        expect(t.stale, isEmpty);
+        expect(engines, {r: engineAutoXray, k: engineAuto});
+      });
+
+      test('P2-1: deployment row change where retest fails discards old Xray sample while keeping effective engineAutoXray',
+          () async {
+        var applies = 0;
+        var rAsks = 0;
+        Deployment? serving = dep(1, {});
+        final t = await tryOnXray(
+          cands,
+          setEngine: (id, e) async => engines[id] = e,
+          reapply: () async {
+            serving = ++applies == 1 ? dep(2, {r, k}) : dep(3, {r});
+            return null;
+          },
+          serving: () => serving,
+          delay: (name) async {
+            if (name != 'R-reality') return null;
+            return ++rAsks == 1 ? 70 : null; // row 3 retest times out
+          },
+        );
+        expect(applies, 2);
+        expect(rAsks, 2);
+        expect(t.onXray, isEmpty, reason: 'stale row-2 sample 70ms must be discarded');
+        expect(t.stale, contains('R-reality'));
+        expect(engines, {r: engineAutoXray, k: engineAuto},
+            reason: 'effective engineAutoXray choice in row 3 is preserved');
+      });
+    });
+
+    group('M2-2: delay samples bind to node, backend, and deployment in AppState', () {
+      test('mixed batch: node X measured on mihomo then deployed on Xray discards stale mihomo delay', () async {
+        final secondLink =
+            realityTcp.replaceFirst('r.example.com:443', 'r2.example.com:443').replaceFirst('#R-reality', '#R-second');
+        // Put M-socks first so _checkNodeInUse on setActive(lib) tests M-socks, not R-reality.
+        final [_, r1, r2] = await library([mihomoOnly(), dual(realityTcp), dual(secondLink)]);
+        await repo.saveOverride(name: 'swap-first', kind: OverrideKind.script, content: 'function main(c){return c}');
+        f.state.setUiBackground(true);
+        f.mihomo.delayMs['M-socks'] = 30;
+        await serveA();
+        await f.state.setActive(lib);
+        final nativeR1 = proxyNamed(core.loaded!, 'R-reality');
+        expect(nativeR1['type'], 'vless');
+
+        // Trial deployment #1: script swaps R-reality back to native mihomo while R-second runs on Xray.
+        // Follow-up deployment #2 (reverting R-second): script no longer swaps R-reality.
+        var reloadNo = 0;
+        core.scriptEdits = (out) {
+          reloadNo++;
+          if (reloadNo == 1) {
+            final proxies = out['proxies'] as List;
+            final i = proxies.indexWhere((p) => p is Map && p['name'] == 'R-reality');
+            if (i >= 0) proxies[i] = Map<String, Object?>.from(nativeR1);
+          }
+        };
+
+        var r1Tests = 0;
+        f.mihomo.onDelay = (name) async {
+          if (name == 'R-reality') return ++r1Tests == 1 ? null : 88;
+          return null; // R-second fails on both mihomo and Xray -> triggers 2nd deploy
+        };
+
+        await f.state.testMany(['R-reality', 'R-second']);
+        expect(reloadNo, 2, reason: 'trial deploy + revert deploy');
+        expect(f.state.delays['R-reality'], isNull,
+            reason: 'row-1 mihomo sample (88ms) must not be shown on the new deployment');
+        expect(applier.serving, isNotNull);
+        expect((await repo.node(r1))!.engine, engineAuto);
+        expect((await repo.node(r2))!.engine, engineAuto);
+      });
+
+      test('backend change on subsequent deployment discards old mihomo delay', () async {
+        final [_, r] = await library([mihomoOnly(), dual(realityTcp)]);
+        f.mihomo.delayMs['M-socks'] = 30;
+        f.mihomo.delayMs['R-reality'] = 77;
+        await f.state.setActive(lib);
+        await f.state.connect();
+        expect(applier.serving!.xrayNodeIds, isNot(contains(r)), reason: 'auto TCP starts on mihomo');
+
+        await f.state.testOne('R-reality');
+        expect(f.state.delays['R-reality'], 77, reason: 'measured on mihomo');
+
+        // Same deployment, same backend: reloadNodeIndex preserves the sample.
+        await f.state.reloadNodeIndex();
+        expect(f.state.delays['R-reality'], 77);
+
+        // Subsequent deployment moves R-reality to Xray: old mihomo delay is discarded.
+        await repo.setEngine(r, 'xray');
+        await f.state.reapply();
+        expect(applier.serving!.xrayNodeIds, contains(r), reason: 'now runs on Xray');
+        expect(f.state.delays['R-reality'], isNull,
+            reason: 'old mihomo delay must be discarded after backend changed to Xray');
+      });
+
+      test('failed deploy restoring original deployment A preserves A delay; unproven reload discards it', () async {
+        await serveA();
+        final rowA = applier.serving!.rowId;
+        f.mihomo.delayMs['A-node'] = 64;
+        await f.state.testOne('A-node');
+        expect(f.state.delays['A-node'], 64);
+
+        // Switch to B fails and rolls back to A (same rowA, same backend): sample preserved.
+        core.failReloads = 1;
+        await f.state.setActive(f.ids['B']!);
+        expect(applier.serving?.rowId, rowA, reason: 'A restored');
+        await f.state.reloadNodeIndex();
+        expect(f.state.delays['A-node'], 64, reason: 'A is still serving: its sample is valid');
+
+        // Switch to B fails AND restore of A also fails (serving == null, evidence insufficient):
+        // reloading node index with no proven serving deployment discards the stale sample.
+        core.failReloads = 2;
+        await f.state.setActive(f.ids['B']!);
+        expect(applier.serving, isNull, reason: 'serving deployment is now unknown');
+        await f.state.reloadNodeIndex();
+        expect(f.state.delays['A-node'], isNull, reason: 'insufficient evidence: stale sample discarded');
       });
     });
 

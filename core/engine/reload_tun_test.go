@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 		xraytest.Main(mode)
 		return
 	}
+	if os.Getenv(fakeProxyOccupantEnv) == "1" {
+		runFakeProxyOccupantHelper()
+		return
+	}
 	os.Exit(m.Run())
 }
 
