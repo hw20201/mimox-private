@@ -286,16 +286,31 @@ class MihomoApi {
   /// Groups (in config order, GLOBAL dropped) and the last measured delay of
   /// every proxy (0 / missing = never tested or failed).
   Future<(List<ProxyGroup>, Map<String, int>)> proxies() async {
+    final (sorted, history) = await proxiesWithHistory();
+    return (sorted, {for (final e in history.entries) e.key: e.value.delay});
+  }
+
+  /// Groups (in config order, GLOBAL dropped) and the last measured delay
+  /// together with its UTC timestamp (when reported by the controller) for
+  /// every proxy whose latest history entry succeeded (`delay > 0`).
+  Future<(List<ProxyGroup>, Map<String, ({int delay, DateTime? time})>)> proxiesWithHistory() async {
     final j = await _json('GET', '/proxies') as Map<String, dynamic>;
     final proxies = (j['proxies'] as Map<String, dynamic>);
     final out = <String, ProxyGroup>{};
-    final delays = <String, int>{};
+    final delays = <String, ({int delay, DateTime? time})>{};
     for (final e in proxies.entries) {
       final p = e.value as Map<String, dynamic>;
       final h = p['history'];
       if (h is List && h.isNotEmpty) {
-        final d = ((h.last as Map)['delay'] as num?)?.toInt() ?? 0;
-        if (d > 0) delays[e.key] = d;
+        final last = h.last;
+        if (last is Map) {
+          final d = (last['delay'] as num?)?.toInt() ?? 0;
+          if (d > 0) {
+            final rawTime = last['time'];
+            final parsedTime = rawTime is String ? DateTime.tryParse(rawTime)?.toUtc() : null;
+            delays[e.key] = (delay: d, time: parsedTime);
+          }
+        }
       }
       final all = p['all'];
       if (all is! List || e.key == 'GLOBAL') continue;
