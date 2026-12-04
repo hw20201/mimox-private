@@ -34,15 +34,57 @@ const hostJournalFormat = 1;
 /// OS change to its writer with it).
 const sessionWriterKey = #mimox.sessionWriter;
 
-/// Zone key: where the capture writes of the running host write are noted
-/// ([noteCaptureWrite]); absent outside one, or with M4-WIN-02 off.
-const _captureLogKey = #mimox.captureLog;
+/// Zone key: the [CaptureScope] of the running host write.
+const _captureScopeKey = #mimox.captureScope;
 
-/// Notes a write to the MimoX service's capture (M4-WIN-02) in the receipt
-/// of the host write it runs under. Outside one, or with
-/// [SessionHost.recordCapture] off, nothing is noted.
-void noteCaptureWrite(Map<String, Object?> step) =>
-    (Zone.current[_captureLogKey] as List<Map<String, Object?>>?)?.add(Map.unmodifiable(step));
+/// The writes to the MimoX service's capture made by one host write
+/// (M4-WIN-02), and the receipt that holds them. Whether a write records
+/// them is decided once, when it starts ([SessionHost.recordCapture] then):
+/// turning the switch meanwhile applies from the next write.
+class CaptureScope {
+  CaptureScope._(this._host, this._command, this._generation, [this._key]);
+
+  final SessionHost _host;
+  final String _command;
+  final int _generation;
+
+  /// The receipt: a command's own; for a write without one (internal,
+  /// emergency, exit), the one written pending before its first capture write.
+  String? _key;
+  final _steps = <Map<String, Object?>>[];
+
+  /// The scope of the host write running in this zone; null outside one,
+  /// or when that write does not record its capture writes.
+  static CaptureScope? get current => Zone.current[_captureScopeKey] as CaptureScope?;
+
+  /// Before each write to the service. A host write without a receipt of
+  /// its own gets one now, pending, on disk before the service is called:
+  /// a crash in between leaves it to the next host, which marks it
+  /// interrupted. Throws when it cannot be written; the write is then not
+  /// made.
+  Future<void> beforeWrite() async {
+    _key ??= await _host._pendingCaptureReceipt(_command, _generation);
+  }
+
+  /// A write made, with its result and the capture read after it.
+  void note(Map<String, Object?> step) => _steps.add(Map.unmodifiable(step));
+
+  List<Map<String, Object?>>? get _recorded => _steps.isEmpty ? null : List.unmodifiable(_steps);
+
+  /// Why the capture writes did not do what the last one wanted: its error,
+  /// or a read-back after the host write that is not what it wanted.
+  String? _failure(HostObservation after) {
+    if (_steps.isEmpty) return null;
+    final last = _steps.last;
+    final why = last['error'] ?? last['serviceError'];
+    if (why != null) return 'capture ${last['op']}: $why';
+    final want = last['want'];
+    if (want != null && after.capture != null && after.capture != want) {
+      return 'capture ${last['op']}: reads ${after.capture}, wanted $want';
+    }
+    return null;
+  }
+}
 
 /// The commands a client can submit.
 enum HostCommand {
@@ -1003,10 +1045,10 @@ class SessionHost {
     r = _put(key, r.settle(ReceiptStatus.running, by: instanceId, at: _now));
     _emit('running', r: r);
     String? err;
-    final captureLog = recordCapture ? <Map<String, Object?>>[] : null;
+    final scope = recordCapture ? CaptureScope._(this, cmd.wire, r.generation, key) : null;
     try {
       err = await lock.write(
-        () => _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload), captureLog: captureLog),
+        () => _inZone('${cmd.wire}#${r.generation}', () => _exec.execute(cmd, r.payload), scope: scope),
       );
     } catch (e) {
       err = '$e';
@@ -1018,7 +1060,7 @@ class SessionHost {
       return;
     }
     _currentKey = null;
-    err ??= readErr;
+    err ??= readErr ?? scope?._failure(after);
     await _finish(
       key,
       r.settle(
@@ -1027,7 +1069,7 @@ class SessionHost {
         at: _now,
         after: after,
         error: err,
-        captureWrites: captureLog == null || captureLog.isEmpty ? null : List.unmodifiable(captureLog),
+        captureWrites: scope?._recorded,
       ),
     );
   }
@@ -1066,16 +1108,63 @@ class SessionHost {
     }
   }
 
-  Future<T> _inZone<T>(String label, Future<T> Function() body, {List<Map<String, Object?>>? captureLog}) => runZoned(
+  Future<T> _inZone<T>(String label, Future<T> Function() body, {CaptureScope? scope}) => runZoned(
     body,
-    zoneValues: {sessionWriterKey: 'host:$instanceId:$label', _captureLogKey: ?captureLog},
+    zoneValues: {sessionWriterKey: 'host:$instanceId:$label', _captureScopeKey: ?scope},
   );
 
   /// M4-WIN-02, off by default: the capture writes of every host write are
-  /// noted in a receipt (an internal write that made some gets one of its
-  /// own), and the session is not handed back while the capture reads
-  /// unknown.
+  /// recorded in a receipt (commands in their own; internal writes,
+  /// emergency releases and the exit in one written pending before their
+  /// first capture write), and the session is not handed back while the
+  /// capture reads unknown.
   bool recordCapture = false;
+
+  CaptureScope? _scope(String command, [int? generation]) =>
+      recordCapture ? CaptureScope._(this, command, generation ?? _generation) : null;
+  var _captureReceipts = 0;
+
+  Future<String> _pendingCaptureReceipt(String command, int generation) async {
+    // Not [accepting]: releases and the exit write while a hand-back or the
+    // exit drains.
+    if (gone) throw StateError('session host is gone');
+    final r = Receipt(
+      clientId: 'host:$instanceId',
+      requestId: '$command#${++_captureReceipts}',
+      catalogEpoch: _epoch,
+      digest: '',
+      command: command,
+      payload: const {},
+      generation: generation,
+      acceptedBy: instanceId,
+      status: ReceiptStatus.accepted,
+      acceptedAt: _now,
+      before: _observed,
+    );
+    final key = _keyOf(r.clientId, r.requestId, r.catalogEpoch);
+    _compact();
+    await _commit('accept', pending: {key: r});
+    return key;
+  }
+
+  /// Settles the pending receipt of [scope], if it wrote one: failed with
+  /// [error], or with what its capture writes did not do.
+  Future<void> _settleCapture(CaptureScope? scope, HostObservation after, String? error) async {
+    final key = scope?._key;
+    if (scope == null || key == null || gone) return;
+    final why = error ?? scope._failure(after);
+    await _finish(
+      key,
+      _receipts[key]!.settle(
+        why == null ? ReceiptStatus.succeeded : ReceiptStatus.failed,
+        by: instanceId,
+        at: _now,
+        after: after,
+        error: why,
+        captureWrites: scope._recorded,
+      ),
+    );
+  }
 
   /// A write the app makes on its own (the system proxy switch, a reload,
   /// editing the running profile, the auto engine, restoring a backup): in
@@ -1091,59 +1180,20 @@ class SessionHost {
     _tail = _tail.then((_) async {
       _queued--;
       if (gone || _closing) return c.completeError(StateError('session host is ${gone ? 'gone' : 'closing'}'));
-      final captureLog = recordCapture ? <Map<String, Object?>>[] : null;
-      final before = _observed;
-      final at = _now;
+      final scope = _scope('internal:$label', gen);
       try {
         await _commit('internal');
-        final v = await lock.write(() => _inZone('$label#$gen', body, captureLog: captureLog));
+        final v = await lock.write(() => _inZone('$label#$gen', body, scope: scope));
         final (after, readErr) = await _readBack('observe#$gen');
-        await _internalReceipt(label, gen, at, before, after, readErr, captureLog);
+        await _settleCapture(scope, after, readErr);
         c.complete(v);
       } catch (e, s) {
-        final (after, readErr) = await _readBack('observe#$gen');
-        await _internalReceipt(label, gen, at, before, after, '$e', captureLog);
+        final (after, _) = await _readBack('observe#$gen');
+        await _settleCapture(scope, after, '$e');
         c.completeError(e, s);
       }
     });
     return c.future;
-  }
-
-  /// An internal write has no receipt, unless it wrote the capture with
-  /// [recordCapture] on: then one, settled, holds those writes. Not
-  /// accepted first: a crash before it is written leaves the capture to the
-  /// next read-back. A receipt that cannot be written does not fail the
-  /// write (the journal error is kept for the next one).
-  Future<void> _internalReceipt(
-    String label,
-    int gen,
-    int at,
-    HostObservation? before,
-    HostObservation after,
-    String? error,
-    List<Map<String, Object?>>? captureLog,
-  ) async {
-    if (captureLog == null || captureLog.isEmpty || gone) return;
-    final r = Receipt(
-      clientId: 'host:$instanceId',
-      requestId: 'internal#$gen',
-      catalogEpoch: _epoch,
-      digest: '',
-      command: 'internal:$label',
-      payload: const {},
-      generation: gen,
-      acceptedBy: instanceId,
-      status: error == null ? ReceiptStatus.succeeded : ReceiptStatus.failed,
-      acceptedAt: at,
-      before: before,
-      after: after,
-      error: error,
-      settledBy: instanceId,
-      settledAt: _now,
-      captureWrites: List.unmodifiable(captureLog),
-    );
-    _compact();
-    await _finish(_keyOf(r.clientId, r.requestId, r.catalogEpoch), r);
   }
 
   /// Releases running now ([emergency]); a hand-back waits for them.
@@ -1155,11 +1205,19 @@ class SessionHost {
   Future<T> emergency<T>(String label, Future<T> Function() body) {
     _emit('emergency', label: label);
     _releasesStarted++;
+    final scope = _scope('emergency:$label');
     final run = () async {
+      String? failed;
       try {
-        return await lock.write(() => _inZone('emergency:$label', body));
+        return await lock.write(() => _inZone('emergency:$label', body, scope: scope));
+      } catch (e) {
+        failed = '$e';
+        rethrow;
       } finally {
-        if (!gone) await _readBack('observe:$label');
+        if (!gone) {
+          final (after, readErr) = await _readBack('observe:$label');
+          await _settleCapture(scope, after, failed ?? readErr);
+        }
       }
     }();
     final ended = run.then<void>((_) {}, onError: (_) {});
@@ -1312,12 +1370,21 @@ class SessionHost {
     _emit('closing');
     await _handingBack;
     if (gone) return false;
+    final scope = last == null ? null : _scope('exit');
+    String? failed;
     try {
       await _drain();
-      if (last != null && !gone) await lock.write(() => _inZone('exit', last));
+      if (last != null && !gone) await lock.write(() => _inZone('exit', last, scope: scope));
+    } catch (e) {
+      failed = '$e';
+      rethrow;
     } finally {
       if (last != null && !gone) {
         final (obs, err) = await _readBack('exit');
+        // Settled before the handoff, which counts what is unsettled.
+        try {
+          await _settleCapture(scope, obs, failed ?? err);
+        } catch (_) {}
         final rec = HandoffRecord(
           at: _now,
           from: 'host:$instanceId',

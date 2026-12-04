@@ -28,6 +28,13 @@ class _Svc extends FakeTun {
   /// Reading the status fails (the capture reads unknown).
   bool readFails = false;
 
+  /// A stop answers but the capture keeps running.
+  bool stopIgnored = false;
+
+  /// Hold the next start or stop until completed.
+  Completer<void>? startGate;
+  Completer<void>? stopGate;
+
   void _note(String op, Duration? budget) =>
       writes.add((op: op, writer: Zone.current[sessionWriterKey], budget: budget));
 
@@ -50,6 +57,7 @@ class _Svc extends FakeTun {
     Duration? budget,
   }) async {
     _note(proxify ? 'proxify' : 'start', budget);
+    await startGate?.future;
     if (conflictOnce) {
       conflictOnce = false;
       // The service still runs the other capture and refuses this one.
@@ -68,7 +76,9 @@ class _Svc extends FakeTun {
   @override
   Future<TunStatus> stop({Duration? budget}) async {
     _note('stop', budget);
+    await stopGate?.future;
     if (stopHangs) throw TimeoutException('injected: no answer', budget);
+    if (stopIgnored) return current;
     return super.stop(budget: budget);
   }
 
@@ -109,6 +119,12 @@ Map<String, Object?> _last(M1Fixture f, String command) => _receipts(f).lastWher
 List<Map<String, Object?>> _steps(Map<String, Object?> r) => [
   for (final s in (r['captureWrites'] as List? ?? const [])) Map<String, Object?>.from(s as Map),
 ];
+
+Future<void> until(bool Function() ok) async {
+  for (var i = 0; i < 400 && !ok(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
 
 void main() {
   test('off (the default): the host writes the capture as before, nothing noted, no budget', () async {
@@ -238,6 +254,86 @@ void main() {
     expect('${svc.writes.single.writer}', startsWith('host:${h.instanceId}:'));
     expect(h.handoffs.last.to, 'exit');
     expect(h.handoffs.last.observed?.capture, 'off');
+    final exit = _last(f, 'exit');
+    expect(exit['status'], 'succeeded');
+    expect(_steps(exit).single, allOf(containsPair('op', 'stop'), containsPair('role', 'release')));
+    expect(h.handoffs.last.unsettled, 0, reason: 'the exit receipt is settled before the handoff');
+  });
+
+  test('an internal capture write is on disk, pending, before the service is called', () async {
+    final (f, svc) = await _open(capture: true);
+    await f.state.connect();
+    final gate = svc.stopGate = Completer<void>();
+    final change = f.state.setDesktopCapture('proc');
+    await until(() => svc.writes.isNotEmpty && svc.writes.last.op == 'stop');
+    final pending = _last(f, 'internal:capture');
+    expect(pending['status'], 'accepted', reason: 'a crash now leaves it for the next host to mark interrupted');
+    expect(pending.containsKey('captureWrites'), isFalse);
+    gate.complete();
+    await change;
+    expect(_last(f, 'internal:capture')['status'], 'succeeded');
+  });
+
+  test('the core exits: the emergency release of the capture has a receipt of its own', () async {
+    final (f, svc) = await _open(capture: true);
+    final h = f.state.sessionHost!;
+    await f.state.connect();
+    svc.writes.clear();
+    await f.core.stop(); // the core dies under the app
+    await until(() => _receipts(f).any((r) => r['command'] == 'emergency:coreExited' && r['status'] != 'accepted'));
+    final r = _last(f, 'emergency:coreExited');
+    expect(r['status'], 'succeeded');
+    expect(_steps(r).single, allOf(containsPair('op', 'stop'), containsPair('read', 'off')));
+    expect('${svc.writes.single.writer}', 'host:${h.instanceId}:emergency:coreExited');
+  });
+
+  test('the old capture does not read off after its stop: the new one is not started, the choice stays, '
+      'and the receipt fails', () async {
+    final (f, svc) = await _open(capture: true);
+    await f.state.connect();
+    svc
+      ..writes.clear()
+      ..stopIgnored = true;
+    await f.state.setDesktopCapture('proc');
+    expect(svc.writes.map((w) => w.op), ['stop'], reason: 'no process proxy over a TUN still running');
+    expect(f.state.settings.desktopTun, isTrue);
+    expect(f.state.settings.desktopProxify, isFalse);
+    expect(f.state.lastError, contains('没有确认关闭'));
+    final r = _last(f, 'internal:capture');
+    expect(r['status'], 'failed');
+    expect(r['error'], 'capture stop: reads tun, wanted off');
+  });
+
+  test('a capture switch whose stop fails is recorded as failed, not succeeded', () async {
+    final (f, svc) = await _open(capture: true);
+    await f.state.connect();
+    svc.stopFails = true;
+    await f.state.setDesktopCapture('proc');
+    final r = _last(f, 'internal:capture');
+    expect(r['status'], 'failed');
+    expect(r['error'], contains('service did not answer'));
+    expect(svc.writes.map((w) => w.op), isNot(contains('proxify')));
+  });
+
+  test('the policy is the one the write started with: turning the switch off meanwhile does not drop '
+      'its record or its budget', () async {
+    final (f, svc) = await _open(capture: true);
+    // The start is refused: the compensating stop and the retry come after
+    // the switch is turned off, in the same host write.
+    svc.conflictOnce = true;
+    final gate = svc.startGate = Completer<void>();
+    final c = f.state.connect();
+    await until(() => svc.writes.isNotEmpty);
+    f.state.setSessionHostCapture(false);
+    svc.startGate = null;
+    gate.complete();
+    await c;
+    expect(svc.writes.map((w) => w.op), ['start', 'proxify_stop', 'start']);
+    expect(svc.writes.map((w) => w.budget), everyElement(f.state.captureWriteBudget));
+    expect(_steps(_last(f, 'connect')).map((s) => s['op']), ['start', 'proxify_stop', 'start']);
+    await f.state.disconnect();
+    expect(svc.writes.last.budget, isNull, reason: 'the next write goes by the switch as it is now');
+    expect(_last(f, 'disconnect').containsKey('captureWrites'), isFalse);
   });
 
   test('receipts keep their capture writes through the journal; older ones have none', () {

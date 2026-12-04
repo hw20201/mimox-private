@@ -230,6 +230,53 @@ void main() {
       final p = _Proc('', null);
       await expectLater(_svc(p).stop(budget: _short), throwsA(isA<TimeoutException>()));
       expect(p.killed, 1);
+      expect(p.reaped, isTrue);
+    });
+
+    test('one deadline for the whole call: a slow start and a slow exit together run out', () async {
+      final p = _Proc('{"ok":true}', 0, exitAfter: const Duration(milliseconds: 120));
+      final clock = Stopwatch()..start();
+      await expectLater(
+        _svc(p, startAfter: const Duration(milliseconds: 50)).stop(budget: _short),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(clock.elapsed, lessThan(const Duration(milliseconds: 300)));
+    });
+
+    test('a process that starts after the deadline is killed and reaped when it does', () async {
+      final p = _Proc('', null);
+      await expectLater(
+        _svc(p, startAfter: const Duration(milliseconds: 150)).stop(budget: _short),
+        throwsA(isA<TimeoutException>().having((e) => e.message, 'message', 'not started within 100 ms')),
+      );
+      await until(() => p.reaped);
+      expect(p.killed, 1);
+      expect(p.reaped, isTrue);
+    });
+
+    const secret = 's3cr3t-pass';
+    Future<Object?> startError(TunService svc) async {
+      try {
+        await svc.start(corePort: 1, user: 'mimox-u1', pass: secret, rules: const [], budget: _short);
+      } catch (e) {
+        return e;
+      }
+      return null;
+    }
+
+    test('a start that cannot run: the error names the command, not the credentials', () async {
+      final svc = TunService(startProcess: (exe, args) async => throw ProcessException(exe, args, 'access denied', 5));
+      final e = '${await startError(svc)}';
+      expect(e, contains('mimox-core svc start: not started: access denied'));
+      expect(e, isNot(contains(secret)));
+      expect(e, isNot(contains('mimox-u1')));
+    });
+
+    test('a service error that echoes the request: the credentials are removed', () async {
+      final p = _Proc('ERROR bad request user=mimox-u1 pass=$secret', 1);
+      final e = '${await startError(_svc(p))}';
+      expect(e, contains('bad request user=*** pass=***'));
+      expect(e, isNot(contains(secret)));
     });
   });
 }

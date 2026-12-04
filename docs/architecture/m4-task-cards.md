@@ -30,11 +30,14 @@
 **留给 M4-WIN-02 的问题**　旧路径的 `TunService._call`（启动、停止、换规则）仍然没有时限，服务卡住时 `_syncTun` 会一直等。M4-WIN-02 把这些写入交给宿主时，再按写入的语义定时限与结果。
 
 **M4-WIN-02 的第一个切片（`refactor/m4-win-02`，默认关闭）**　开关 `session.hostCapture`（「高级设置 → 实验 → 捕获写入归宿主（M4）」），只在宿主拥有会话时生效；关闭或没有宿主时，捕获写入与基线完全相同。复用 M3 的宿主队列与回执，不新增命令，也不新增写入者：
-- **记录**　`AppState._captureWrite` 包住每一次 `start`／`proxify`／`stop`／`proxify_stop`，在所在宿主写入的回执里追加一条 `captureWrites`：服务的命令名、原因（`apply`、`retry`、`compensate`、`switch`、`release`）、时刻、抛出的错误或服务回复里的错误，以及写后立即 `captureState` 读到的状态与证据；同一宿主写入里先停后启时，启动那条带 `gapMs`（中间没有捕获的时长）。命令的写入记进命令的回执；内部写入（规则或配置改动后的重载、恢复备份、切换捕获方式）原本没有回执，写了捕获时补一张已落定的回执（`command: internal:<label>`），在写入结束、回读之后写入，不先受理，所以中途崩溃时由下次回读判断捕获状态。
-- **单一写入者**　设置里切换 TUN／进程代理（`setDesktopCapture`）原来在队列外先停旧捕获，再排队重载；开启后整个切换（先停旧、再启新）是一次宿主内部写入。
-- **时限**　宿主的捕获写入带 `captureWriteBudget`（默认 20 秒）：`TunService` 到时结束 `mimox-core svc` 进程并抛出 `TimeoutException`，捕获记为未知，由回读决定实际状态。旧路径不带时限，与基线相同。
-- **交回**　`SessionHost.recordCapture` 打开时，交回前的回读里捕获为 `unknown` 就不交回，宿主继续管理会话。退出不受影响（退出不交回旧路径）。
-- **未覆盖**　内核意外退出时的紧急释放（`emergency`）与退出时的释放不在回执里，只由交接记录 `exit` 的回读体现；Windows 真机/VM 上的 TUN 与进程代理切换、驱动缺失还要核对。
+- **策略按次固定**　每次宿主写入（命令、内部写入、紧急释放、退出）开始时，按当时的 `SessionHost.recordCapture` 决定这一次是否记录，结果放进 zone 里的 `CaptureScope`。之后同一次写入里的所有捕获写入都按它带时限、记录；中途拨动开关从下一次写入起生效。
+- **记录**　`AppState._captureWrite` 包住每一次 `start`／`proxify`／`stop`／`proxify_stop`，在所在宿主写入的回执里追加一条 `captureWrites`：服务的命令名、原因（`apply`、`retry`、`compensate`、`switch`、`release`）、期望的状态（`want`）、时刻、抛出的错误或服务回复里的错误，以及写后立即 `captureState` 读到的状态与证据；同一宿主写入里先停后启时，启动那条带 `gapMs`。命令的写入记进命令的回执。内部写入、紧急释放（`emergency:<label>`）和退出（`exit`）原本没有回执：第一次写捕获之前先在宿主日志里落一张 `accepted` 回执（写不进就不调用服务），写完后按结果落定；进程中途崩溃时由下一个宿主按 M3 的规则记为 `interrupted`。退出的回执在交接记录 `exit` 之前落定。
+- **按实际结果落盘**　回执的成败看捕获写入的实际结果：最后一次捕获写入有错误，或写入后的回读与它期望的状态不同，回执记为 `failed` 并写明原因。
+- **先确认关闭再启新**　切换 TUN／进程代理是一次宿主内部写入：先停旧捕获，停后回读为 `off` 才启动新模式；否则不启动，设置保持原来的选择，提示“原来的捕获没有确认关闭”。冲突重试的补偿停止同样要回读为 `off` 才重试。
+- **统一截止时间**　宿主的捕获写入带 `captureWriteBudget`（默认 20 秒），由 `TunService._runWithin` 统一计时：启动 `mimox-core svc`、等待退出与读取输出共用这一个截止时间，到五分之四仍未结束就结束进程并在剩余时间内回收；截止后才启动的进程在启动时结束并回收。超时抛出 `TimeoutException`，捕获记为未知，由回读决定实际状态。`captureState` 共用同一实现。旧路径不带时限，与基线相同。
+- **适配层脱敏**　`TunService._call` 抛出的错误不含请求里的凭据：`ProcessException` 只取它的消息（不带命令行），服务回复的错误文本里出现的 `user`／`pass` 换成 `***`。
+- **交回**　`recordCapture` 打开时，交回前的回读里捕获为 `unknown` 就不交回，宿主继续管理会话。退出不受影响。
+- **未覆盖**　Windows 真机/VM 上的 TUN 与进程代理互切、驱动缺失、退出释放还要用同一构建核对。
 
 ## Android 前后台入口
 

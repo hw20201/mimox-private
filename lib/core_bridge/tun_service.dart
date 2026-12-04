@@ -168,31 +168,80 @@ class TunService {
   }
 
   /// One `mimox-core svc` call. With [budget] (the host's capture writes,
-  /// M4-WIN-02) a call not answered in time is killed and throws
-  /// [TimeoutException]: whether the service acted is then not known.
+  /// M4-WIN-02) the whole call has that deadline ([_runWithin]); past it
+  /// the call throws [TimeoutException], and whether the service acted is
+  /// not known. What it throws never carries the request's credentials
+  /// ([_redact]).
   Future<Map<String, Object?>?> _call(Map<String, Object?> req, {Duration? budget}) async {
     final args = ['svc', jsonEncode(req)];
     final int code;
     final String text;
-    if (budget == null) {
-      final r = await Process.run(DesktopCore.coreExe(), args, stdoutEncoding: utf8);
-      (code, text) = (r.exitCode, '${r.stdout}');
-    } else {
-      final p = await startProcess(DesktopCore.coreExe(), args).timeout(budget);
-      final out = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
-      unawaited(p.stderr.drain<void>().catchError((_) {}));
-      try {
-        code = await p.exitCode.timeout(budget);
-      } on TimeoutException {
-        p.kill();
-        rethrow;
+    try {
+      if (budget == null) {
+        final r = await Process.run(DesktopCore.coreExe(), args, stdoutEncoding: utf8);
+        (code, text) = (r.exitCode, '${r.stdout}');
+      } else {
+        (code, text) = await _runWithin(args, budget);
       }
-      text = await out;
+    } on TimeoutException {
+      rethrow;
+    } catch (e) {
+      // A ProcessException prints the command line, the request with it.
+      final cause = e is _NotStarted ? e.cause : e;
+      final what = cause is ProcessException ? cause.message : '$cause';
+      throw StateError(_redact('mimox-core svc ${req['cmd']}: ${e is _NotStarted ? 'not started: ' : ''}$what', req));
     }
     final out = text.trim().split('\n').last.trim();
     if (code == 3) return null; // not installed / not running
-    if (!out.startsWith('{')) throw StateError(out.replaceFirst(RegExp(r'^ERROR '), ''));
+    if (!out.startsWith('{')) throw StateError(_redact(out.replaceFirst(RegExp(r'^ERROR '), ''), req));
     return Map<String, Object?>.from(jsonDecode(out) as Map);
+  }
+
+  /// [text] without the credentials of [req] (the core's proxy user and
+  /// password the service is given).
+  static String _redact(String text, Map<String, Object?> req) {
+    final tun = req['tun'];
+    if (tun is! Map) return text;
+    for (final k in ['pass', 'user']) {
+      final v = tun[k];
+      if (v is String && v.isNotEmpty) text = text.replaceAll(v, '***');
+    }
+    return text;
+  }
+
+  /// Runs `mimox-core` with [args] under one deadline: starting it, its
+  /// exit and reading its output share [budget]. A process still running at
+  /// four fifths of it is killed and reaped within the rest; one that starts
+  /// after that is killed and reaped when it does. Past the deadline it
+  /// throws [TimeoutException]; a start that fails throws [_NotStarted].
+  Future<(int, String)> _runWithin(List<String> args, Duration budget) async {
+    final clock = Stopwatch()..start();
+    final killAt = budget - budget ~/ 5;
+    Duration until(Duration end) => end - clock.elapsed > Duration.zero ? end - clock.elapsed : Duration.zero;
+
+    final starting = startProcess(DesktopCore.coreExe(), args);
+    final Process p;
+    try {
+      p = await starting.timeout(until(killAt));
+    } on TimeoutException {
+      unawaited(starting.then((late) async {
+        late.kill();
+        await late.exitCode;
+      }, onError: (_) {}));
+      throw TimeoutException('not started within ${budget.inMilliseconds} ms');
+    } catch (e) {
+      throw _NotStarted(e);
+    }
+    final out = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
+    unawaited(p.stderr.drain<void>().catchError((_) {}));
+    try {
+      final code = await p.exitCode.timeout(until(killAt));
+      return (code, await out.timeout(until(killAt)));
+    } on TimeoutException {
+      p.kill();
+      final reaped = await p.exitCode.then((_) => true).timeout(until(budget), onTimeout: () => false);
+      throw TimeoutException('no answer within ${budget.inMilliseconds} ms${reaped ? '' : '; not reaped'}');
+    }
   }
 
   TunStatus _status(Map<String, Object?>? j) => j == null
@@ -227,33 +276,11 @@ class TunService {
   /// reaped within the rest. A start that ends after the budget kills the
   /// process it started.
   Future<CaptureRead> captureState({Duration budget = const Duration(seconds: 5)}) async {
-    final clock = Stopwatch()..start();
-    final killAt = budget - budget ~/ 5;
-    Duration until(Duration end) => end - clock.elapsed > Duration.zero ? end - clock.elapsed : Duration.zero;
-
-    final starting = startProcess(DesktopCore.coreExe(), ['svc', jsonEncode({'cmd': 'status'})]);
-    final Process p;
     try {
-      p = await starting.timeout(until(killAt));
-    } on TimeoutException {
-      // Started after all: it is not waited for here, only ended and reaped.
-      unawaited(starting.then((late) async {
-        late.kill();
-        await late.exitCode;
-      }, onError: (_) {}));
-      return CaptureRead.unknown('not started within ${budget.inMilliseconds} ms');
-    } catch (e) {
-      return CaptureRead.unknown(_short('not started: $e'));
-    }
-    final out = p.stdout.transform(const Utf8Decoder(allowMalformed: true)).join();
-    unawaited(p.stderr.drain<void>().catchError((_) {}));
-    try {
-      final code = await p.exitCode.timeout(until(killAt));
-      return decodeCapture(code, await out.timeout(until(killAt)));
-    } on TimeoutException {
-      p.kill();
-      final reaped = await p.exitCode.then((_) => true).timeout(until(budget), onTimeout: () => false);
-      return CaptureRead.unknown('no answer within ${budget.inMilliseconds} ms${reaped ? '' : '; not reaped'}');
+      final (code, out) = await _runWithin(['svc', jsonEncode({'cmd': 'status'})], budget);
+      return decodeCapture(code, out);
+    } on TimeoutException catch (e) {
+      return CaptureRead.unknown(e.message ?? 'no answer within ${budget.inMilliseconds} ms');
     } catch (e) {
       return CaptureRead.unknown(_short('$e'));
     }
@@ -526,4 +553,13 @@ class TunService {
         if (p is Map) (name: '${p['name']}', path: (p['path'] as String?)?.isEmpty ?? true ? null : p['path'] as String),
     ];
   }
+}
+
+/// `mimox-core` did not start ([TunService._runWithin]).
+class _NotStarted implements Exception {
+  _NotStarted(this.cause);
+  final Object cause;
+
+  @override
+  String toString() => 'not started: $cause';
 }

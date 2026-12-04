@@ -921,18 +921,20 @@ class AppState extends ChangeNotifier {
       return;
     }
     final svcRulesList = [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)];
+    // The retry starts what the first try did, whatever changes meanwhile.
+    final (stack, ipv6) = (settings.desktopTunStack, settings.ipv6);
     Future<TunStatus> startSvc(String role) => _captureWrite(
           wantProxify ? 'proxify' : 'start',
           role,
-          () => tunService.start(
+          (budget) => tunService.start(
             corePort: plan.corePort,
             user: plan.user,
             pass: plan.pass,
             rules: svcRulesList,
-            stack: settings.desktopTunStack,
-            ipv6: settings.ipv6,
+            stack: stack,
+            ipv6: ipv6,
             proxify: wantProxify,
-            budget: _captureBudget,
+            budget: budget,
           ),
         );
     try {
@@ -944,11 +946,12 @@ class AppState extends ChangeNotifier {
         if (conflict) {
           try {
             if (tunStatus.proxify) {
-              await _captureWrite('proxify_stop', 'compensate', () => tunService.stopProxify(budget: _captureBudget));
+              await _captureWrite('proxify_stop', 'compensate', (b) => tunService.stopProxify(budget: b));
             } else {
-              await _captureWrite('stop', 'compensate', () => tunService.stop(budget: _captureBudget));
+              await _captureWrite('stop', 'compensate', (b) => tunService.stop(budget: b));
             }
-            tunStatus = await startSvc('retry');
+            // Recorded (M4-WIN-02): the other capture must read off first.
+            if (CaptureScope.current == null || _lastCaptureRead == 'off') tunStatus = await startSvc('retry');
           } catch (_) {}
         }
       }
@@ -980,64 +983,74 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _stopTun({bool force = false, String role = 'release'}) async {
-    if (demoMode) return;
-    if (!_tunSupported) return;
-    if (!force && !(tunStatus.running || tunStatus.proxify)) return;
+  /// Stops the service's capture. True when there was nothing to stop, or
+  /// the stop went through (recorded, M4-WIN-02: and the capture then read
+  /// off); false when it may still run.
+  Future<bool> _stopTun({bool force = false, String role = 'release'}) async {
+    if (demoMode) return true;
+    if (!_tunSupported) return true;
+    if (!force && !(tunStatus.running || tunStatus.proxify)) return true;
     try {
       tunStatus = tunStatus.proxify
-          ? await _captureWrite('proxify_stop', role, () => tunService.stopProxify(budget: _captureBudget))
-          : await _captureWrite('stop', role, () => tunService.stop(budget: _captureBudget));
+          ? await _captureWrite('proxify_stop', role, (b) => tunService.stopProxify(budget: b))
+          : await _captureWrite('stop', role, (b) => tunService.stop(budget: b));
+      return CaptureScope.current == null || _lastCaptureRead == 'off';
     } catch (e) {
       // The service did not confirm the stop: the capture may still be on.
       lastError = tr('TUN 没有确认停止：{0}', ['$e']);
       _captureProblem = (state: ResourceState.unknown, reason: lastError!);
       _notices.add(lastError!);
+      return false;
     }
   }
 
-  /// M4-WIN-02 is on for the host that owns the session.
-  bool get _captureRecorded => _host?.recordCapture ?? false;
-
-  /// How long one capture write of the host may take (M4-WIN-02).
+  /// How long one capture write of the host may take (M4-WIN-02), from
+  /// starting `mimox-core svc` to reaping it.
   Duration captureWriteBudget = const Duration(seconds: 20);
-  Duration? get _captureBudget => _captureRecorded ? captureWriteBudget : null;
+
+  /// The capture read after the last recorded capture write.
+  String? _lastCaptureRead;
 
   /// The host write and the time a capture stop went through in it: a
   /// start in the same write records how long nothing captured.
-  (Object?, int)? _captureOff;
+  (CaptureScope, int)? _captureOff;
 
   /// A write to the service's capture ([op] as the service names it, [role]
-  /// why the app made it). With M4-WIN-02 on, it is noted in the receipt of
-  /// the host write it runs in with its result and the capture read after
-  /// it; otherwise it only runs.
-  Future<TunStatus> _captureWrite(String op, String role, Future<TunStatus> Function() call) async {
-    if (!_captureRecorded) return call();
-    final writer = Zone.current[sessionWriterKey];
+  /// why the app made it). In a host write that records them (M4-WIN-02,
+  /// decided when that write started) it is bounded by
+  /// [captureWriteBudget], its receipt is on disk before the service is
+  /// called, and the result and the capture read after it are recorded in
+  /// it; otherwise it runs as before.
+  Future<TunStatus> _captureWrite(String op, String role, Future<TunStatus> Function(Duration? budget) call) async {
+    final scope = CaptureScope.current;
+    if (scope == null) return call(null);
+    await scope.beforeWrite();
+    final starts = op == 'start' || op == 'proxify';
     Future<void> note({String? error, String? serviceError}) async {
       final read = await tunService.captureState();
+      _lastCaptureRead = read.state;
       final at = DateTime.now().millisecondsSinceEpoch;
-      final starts = op == 'start' || op == 'proxify';
       final off = _captureOff;
-      noteCaptureWrite({
+      scope.note({
         'op': op,
         'role': role,
         'at': at,
+        'want': starts ? (op == 'proxify' ? 'proxify' : 'tun') : 'off',
         'error': ?error,
         'serviceError': ?serviceError,
         'read': read.state,
         'readEvidence': read.evidence,
-        if (starts && off != null && off.$1 == writer) 'gapMs': at - off.$2,
+        if (starts && off != null && identical(off.$1, scope)) 'gapMs': at - off.$2,
       });
       if (starts) {
         _captureOff = null;
       } else if (error == null && serviceError == null) {
-        _captureOff = (writer, at);
+        _captureOff = (scope, at);
       }
     }
 
     try {
-      final t = await call();
+      final t = await call(captureWriteBudget);
       await note(serviceError: t.error);
       return t;
     } catch (e) {
@@ -1058,13 +1071,26 @@ class AppState extends ChangeNotifier {
               : 'none';
 
   Future<void> _setTakeover(void Function() change) async {
-    if (_captureRecorded) {
-      // M4-WIN-02: one host write, in its receipt: the old capture stops
-      // before the new one starts.
+    if (_host?.recordCapture ?? false) {
+      // M4-WIN-02: one host write, in its receipt. The new capture starts
+      // only once the old one is confirmed off; otherwise the choice stays.
       await _guard(() async {
         final before = _svcEngine;
+        final (tun, proc) = (settings.desktopTun, settings.desktopProxify);
+        _lastCaptureRead = null;
         change();
-        if (before != _svcEngine) await _stopTun(role: 'switch');
+        if (before != _svcEngine && !await _stopTun(role: 'switch')) {
+          settings
+            ..desktopTun = tun
+            ..desktopProxify = proc;
+          lastError = tr('原来的捕获没有确认关闭，没有切换：{0}', [_lastCaptureRead ?? 'unknown']);
+          _captureProblem = (
+            state: const {null, 'unknown'}.contains(_lastCaptureRead) ? ResourceState.unknown : ResourceState.unavailable,
+            reason: lastError!,
+          );
+          _notices.add(lastError!);
+          return;
+        }
         await _apply();
       }, label: 'capture');
       await refreshTunStatus();
