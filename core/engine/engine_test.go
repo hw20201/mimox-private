@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"strconv"
 	"errors"
 	"fmt"
 	"net"
@@ -15,14 +16,26 @@ import (
 	C "github.com/metacubex/mihomo/constant"
 )
 
+// freePort is a loopback port free for both TCP and UDP: mihomo's mixed
+// listener binds both, and on Windows a port free for TCP may be held or
+// reserved for UDP.
 func freePort(t *testing.T) int {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 50; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		l.Close()
+		if err == nil {
+			u.Close()
+			return port
+		}
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	t.Fatal("no loopback port free for both TCP and UDP")
+	return 0
 }
 
 func get(url, secret string) (int, error) {

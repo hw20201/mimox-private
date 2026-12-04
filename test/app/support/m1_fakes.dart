@@ -68,6 +68,13 @@ class FakeMihomo {
   /// Delay test results by proxy name; any other proxy times out.
   final delayMs = <String, int>{};
 
+  /// Optional `/proxies` history entries per proxy name, emitted by `GET /proxies`.
+  final proxyHistory = <String, List<Map<String, Object?>>>{};
+
+  /// Optional hook invoked before serving `GET /proxies` (lets a test hold an
+  /// in-flight `/proxies` request across a deployment change).
+  Future<void> Function()? onBeforeProxies;
+
   /// Answers the delay tests instead of [delayMs] (null: timeout); a test
   /// holds one by not completing it yet.
   Future<int?> Function(String name)? onDelay;
@@ -158,8 +165,12 @@ class FakeMihomo {
       req.response.statusCode = 500;
       req.response.write(jsonEncode({'message': 'injected: controller failed to list groups'}));
     } else if (path == '/proxies' && req.method == 'GET') {
+      if (onBeforeProxies != null) await onBeforeProxies!();
       req.response.write(jsonEncode({
         'proxies': {
+          for (final e in proxyHistory.entries)
+            if (!_groups.containsKey(e.key))
+              e.key: {'name': e.key, 'type': 'Shadowsocks', 'history': e.value},
           ..._groups,
           'GLOBAL': {'name': 'GLOBAL', 'type': 'Selector', 'all': _order, 'now': _order.firstOrNull},
         },
@@ -227,6 +238,11 @@ class ScriptedCore extends CoreController {
 
   /// Tags whose controller never answers after loading.
   final unhealthy = <String>{};
+
+  /// Optional hook invoked at the start of [endpoint] with the loaded tag
+  /// (lets a test pause while `DeployPhase.loaded` is active, before health
+  /// check fails or succeeds).
+  Future<void> Function(String? tag)? beforeEndpoint;
 
   /// Tag whose controller answers the health check but then fails (the
   /// next endpoint lookup after the load throws): a step after the commit fails.
@@ -393,6 +409,7 @@ class ScriptedCore extends CoreController {
   Future<ControllerEndpoint?> endpoint() async {
     if (!_running) return null;
     final tag = tagOf(loaded ?? '');
+    if (beforeEndpoint != null) await beforeEndpoint!(tag);
     if (unhealthy.contains(tag)) return null;
     if (tag != null && tag == unhealthyAfterCommit && ++_endpointCalls >= 2) {
       unhealthyAfterCommit = null; // once: a restored deployment of the same tag answers
