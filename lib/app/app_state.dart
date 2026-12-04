@@ -463,8 +463,12 @@ class AppState extends ChangeNotifier {
   /// App exit: what runs now ends first and nothing queued starts; then the
   /// system proxy is restored and the core stopped, by whichever of the old
   /// path and the host writes the session. A window that does not own the
-  /// session leaves it alone.
-  Future<void> shutdown() async {
+  /// session leaves it alone. Asked again (quit clicked again while the
+  /// first waits), it answers with the first.
+  Future<void> shutdown() => _shutdown ??= _shutdownOnce();
+  Future<void>? _shutdown;
+
+  Future<void> _shutdownOnce() async {
     if (sessionHostForeign != null) return;
     _closing = true;
     Future<void> release() async {
@@ -2701,6 +2705,7 @@ class _HostExecutor implements SessionExecutor {
       deploymentId: d == null ? null : '${d.rowId}:${d.contentHash}',
       systemProxy: f.systemProxy.observed.name,
       osProxyOwner: s.sysProxyObserved?.owner.name,
+      systemProxyReason: f.systemProxy.uncertain ? f.systemProxy.reason : null,
     );
   }
 }

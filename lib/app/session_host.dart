@@ -63,7 +63,13 @@ enum ReceiptStatus {
 /// What the host read back from the resources.
 @immutable
 class HostObservation {
-  const HostObservation({required this.core, this.deploymentId, required this.systemProxy, this.osProxyOwner});
+  const HostObservation({
+    required this.core,
+    this.deploymentId,
+    required this.systemProxy,
+    this.osProxyOwner,
+    this.systemProxyReason,
+  });
 
   /// `ResourceState` names.
   final String core;
@@ -76,6 +82,11 @@ class HostObservation {
   /// null when it was not read (not supported).
   final String? osProxyOwner;
 
+  /// Why [systemProxy] is unknown, as the app states it (a restore that
+  /// was not confirmed, a receipt that needs the user's decision); null
+  /// otherwise. Evidence only: [verified] does not read it.
+  final String? systemProxyReason;
+
   /// What a read that failed leaves.
   static const unknown = HostObservation(core: 'unknown', systemProxy: 'unknown', osProxyOwner: 'unknown');
 
@@ -87,6 +98,7 @@ class HostObservation {
     'deploymentId': deploymentId,
     'systemProxy': systemProxy,
     'osProxyOwner': osProxyOwner,
+    if (systemProxyReason != null) 'systemProxyReason': systemProxyReason,
   };
 
   static HostObservation? fromJson(Object? j) => j is Map
@@ -95,6 +107,7 @@ class HostObservation {
           deploymentId: j['deploymentId'] as String?,
           systemProxy: '${j['systemProxy']}',
           osProxyOwner: j['osProxyOwner'] as String?,
+          systemProxyReason: j['systemProxyReason'] as String?,
         )
       : null;
 
