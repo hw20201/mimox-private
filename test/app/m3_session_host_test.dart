@@ -1100,6 +1100,26 @@ void main() {
         expect(f.core.writes.map((w) => w.op), isNot(anyOf(contains('start:B'), contains('reload:B'))));
         expect(s.active?.id, f.ids['A']);
       });
+
+      test('3: host ${hostOn ? 'on' : 'off'}: the tray\'s connect/disconnect during a restore is refused', () async {
+        final f = await _hosted(enable: hostOn);
+        final s = f.state;
+        await s.setActive(f.ids['A']!);
+        await s.connect();
+        final backup = await s.readBackupBytes(await (await s.exportBackup()).readAsBytes());
+        final gate = f.core.stopGate = Completer<void>();
+        final restore = s.restore(backup);
+        await until(() => f.core.writes.any((w) => w.op == 'stop'));
+        final stopped = f.core.writes.length;
+        final click = s.running ? s.disconnect() : s.connect(); // DesktopShell 'toggle'
+        await pumpEventQueue();
+        final said = s.lastError;
+        gate.complete();
+        await Future.wait([restore, click]);
+        expect(said, contains('正在恢复资料'));
+        await pumpEventQueue();
+        expect(f.core.writes.skip(stopped).map((w) => w.op), isNot(contains(startsWith('start'))));
+      });
     }
 
     // ---------------------------------------------------------- 4. hand-back
