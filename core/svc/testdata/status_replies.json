@@ -7,5 +7,9 @@
   {"name": "running not a bool", "reply": "{\"ok\":true,\"running\":\"false\"}", "capture": "unknown"},
   {"name": "empty object", "reply": "{}", "capture": "unknown"},
   {"name": "not an object", "reply": "[false]", "capture": "unknown"},
-  {"name": "bare value", "reply": "false", "capture": "unknown"}
+  {"name": "bare value", "reply": "false", "capture": "unknown"},
+  {"name": "proxify false sent", "reply": "{\"ok\":true,\"running\":true,\"proxify\":false}", "capture": "tun"},
+  {"name": "proxify null", "reply": "{\"ok\":true,\"running\":false,\"proxify\":null}", "capture": "unknown"},
+  {"name": "proxify not a bool", "reply": "{\"ok\":true,\"running\":false,\"proxify\":\"true\"}", "capture": "unknown"},
+  {"name": "proxify a number", "reply": "{\"ok\":true,\"running\":true,\"proxify\":1}", "capture": "unknown"}
 ]

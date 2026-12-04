@@ -258,8 +258,10 @@ class TunService {
     }
     if (code != 0) return CaptureRead.unknown(_short('exit $code: ${j['error'] ?? line}'));
     final running = j['running'];
-    if (running is! bool) return CaptureRead.unknown(_short('exit 0, not a status: $line'));
-    final proxify = j['proxify'] == true;
+    // The service leaves proxify out when it is off (older ones never send
+    // it); sent, it must be a bool like running.
+    final proxify = j.containsKey('proxify') ? j['proxify'] : false;
+    if (running is! bool || proxify is! bool) return CaptureRead.unknown(_short('exit 0, not a status: $line'));
     final state = proxify ? 'proxify' : (running ? 'tun' : 'off');
     return CaptureRead(state, 'status: running=$running proxify=$proxify version=${j['version']}');
   }
