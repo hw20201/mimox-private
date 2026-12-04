@@ -5,9 +5,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app/app_state.dart';
+import '../app/config_applier.dart' show XrayPluginStatus;
 import '../app/providers.dart';
 import '../data/db.dart';
 import '../data/profile_repo.dart' show xrayOf, isAutoEngine, engineRun;
+import '../domain/engine_capability.dart' show EngineIssueCode;
 import '../domain/engine_issue_presenter.dart';
 import '../domain/engine_policy.dart' show engineAuto, engineAutoXray, EngineRun, OnMihomo, OnXray, EngineBlocked;
 import '../domain/share_link.dart';
@@ -64,9 +66,17 @@ class _NodePageState extends ConsumerState<NodePage> {
     final spec = s.repo.effectiveSpec(n);
     final xray = xrayOf(n);
     final xrayOnly = n.mihomoSpec == null;
-    // Where the node runs as things stand (M2-ENG-01): the user's choice,
-    // what each engine can run, and whether the core found the plugin.
-    final run = engineRun(n, xrayPlugin: !s.applier.xrayPluginMissing);
+    // Where the node runs as things stand (M2-ENG-01 / M2-5): the user's choice,
+    // what each engine can run, and the probed plugin status.
+    final pluginStatus = s.applier.xrayPluginStatus;
+    final run = engineRun(
+      n,
+      xrayPlugin: !s.applier.xrayPluginMissing,
+      pluginIssue: pluginStatus == XrayPluginStatus.incompatible
+          ? EngineIssueCode.pluginIncompatible
+          : EngineIssueCode.pluginMissing,
+      pluginVersion: s.applier.xrayPluginVersion,
+    );
     final xrayLink = xrayOnly && xray != null
         ? xrayToLink(xray, name: n.remark ?? n.upstreamName)
         : null;
@@ -334,6 +344,12 @@ class _NodePageState extends ConsumerState<NodePage> {
         subtitle: Text(tr('还没有确认本机有 Xray 插件：连接或应用配置时会检查')),
         trailing: const EngineTag(xray: true),
       ),
+      OnXray() when s.applier.xrayPluginStatus == XrayPluginStatus.unknown => ListTile(
+        leading: const Icon(Icons.memory_rounded),
+        title: Text(tr('当前由 {0} 运行', ['Xray'])),
+        subtitle: Text(tr('无法识别 Xray 插件版本，已按兼容模式运行；如遇节点异常请更新 Xray 插件')),
+        trailing: const EngineTag(xray: true),
+      ),
       OnXray() => ListTile(
         leading: const Icon(Icons.memory_rounded),
         title: Text(tr('当前由 {0} 运行', ['Xray'])),
@@ -356,6 +372,8 @@ class _NodePageState extends ConsumerState<NodePage> {
       OnMihomo() when !auto => tr('你选了 mihomo：不会自动换成 Xray。'),
       OnMihomo() when n.engine == engineAutoXray =>
         tr('自动：之前因为 mihomo 连不上改由 Xray 运行；本机现在没有 Xray 插件，暂时由 mihomo 运行。'),
+      OnMihomo() when s.applier.xrayPluginStatus == XrayPluginStatus.incompatible =>
+        tr('自动：Xray 插件版本（{0}）不兼容，由 mihomo 运行，不会自动试 Xray。', [s.applier.xrayPluginVersion ?? '?']),
       OnMihomo() when s.applier.xrayPluginMissing => tr('自动：本机没有 Xray 插件，由 mihomo 运行，不会自动试 Xray。'),
       OnMihomo() => tr('自动：由 mihomo 运行（更省电）。测速或连接时 mihomo 连不上，会自动试 Xray。'),
     };

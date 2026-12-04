@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/seweratian/mimox/core/xrayplug"
+	"github.com/seweratian/mimox/core/xrayplug/xraytest"
 )
 
 const mihomoOnly = `mixed-port: 0
@@ -134,5 +135,56 @@ func TestPluginProbe(t *testing.T) {
 	bin := xrayBin(t) // the real binary from here on
 	if err := ValidateWithXray(dir, bin, []byte(pluginProbe)); err != nil {
 		t.Fatalf("probe with the plugin: %v", err)
+	}
+}
+
+func TestPluginVersionProbeCodes(t *testing.T) {
+	dir := t.TempDir()
+
+	// Compatible plugin: probe and real config both pass.
+	okBin := xraytest.Bin(t, "version-ok")
+	if err := ValidateWithXray(dir, okBin, []byte(pluginProbe)); err != nil {
+		t.Fatalf("compatible probe = %v, want nil", err)
+	}
+	if err := ValidateWithXray(dir, okBin, []byte(withXray)); err != nil {
+		t.Fatalf("compatible config = %v, want nil", err)
+	}
+
+	// Incompatible plugin: probe and real config both fail closed with CodePluginIncompatible + version.
+	oldBin := xraytest.Bin(t, "version-old")
+	for name, cfg := range map[string]string{"probe": pluginProbe, "config": withXray} {
+		err := ValidateWithXray(dir, oldBin, []byte(cfg))
+		var ce *CodedError
+		if !errors.As(err, &ce) || ce.Code != CodePluginIncompatible || ce.Resource != "1.8.24" {
+			t.Fatalf("incompatible %s = %v, want CodePluginIncompatible(1.8.24)", name, err)
+		}
+		if !strings.HasPrefix(err.Error(), "["+CodePluginIncompatible+" 1.8.24] ") {
+			t.Fatalf("incompatible %s text = %q", name, err.Error())
+		}
+	}
+
+	// Unknown version plugin: probe signals CodePluginVersionUnknown (warning), real config passes (compat path).
+	var ce *CodedError
+	for _, mode := range []string{"version-garbage", "version-nonzero-old-banner"} {
+		unkBin := xraytest.Bin(t, mode)
+		err := ValidateWithXray(dir, unkBin, []byte(pluginProbe))
+		if !errors.As(err, &ce) || ce.Code != CodePluginVersionUnknown {
+			t.Fatalf("unknown(%s) probe = %v, want CodePluginVersionUnknown", mode, err)
+		}
+		if err := ValidateWithXray(dir, unkBin, []byte(withXray)); err != nil {
+			t.Fatalf("unknown(%s) real config compatibility path failed: %v", mode, err)
+		}
+	}
+
+	// Structural errors (mihomo or Xray outbound structure) still fail BEFORE
+	// plugin incompatibility is reported, so subscription content checks never
+	// accept broken configs even when the local plugin is incompatible.
+	brokenMihomo := strings.Replace(withXray, "MATCH,DIRECT", "MATCH,NO-SUCH-TARGET", 1)
+	if err := ValidateWithXray(dir, oldBin, []byte(brokenMihomo)); err == nil || errors.As(err, &ce) {
+		t.Fatalf("broken mihomo config with incompatible plugin = %v, want structural error", err)
+	}
+	brokenXray := strings.Replace(withXray, "listen: 127.0.0.1", "listen: 0.0.0.0", 1)
+	if err := ValidateWithXray(dir, oldBin, []byte(brokenXray)); err == nil || errors.As(err, &ce) {
+		t.Fatalf("broken xray config with incompatible plugin = %v, want structural error", err)
 	}
 }

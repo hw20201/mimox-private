@@ -58,14 +58,22 @@ class EngineBlocked extends EngineRun {
 /// availability of the plugin ([xrayPlugin] false once the core reported it
 /// missing) and the user's choice. Only the auto engines choose: `mihomo`
 /// and `xray` run there or are refused, never moved to the other engine.
-EngineRun decideEngine(NodeCapability c, {bool xrayPlugin = true}) {
+EngineRun decideEngine(
+  NodeCapability c, {
+  bool xrayPlugin = true,
+  EngineIssueCode pluginIssue = EngineIssueCode.pluginMissing,
+  String? pluginVersion,
+}) {
   final xray = xrayForEdits(c);
   final mihomo = c.mihomoSpec != null;
   final usable = {if (mihomo) Backend.mihomo, if (xray != null && xrayPlugin) Backend.xray};
-  EngineBlocked refused(Backend b, EngineIssueCode code, {EngineStage stage = EngineStage.static, String? field}) =>
-      EngineBlocked(EngineIssue(backend: b, stage: stage, code: code, nodeId: c.id, field: field, usable: usable));
-  EngineRun onXray(XrayOutbound x) =>
-      xrayPlugin ? OnXray(x) : refused(Backend.xray, EngineIssueCode.pluginMissing, stage: EngineStage.preflight);
+  EngineBlocked refused(Backend b, EngineIssueCode code,
+          {EngineStage stage = EngineStage.static, String? field, String? resource}) =>
+      EngineBlocked(EngineIssue(
+          backend: b, stage: stage, code: code, nodeId: c.id, field: field, resource: resource, usable: usable));
+  EngineRun onXray(XrayOutbound x) => xrayPlugin
+      ? OnXray(x)
+      : refused(Backend.xray, pluginIssue, stage: EngineStage.preflight, resource: pluginVersion);
   // Neither backend has anything to run, whatever the choice.
   if (!mihomo && xray == null) return refused(Backend.xray, EngineIssueCode.noRunnableBackend);
   switch (c.engine) {
@@ -89,6 +97,17 @@ EngineRun decideEngine(NodeCapability c, {bool xrayPlugin = true}) {
   // Here mihomo can run it: without a mihomo map the node has an Xray
   // outbound and returned above.
   return const OnMihomo();
+}
+
+/// True when [c] is on the auto engine, currently runs on mihomo, and has a
+/// usable Xray outbound to retry on (M2-1): reuses one decoded
+/// [NodeCapability] instead of calling `canRunOnXray` and `runsOnXray` back
+/// to back.
+bool canRetryOnXray(NodeCapability c, {bool xrayPlugin = true}) {
+  if (!xrayPlugin || c.engine != engineAuto) return false;
+  if (c.mihomoSpec == null || c.xray == null) return false;
+  if (xrayPreferred(c.xray!)) return false;
+  return xrayForEdits(c) != null;
 }
 
 /// The outbound the plugin would run for [c] with the user's patch applied,

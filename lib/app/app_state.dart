@@ -114,6 +114,10 @@ class AppState extends ChangeNotifier {
   MihomoApi? api;
   List<ProxyGroup> groups = const [];
   Map<String, int> delays = {};
+
+  /// Provenance of each live [delays] sample: the deployment row, node
+  /// identity, and backend it was actually measured on (M2-2).
+  final Map<String, ({int? deploymentRowId, int? nodeId, NodeConfigKey? configKey, Backend? backend})> _delayMeta = {};
   final testing = <String>{};
   Traffic traffic = const Traffic(0, 0);
 
@@ -253,7 +257,7 @@ class AppState extends ChangeNotifier {
     if (uiBackground == background) return;
     uiBackground = background;
     if (background) {
-      _stopLiveStreams();
+      unawaited(_stopLiveStreams());
       _scheduleLightweightExit();
       notifyListeners();
     } else {
@@ -1061,15 +1065,32 @@ class AppState extends ChangeNotifier {
         await _attach();
       });
 
+  Future<void> _streamsClosing = Future<void>.value();
+
+  /// Completes once every cancelled live stream subscription has settled.
+  Future<void> get liveStreamsSettled => _streamsClosing;
+
+  /// Unexpected errors raised while cancelling live stream subscriptions,
+  /// preserved for diagnostics instead of dropped or left unhandled.
+  final List<String> streamCancelDiagnostics = [];
+
+  @visibleForTesting
+  Stream<Traffic> Function(MihomoApi a)? trafficStreamOverride;
+
+  @visibleForTesting
+  Stream<LogLine> Function(MihomoApi a)? logStreamOverride;
+
   void _startLiveStreams(MihomoApi a) {
-    _stopLiveStreams();
-    _trafficSub = a.traffic().listen((t) {
+    unawaited(_stopLiveStreams());
+    final trafficStream = (trafficStreamOverride ?? (api) => api.traffic())(a);
+    final logStream = (logStreamOverride ?? (api) => api.logs(level: 'info'))(a);
+    _trafficSub = trafficStream.listen((t) {
       traffic = t;
       trafficHistory.add(t);
       if (trafficHistory.length > 60) trafficHistory.removeAt(0);
       notifyListeners();
     }, onError: (_) {});
-    _logSub = a.logs(level: 'info').listen((l) {
+    _logSub = logStream.listen((l) {
       recentLogs.add(l);
       if (recentLogs.length > _maxRecentLogs) {
         recentLogs.removeRange(0, recentLogs.length - _maxRecentLogs);
@@ -1084,13 +1105,33 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  void _stopLiveStreams() {
-    _trafficSub?.cancel();
+  Future<void> _stopLiveStreams() {
+    final trafficSub = _trafficSub;
+    final logSub = _logSub;
     _trafficSub = null;
-    _logSub?.cancel();
     _logSub = null;
     _statsTimer?.cancel();
     _statsTimer = null;
+    final cancels = <Future<void>>[
+      if (trafficSub != null) _cancelLiveStream('traffic', trafficSub),
+      if (logSub != null) _cancelLiveStream('logs', logSub),
+    ];
+    if (cancels.isEmpty) return _streamsClosing;
+    final pending = Future.wait(cancels).then((_) {});
+    _streamsClosing = _streamsClosing.then((_) => pending);
+    return pending;
+  }
+
+  Future<void> _cancelLiveStream(String name, StreamSubscription<Object?> sub) async {
+    try {
+      await sub.cancel();
+    } on HttpException {
+      // Expected when the controller HTTP stream closes mid-cancel.
+    } on SocketException {
+      // Expected when the controller socket closes mid-cancel.
+    } catch (e) {
+      streamCancelDiagnostics.add('$name cancel: $e');
+    }
   }
 
   Future<void> _attach() async {
@@ -1110,7 +1151,7 @@ class AppState extends ChangeNotifier {
 
   void _detach() {
     _cancelLightweightExit();
-    _stopLiveStreams();
+    unawaited(_stopLiveStreams());
     stats = NetStats.zero;
     api?.close();
     api = null;
@@ -1134,6 +1175,75 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _recordDelay(String name, int ms, Deployment? at) {
+    delays[name] = ms;
+    if (at == null) {
+      _delayMeta.remove(name);
+      return;
+    }
+    final nid = at.nodeIdOf(name);
+    if (nid == null) {
+      _delayMeta[name] = (deploymentRowId: at.rowId, nodeId: null, configKey: null, backend: null);
+    } else {
+      _delayMeta[name] = (
+        deploymentRowId: at.rowId,
+        nodeId: nid,
+        configKey: at.configKeyByNodeId[nid],
+        backend: at.xrayNodeIds.contains(nid) ? Backend.xray : Backend.mihomo,
+      );
+    }
+  }
+
+  void _removeDelay(String name) {
+    delays.remove(name);
+    _delayMeta.remove(name);
+  }
+
+  /// Drops delay samples that no longer belong to the currently serving
+  /// deployment, node identity, and backend, or when deployment evidence is
+  /// missing after an unresolved failure (M2-2).
+  void _pruneDelaysForServing({Map<String, Node>? before}) {
+    final cur = applier.serving;
+    if (cur != null) {
+      final kept = <String, int>{};
+      for (final e in delays.entries) {
+        final meta = _delayMeta[e.key];
+        if (meta == null || meta.deploymentRowId != cur.rowId) continue;
+        final nid = meta.nodeId;
+        if (nid == null) {
+          if (cur.nodeIdOf(e.key) == null) kept[e.key] = e.value;
+          continue;
+        }
+        if (cur.nodeIdOf(e.key) != nid) continue;
+        final curKey = cur.configKeyByNodeId[nid];
+        if (curKey != meta.configKey) continue;
+        final curBackend = cur.xrayNodeIds.contains(nid) ? Backend.xray : Backend.mihomo;
+        if (curBackend != meta.backend) continue;
+        final stored = nodeByName[e.key];
+        if (curKey != null && stored != null && (stored.id != nid || nodeConfigKey(stored) != curKey)) continue;
+        kept[e.key] = e.value;
+      }
+      delays = kept;
+      _delayMeta.removeWhere((k, _) => !kept.containsKey(k));
+      return;
+    }
+    if (api != null && applier.attemptSeq > 0) {
+      // Connected, but what runs is unproven (e.g. failed rollback): discard stale samples.
+      delays = {};
+      _delayMeta.clear();
+      return;
+    }
+    if (before != null) {
+      delays = {
+        for (final e in delays.entries)
+          if ((before[e.key], nodeByName[e.key]) case (final o?, final n?)
+              when o.id == n.id && nodeConfigKey(o) == nodeConfigKey(n))
+            e.key: e.value,
+      };
+      _delayMeta.removeWhere((k, _) => !delays.containsKey(k));
+    }
+  }
+
   Future<void> _loadNodeIndex() async {
     final g = gen;
     if (g == null) return;
@@ -1142,16 +1252,7 @@ class AppState extends ChangeNotifier {
     final byId = {for (final r in rows) r.id: r};
     final before = nodeByName;
     nodeByName = {for (final e in g.nodeIdByName.entries) if (byId[e.value] != null) e.key: byId[e.value]!};
-    // A delay speaks about a node as it ran: kept while the name still
-    // means that node with that config, dropped for another profile's node
-    // of the same name or an edited one (the core's own history comes back
-    // with refreshGroups).
-    delays = {
-      for (final e in delays.entries)
-        if ((before[e.key], nodeByName[e.key]) case (final o?, final n?)
-            when o.id == n.id && nodeConfigKey(o) == nodeConfigKey(n))
-          e.key: e.value,
-    };
+    _pruneDelaysForServing(before: before);
   }
 
   /// Deterministic snapshot tag (SHA-256) for the notification card so an
@@ -1166,8 +1267,22 @@ class AppState extends ChangeNotifier {
     final a = api;
     if (a == null) return;
     final (g, d) = await a.proxies();
+    if (!identical(api, a)) return;
     groups = g;
-    delays = {...delays, ...d};
+    final cur = applier.serving;
+    for (final e in d.entries) {
+      if (cur != null) {
+        final nid = cur.nodeIdOf(e.key);
+        if (nid != null) {
+          final curKey = cur.configKeyByNodeId[nid];
+          final stored = nodeByName[e.key];
+          if (curKey == null || (stored != null && (stored.id != nid || nodeConfigKey(stored) != curKey))) {
+            continue;
+          }
+        }
+      }
+      _recordDelay(e.key, e.value, cur);
+    }
     _syncCard();
     notifyListeners();
     // A node chosen on the notification card becomes the stored choice
@@ -1393,7 +1508,7 @@ class AppState extends ChangeNotifier {
       final d = r['delays'];
       if (d is Map) {
         for (final n in ids) {
-          delays[n] = (d[n] as num?)?.toInt() ?? -1;
+          _recordDelay(n, (d[n] as num?)?.toInt() ?? -1, null);
         }
       } else if (r['error'] != null) {
         lastError = tr('测速失败：{0}', [r['error']]);
@@ -1507,7 +1622,9 @@ class AppState extends ChangeNotifier {
       for (final e in r.entries)
         if (at == null || at.nodeIdOf(e.key) == null || nodes.containsKey(e.key)) e.key: e.value,
     };
-    delays.addAll(mine);
+    for (final e in mine.entries) {
+      _recordDelay(e.key, e.value, at);
+    }
     return mine;
   }
 
@@ -1549,6 +1666,11 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   DnsProbeFn? dnsProbeOverride;
 
+  @visibleForTesting
+  NodeCapability Function(Node)? capabilityOfOverride;
+
+  NodeCapability _capabilityOf(Node n) => (capabilityOfOverride ?? capabilityOf)(n);
+
   /// When each node was last tried on Xray by [_autoEngine]; a node that
   /// neither engine reaches is not retried (with two reloads) on every test.
   final _xrayTriedAt = <int, DateTime>{};
@@ -1578,8 +1700,13 @@ class AppState extends ChangeNotifier {
     final nodes = await _tested(m, failed);
     if (!_stillRuns(m)) return null;
     // Nothing worth trying: no turn to wait for.
-    if (xrayRetryCandidates([...nodes.keys], nodes, _xrayTriedAt, xrayPluginMissing: applier.xrayPluginMissing)
-        .isEmpty) {
+    if (!hasXrayRetryCandidate(
+      nodes.keys,
+      nodes,
+      _xrayTriedAt,
+      xrayPluginMissing: applier.xrayPluginMissing,
+      capability: _capabilityOf,
+    )) {
       return [...nodes.keys];
     }
     List<String>? left;
@@ -1587,8 +1714,14 @@ class AppState extends ChangeNotifier {
       if (!_stillRuns(m)) return;
       final nodes = await _tested(m, failed);
       final now = DateTime.now();
-      final cands =
-          xrayRetryCandidates([...nodes.keys], nodes, _xrayTriedAt, now: now, xrayPluginMissing: applier.xrayPluginMissing);
+      final cands = xrayRetryCandidates(
+        nodes.keys,
+        nodes,
+        _xrayTriedAt,
+        now: now,
+        xrayPluginMissing: applier.xrayPluginMissing,
+        capability: _capabilityOf,
+      );
       if (cands.isEmpty) {
         left = [...nodes.keys];
         return;
@@ -1603,12 +1736,35 @@ class AppState extends ChangeNotifier {
         serving: () => applier.serving,
         delay: (name) async => api?.delay(name, url: m.url, timeoutMs: m.timeoutMs),
       );
-      // Tried again: what Xray reached, what the trial still ran on mihomo
-      // and reached, and failed on both.
+      // Tried again: record only samples proven to belong to the final
+      // confirmed deployment and backend; discard stale or unproven ones.
+      final cur = applier.serving;
       for (final name in cands.keys) {
-        // Unknown: what the test ran on is not confirmed; the earlier result stays.
-        if (trial.unknown.contains(name)) continue;
-        delays[name] = trial.onXray[name] ?? trial.onMihomo[name] ?? -1;
+        if (trial.unknown.contains(name) || trial.stale.contains(name) || cur == null) {
+          _removeDelay(name);
+          continue;
+        }
+        final nid = cur.nodeIdOf(name);
+        if (nid == null) {
+          _removeDelay(name);
+          continue;
+        }
+        final curBackend = cur.xrayNodeIds.contains(nid) ? Backend.xray : Backend.mihomo;
+        if (trial.onXray.containsKey(name)) {
+          if (curBackend == Backend.xray) {
+            _recordDelay(name, trial.onXray[name]!, cur);
+          } else {
+            _removeDelay(name);
+          }
+        } else if (trial.onMihomo.containsKey(name)) {
+          if (curBackend == Backend.mihomo) {
+            _recordDelay(name, trial.onMihomo[name]!, cur);
+          } else {
+            _removeDelay(name);
+          }
+        } else {
+          _recordDelay(name, -1, cur);
+        }
       }
       dataRevision++;
       if (trial.onXray.isNotEmpty) {
@@ -1635,7 +1791,7 @@ class AppState extends ChangeNotifier {
     final n = name == null ? null : nodeByName[name];
     if (n == null) return;
     final xrayEligible =
-        n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n) && !applier.xrayPluginMissing;
+        !applier.xrayPluginMissing && n.engine == engineAuto && canRetryOnXray(_capabilityOf(n));
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
     final m = _measuring(a);
@@ -1805,7 +1961,7 @@ class AppState extends ChangeNotifier {
       // what still runs.
       if (!await stillAbout()) return;
       if (outcome.switchedPreset != null) {
-        delays[nodeName] = outcome.delayMs!;
+        _recordDelay(nodeName, outcome.delayMs!, applier.serving);
         await refreshGroups();
         final msg = outcome.switchedPreset == DnsPreset.overseasDoh
             ? tr('检测到系统 DNS 返回异常地址，已自动切换为「海外 DoH」并恢复连接')
@@ -2650,17 +2806,22 @@ class AppState extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     final (h, lock) = (_host, _lock);
-    _closed = () async {
-      try {
-        await h?.close();
-      } finally {
-        await lock?.release();
-      }
-    }();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
     _detach();
+    final streamsDone = _streamsClosing;
+    _closed = () async {
+      try {
+        await h?.close();
+      } finally {
+        try {
+          await lock?.release();
+        } finally {
+          await streamsDone;
+        }
+      }
+    }();
     _dnsAdvisories.close();
     _notices.close();
     _takeoverNeeds.close();
