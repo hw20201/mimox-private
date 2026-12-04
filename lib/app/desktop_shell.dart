@@ -14,8 +14,11 @@ import 'app_state.dart';
 /// Desktop chrome (M5, SPEC §10): the tray icon and its menu, closing to the
 /// tray, and starting at login. Windows for now.
 class DesktopShell with TrayListener, WindowListener {
-  DesktopShell(this.s);
+  DesktopShell(this.s, {this.chrome = const QuitChrome()});
   final AppState s;
+
+  /// The window and tray calls of quitting.
+  final QuitChrome chrome;
 
   static bool get supported => Platform.isWindows;
 
@@ -84,13 +87,23 @@ class DesktopShell with TrayListener, WindowListener {
   Future<void>? _quitting;
 
   Future<void> _quit() async {
-    await windowManager.hide();
-    await trayManager.setToolTip(tr('MimoX · 正在退出'));
-    await trayManager.setContextMenu(Menu(items: [MenuItem(key: 'quitting', label: tr('正在退出…'), disabled: true)]));
-    await s.shutdown();
-    await trayManager.destroy();
-    await windowManager.setPreventClose(false);
-    await windowManager.destroy();
+    // The release starts first and does not depend on the window or the
+    // tray: a native call that fails leaves only its own part undone.
+    final release = s.shutdown();
+    await _tryNative(chrome.hideWindow);
+    await _tryNative(chrome.trayToolTip);
+    await _tryNative(chrome.trayMenu);
+    await release;
+    await _tryNative(chrome.destroyTray);
+    await _tryNative(chrome.destroyWindow);
+  }
+
+  Future<void> _tryNative(Future<void> Function() call) async {
+    try {
+      await call();
+    } catch (e) {
+      stderr.writeln('quit: $e');
+    }
   }
 
   @override
@@ -217,5 +230,25 @@ class UrlSchemes {
     } catch (_) {
       // Never block app startup on registry errors.
     }
+  }
+}
+
+/// The native calls quitting makes, apart from the release ([AppState.shutdown]).
+class QuitChrome {
+  const QuitChrome();
+
+  Future<void> hideWindow() => windowManager.hide();
+
+  Future<void> trayToolTip() => trayManager.setToolTip(tr('MimoX · 正在退出'));
+
+  /// Nothing left to click while the release runs.
+  Future<void> trayMenu() =>
+      trayManager.setContextMenu(Menu(items: [MenuItem(key: 'quitting', label: tr('正在退出…'), disabled: true)]));
+
+  Future<void> destroyTray() => trayManager.destroy();
+
+  Future<void> destroyWindow() async {
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
   }
 }
