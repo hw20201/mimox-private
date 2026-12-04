@@ -483,18 +483,13 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                                   constraints: const BoxConstraints(maxWidth: 580),
                                   child: _BottomPanel(
                                     s: s,
-                                    leaf: leaf,
                                     floating: true,
                                     dense: dense,
                                   ),
                                 ),
                               ),
                             )
-                          : _BottomPanel(
-                              s: s,
-                              leaf: leaf,
-                              dense: dense,
-                            ),
+                          : _BottomPanel(s: s, dense: dense),
                       ),
                     ),
                   ],
@@ -629,12 +624,10 @@ class _TopBar extends StatelessWidget {
 class _BottomPanel extends StatelessWidget {
   const _BottomPanel({
     required this.s,
-    required this.leaf,
     this.floating = false,
     this.dense = false,
   });
   final AppState s;
-  final String? leaf;
 
   /// Short windows: thinner rows and a smaller orb.
   final bool dense;
@@ -655,7 +648,7 @@ class _BottomPanel extends StatelessWidget {
       borderRadius: radius,
       child: BackdropFilter(
         // The dock's glass, so the card and the pill read as one material.
-        filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
           padding: EdgeInsets.fromLTRB(
             dense ? 14 : 18,
@@ -664,14 +657,14 @@ class _BottomPanel extends StatelessWidget {
             (dense ? 10 : 14) + bottom,
           ),
           decoration: BoxDecoration(
-            // A lit pane, not a hole: the tint has to sit above the space
-            // behind it, and the top of the pane catches more light.
+            // See-through: the space and the stars stay visible behind the
+            // blur, only the top edge catches light.
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                const Color(0xFF171B26).withValues(alpha: 0.80),
-                const Color(0xFF0B0D14).withValues(alpha: 0.74),
+                Colors.white.withValues(alpha: 0.10),
+                Colors.white.withValues(alpha: 0.03),
               ],
             ),
             borderRadius: radius,
@@ -680,27 +673,9 @@ class _BottomPanel extends StatelessWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      leaf ?? (s.running ? '-' : tr('连接后显示')),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: dense ? 16 : 19,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                  // The start button sits in the middle of the card, the name
-                  // keeps the left half.
-                  _Orb(s: s, size: dense ? 48 : 56, glass: true),
-                  const Expanded(child: SizedBox()),
-                ],
-              ),
-              SizedBox(height: dense ? 8 : 12),
+              // One thing to press, in the middle of the card.
+              _Orb(s: s, size: dense ? 56 : 72, glass: true),
+              SizedBox(height: dense ? 10 : 14),
               _EarthMode(s: s, dense: dense),
             ],
           ),
