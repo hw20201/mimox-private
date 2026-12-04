@@ -34,7 +34,7 @@ adb shell pidof io.github.seweratian.mimox:core
 | 2 | **UI 重新附着（重点）**：连接状态下从最近任务里划掉应用，确认 UI 进程号消失、`:core` 进程号不变；等 10 秒后再打开应用 | 首页显示已连接，配置与划掉前相同，没有弹 VPN 授权；logcat 出现 `listen` 与 `push link=bound state=RUNNING instance=I1 generation=G1`（两者先后取决于绑定与监听谁先完成；`listen` 若在推送之前，带的是 `link=unbound`），即同一对象、同一代，`coreRun` 不变；重新打开前后没有新的 `STARTING`／`STOPPING` 帧，通知栏的连接没有中断 |
 | 3 | `:core` 被杀：UI 打开时结束 `:core` 进程（`adb shell run-as io.github.seweratian.mimox kill <pid>`，或 root 后 `adb shell kill <pid>`） | logcat 出现 `disconnected link=disconnected state=IDLE`；首页显示未连接，不再显示 I1 的状态。之后（系统重建服务，或再次连接）出现的推送带新的 `instance`（I2 ≠ I1），首页以它为准；之后没有任何一行再带 I1 |
 | 4 | UI 与服务都换过之后再附着：在第 3 步之后重新连接（I2 或更新的对象），再按第 2 步划掉并重开 | 同第 2 步，`instance` 与 `generation` 为重开前最后一条的值 |
-| 5 | 撤销授权：连接状态下打开另一个 VPN 应用，或在系统设置 → VPN 里断开 MimoX；然后划掉并重开应用 | 撤销后的推送 `auth=revoked`；重开后，服务对象没换时仍为 `auth=revoked`，换了新对象时为 `auth=not_granted`（授权已在别处），任何情况下都不是 `granted`，直到再次连接并授权；重开本身不发起连接 |
+| 5 | 撤销授权：连接状态下打开另一个 VPN 应用并让它连接（授权转给它；只在系统设置里断开不会收回 MimoX 的授权，不算）；然后划掉并重开应用 | 撤销后的推送 `auth=revoked`；重开后，服务对象没换时仍为 `auth=revoked`，换了新对象时为 `auth=not_granted`（授权已在别处），任何情况下都不是 `granted`，直到再次连接并授权；重开本身不发起连接 |
 | 6 | 断开后重开：断开连接，划掉并重开应用 | 首页未连接；`push` 帧 `state=IDLE`，`coreRun=-1`；不出现 `STARTING` |
 
 ## 需要带回的结果
