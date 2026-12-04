@@ -118,9 +118,20 @@ class ConfigApplier {
   Deployment? get serving => _serving;
   Deployment? _serving;
 
+  /// UTC time right before the core start/reload that activated [serving].
+  /// Null whenever [serving] is null; used to reject `/proxies` history
+  /// entries stamped before the current deployment took effect.
+  DateTime? get servingLoadedAt => _servingLoadedAt;
+  DateTime? _servingLoadedAt;
+
+  void _setServing(Deployment? deployment, {DateTime? loadedAt}) {
+    _serving = deployment;
+    _servingLoadedAt = deployment == null ? null : loadedAt;
+  }
+
   /// The core stopped or this process lost track of it.
   void forgetServing() {
-    _serving = null;
+    _setServing(null);
     xrayPorts.releaseDeployments();
   }
 
@@ -342,6 +353,7 @@ class ConfigApplier {
     attempt.phase = DeployPhase.coreChanging;
     // Desktop: the app's own proxy port too (Android serves through the VPN).
     final port = Platform.isAndroid ? null : managed.mixedPort;
+    final loadedAt = DateTime.now().toUtc();
     try {
       err = wasRunning ? await core.reload(yaml) : await _startAndWait(startRequest!(yaml));
       if (err == null) {
@@ -383,7 +395,7 @@ class ConfigApplier {
               .write(const AppliedConfigsCompanion(status: Value('superseded')));
           await _setStatus(rowId, 'last_good');
         });
-        _serving = deployment;
+        _setServing(deployment, loadedAt: loadedAt);
         attempt.deployment = deployment;
         attempt.phase = DeployPhase.committed;
         final activeBindings = {
@@ -405,7 +417,7 @@ class ConfigApplier {
         // Whatever the core runs now is unproven until the restore is
         // checked. The candidate's 'failed' is recorded in the same
         // transaction as the restored deployment.
-        _serving = null;
+        _setServing(null);
         attempt.recovery = await _restoreFor(attempt, previous, 'failed', err);
         return ApplyOutcome.fail(tr('应用'), err,
             gen: gen, warnings: warnings, scriptLogs: logs, recovery: attempt.recovery, coreIssue: issue);
@@ -418,13 +430,13 @@ class ConfigApplier {
         // claims it served; the outcome reports the failure.
       }
       if (wasRunning) {
-        _serving = null;
+        _setServing(null);
         attempt.recovery = const RecoveryResult.noEvidence();
       } else {
         // Cold start failed: never leave the new core running or load any
         // stored config instead (SPEC §3.9 ⑪, R1 "冷连无前态"). Stopped is
         // recorded only once the core is.
-        _serving = null;
+        _setServing(null);
         attempt.cleanupError = await _stopAfterFailedStart();
         attempt.phase = attempt.cleanupError == null ? DeployPhase.stopped : DeployPhase.stopUnconfirmed;
       }
@@ -678,7 +690,7 @@ class ConfigApplier {
       attempt.recovery = const RecoveryResult.noEvidence();
       return attempt.recovery!;
     }
-    _serving = null;
+    _setServing(null);
     attempt.recovery = await _restoreFor(attempt, previous, 'rolled_back', null);
     return attempt.recovery!;
   }
@@ -764,12 +776,13 @@ class ConfigApplier {
       String? failedStatus,
       String? failedError}) async {
     if (!core.isRunning) {
-      _serving = null;
+      _setServing(null);
       xrayPorts.releaseDeployments();
       return RecoveryResult.failed(target, tr('内核已经停止'));
     }
     String? err;
     MihomoApi? api;
+    final loadedAt = DateTime.now().toUtc();
     try {
       err = await core.reload(target.yaml);
       if (err == null) {
@@ -787,11 +800,11 @@ class ConfigApplier {
     }
     if (err != null) {
       api?.close();
-      _serving = null;
+      _setServing(null);
       xrayPorts.releaseDeployments();
       return RecoveryResult.failed(target, err);
     }
-    _serving = target;
+    _setServing(target, loadedAt: loadedAt);
     xrayPorts.restoreDeployment(target.rowId);
     List<String> issues;
     try {

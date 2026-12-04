@@ -1266,23 +1266,42 @@ class AppState extends ChangeNotifier {
   Future<void> refreshGroups({bool syncCardPick = true}) async {
     final a = api;
     if (a == null) return;
-    final (g, d) = await a.proxies();
-    if (!identical(api, a)) return;
-    groups = g;
-    final cur = applier.serving;
-    for (final e in d.entries) {
-      if (cur != null) {
-        final nid = cur.nodeIdOf(e.key);
-        if (nid != null) {
-          final curKey = cur.configKeyByNodeId[nid];
-          final stored = nodeByName[e.key];
-          if (curKey == null || (stored != null && (stored.id != nid || nodeConfigKey(stored) != curKey))) {
-            continue;
-          }
-        }
-      }
-      _recordDelay(e.key, e.value, cur);
+    final m = _measuring(a);
+    final loadedAt = applier.servingLoadedAt;
+    bool sameSnapshot() =>
+        _stillRuns(m) && applier.attemptSeq == m.seq && applier.servingLoadedAt == loadedAt;
+
+    final (g, history) = await a.proxiesWithHistory();
+    if (!sameSnapshot()) return;
+    final at = m.at;
+    Map<String, Node> validNodes = const {};
+    if (at != null && history.isNotEmpty) {
+      validNodes = await _tested(m, history.keys);
+      if (!sameSnapshot()) return;
     }
+    groups = g;
+    if (at != null) {
+      for (final e in history.entries) {
+        final sample = e.value;
+        // A /proxies history entry without a timestamp, or stamped before the
+        // current deployment was loaded into core, cannot be proven to belong
+        // to the serving deployment.
+        if (sample.time == null) continue;
+        if (loadedAt != null && sample.time!.isBefore(loadedAt)) continue;
+        if (at.nodeIdOf(e.key) != null && !validNodes.containsKey(e.key)) {
+          _removeDelay(e.key);
+          continue;
+        }
+        _recordDelay(e.key, sample.delay, at);
+      }
+    } else if (m.seq == 0) {
+      // Adopted core (no deployment attempted by this process yet).
+      for (final e in history.entries) {
+        _recordDelay(e.key, e.value.delay, null);
+      }
+    }
+    // When at == null && m.seq > 0 (e.g. failed switch + failed rollback),
+    // what runs in core is unproven: never import /proxies history into delays.
     _syncCard();
     notifyListeners();
     // A node chosen on the notification card becomes the stored choice

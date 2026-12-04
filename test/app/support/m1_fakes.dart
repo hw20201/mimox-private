@@ -68,6 +68,13 @@ class FakeMihomo {
   /// Delay test results by proxy name; any other proxy times out.
   final delayMs = <String, int>{};
 
+  /// Optional `/proxies` history entries per proxy name, emitted by `GET /proxies`.
+  final proxyHistory = <String, List<Map<String, Object?>>>{};
+
+  /// Optional hook invoked before serving `GET /proxies` (lets a test hold an
+  /// in-flight `/proxies` request across a deployment change).
+  Future<void> Function()? onBeforeProxies;
+
   /// Answers the delay tests instead of [delayMs] (null: timeout); a test
   /// holds one by not completing it yet.
   Future<int?> Function(String name)? onDelay;
@@ -158,8 +165,12 @@ class FakeMihomo {
       req.response.statusCode = 500;
       req.response.write(jsonEncode({'message': 'injected: controller failed to list groups'}));
     } else if (path == '/proxies' && req.method == 'GET') {
+      if (onBeforeProxies != null) await onBeforeProxies!();
       req.response.write(jsonEncode({
         'proxies': {
+          for (final e in proxyHistory.entries)
+            if (!_groups.containsKey(e.key))
+              e.key: {'name': e.key, 'type': 'Shadowsocks', 'history': e.value},
           ..._groups,
           'GLOBAL': {'name': 'GLOBAL', 'type': 'Selector', 'all': _order, 'now': _order.firstOrNull},
         },
