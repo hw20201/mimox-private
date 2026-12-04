@@ -53,6 +53,13 @@ enum EngineIssueCode {
   /// The node needs the Xray plugin and this installation has none.
   pluginMissing('plugin_missing'),
 
+  /// The installed Xray plugin reported a version outside the supported range.
+  pluginIncompatible('plugin_incompatible'),
+
+  /// The installed Xray plugin passed config check but its version could not be
+  /// identified (running in compatibility mode).
+  pluginVersionUnknown('plugin_version_unknown'),
+
   /// A loopback port the plugin needs cannot be listened on.
   localPortUnavailable('local_port_unavailable'),
 

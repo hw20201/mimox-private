@@ -182,10 +182,19 @@ class MihomoApi {
     if (resp.statusCode >= 400) {
       throw MihomoApiException(resp.statusCode, await resp.transform(utf8.decoder).join());
     }
-    await for (final line in resp.transform(utf8.decoder).transform(const LineSplitter())) {
-      if (line.trim().isEmpty) continue;
-      final j = jsonDecode(line) as Map<String, dynamic>;
-      yield Traffic((j['up'] as num).toInt(), (j['down'] as num).toInt());
+    try {
+      await for (final line in resp.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (_closed) return;
+        if (line.trim().isEmpty) continue;
+        final j = jsonDecode(line) as Map<String, dynamic>;
+        yield Traffic((j['up'] as num).toInt(), (j['down'] as num).toInt());
+      }
+    } on HttpException {
+      if (_closed) return;
+      rethrow;
+    } on SocketException {
+      if (_closed) return;
+      rethrow;
     }
   }
 
@@ -201,10 +210,19 @@ class MihomoApi {
     if (resp.statusCode >= 400) {
       throw MihomoApiException(resp.statusCode, await resp.transform(utf8.decoder).join());
     }
-    await for (final line in resp.transform(utf8.decoder).transform(const LineSplitter())) {
-      if (line.trim().isEmpty) continue;
-      final j = jsonDecode(line) as Map<String, dynamic>;
-      yield (j['inuse'] as num?)?.toInt() ?? 0;
+    try {
+      await for (final line in resp.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (_closed) return;
+        if (line.trim().isEmpty) continue;
+        final j = jsonDecode(line) as Map<String, dynamic>;
+        yield (j['inuse'] as num?)?.toInt() ?? 0;
+      }
+    } on HttpException {
+      if (_closed) return;
+      rethrow;
+    } on SocketException {
+      if (_closed) return;
+      rethrow;
     }
   }
 
@@ -220,10 +238,19 @@ class MihomoApi {
     if (resp.statusCode >= 400) {
       throw MihomoApiException(resp.statusCode, await resp.transform(utf8.decoder).join());
     }
-    await for (final line in resp.transform(utf8.decoder).transform(const LineSplitter())) {
-      if (line.trim().isEmpty) continue;
-      final j = jsonDecode(line) as Map<String, dynamic>;
-      yield LogLine(DateTime.now(), '${j['type']}', '${j['payload']}');
+    try {
+      await for (final line in resp.transform(utf8.decoder).transform(const LineSplitter())) {
+        if (_closed) return;
+        if (line.trim().isEmpty) continue;
+        final j = jsonDecode(line) as Map<String, dynamic>;
+        yield LogLine(DateTime.now(), '${j['type']}', '${j['payload']}');
+      }
+    } on HttpException {
+      if (_closed) return;
+      rethrow;
+    } on SocketException {
+      if (_closed) return;
+      rethrow;
     }
   }
 
