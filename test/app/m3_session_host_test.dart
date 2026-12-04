@@ -1100,6 +1100,26 @@ void main() {
         expect(f.core.writes.map((w) => w.op), isNot(anyOf(contains('start:B'), contains('reload:B'))));
         expect(s.active?.id, f.ids['A']);
       });
+
+      test('3: host ${hostOn ? 'on' : 'off'}: the tray\'s connect/disconnect during a restore is refused', () async {
+        final f = await _hosted(enable: hostOn);
+        final s = f.state;
+        await s.setActive(f.ids['A']!);
+        await s.connect();
+        final backup = await s.readBackupBytes(await (await s.exportBackup()).readAsBytes());
+        final gate = f.core.stopGate = Completer<void>();
+        final restore = s.restore(backup);
+        await until(() => f.core.writes.any((w) => w.op == 'stop'));
+        final stopped = f.core.writes.length;
+        final click = s.running ? s.disconnect() : s.connect(); // DesktopShell 'toggle'
+        await pumpEventQueue();
+        final said = s.lastError;
+        gate.complete();
+        await Future.wait([restore, click]);
+        expect(said, contains('正在恢复资料'));
+        await pumpEventQueue();
+        expect(f.core.writes.skip(stopped).map((w) => w.op), isNot(contains(startsWith('start'))));
+      });
     }
 
     // ---------------------------------------------------------- 4. hand-back
@@ -1614,6 +1634,80 @@ void main() {
       expect(after.where((r) => r['from'] == 'host:${h.instanceId}' && r['to'] == 'legacy'), hasLength(1));
     });
   });
+
+  // Windows acceptance of 7a67b7c, step 6: killed during a switch and
+  // started again with the host on, the takeover was recorded with the
+  // system proxy unknown while the registry held the original values, and
+  // the record did not say why. It says so now.
+  group('acceptance 1: why the system proxy is unknown at a takeover', () {
+    for (final (name, makeCore, state, why) in [
+      (
+        'a takeover the killed process left unresolved',
+        (FakeMihomo m) =>
+            _AttributingCore(m)
+              ..stale = const SysProxyRelease('unresolved', unknown: ['ProxyServer'], reason: 'killed'),
+        'unknown',
+        '上次设置系统代理没有完成',
+      ),
+      ('a restore that was not confirmed', (FakeMihomo m) => _StaleRestoreFails(m), 'unknown', '系统代理没有确认恢复'),
+      (
+        'a restore that was confirmed',
+        (FakeMihomo m) => _AttributingCore(m)..stale = SysProxyRelease.restored,
+        'off',
+        null,
+      ),
+    ]) {
+      test('$name: the handoff says $state${why == null ? ', no reason' : ' and why'}', () async {
+        final f = await openM1(
+          prefs: {'desktop.sysProxy': true, 'session.host': true},
+          makeCore: (m) => makeCore(m)..proxySupported = true,
+          sessionHostSupported: true,
+        );
+        final h = f.state.sessionHost!;
+        final seen = h.handoffs.last.observed!;
+        expect(seen.systemProxy, state);
+        final onDisk = ((_journal(f.state.dataDir)['handoffs'] as List).last as Map)['observed'] as Map;
+        if (why == null) {
+          expect(seen.systemProxyReason, isNull);
+          expect(onDisk.containsKey('systemProxyReason'), isFalse, reason: 'written only when there is one');
+        } else {
+          expect(seen.systemProxyReason, contains(why));
+          expect(onDisk['systemProxyReason'], seen.systemProxyReason);
+          expect(seen.verified, isFalse, reason: 'the reason does not make it verified');
+        }
+      });
+    }
+  });
+
+  // Windows acceptance of 7a67b7c, step 11: the tray's quit was clicked
+  // again and again while a connect ran.
+  group('acceptance 2: quitting again', () {
+    for (final hostOn in [false, true]) {
+      test('host ${hostOn ? 'on' : 'off'}: quitting again while the first quit waits for a connect '
+          'releases once and records one exit', () async {
+        final f = await _hosted(proxy: true, enable: hostOn);
+        final s = f.state;
+        final h = s.sessionHost;
+        await s.setActive(f.ids['A']!);
+        final gate = f.core.startGate = Completer<void>();
+        final c = s.connect();
+        await until(() => f.core.writes.isNotEmpty);
+        final quits = [s.shutdown(), s.shutdown(), s.shutdown()];
+        await pumpEventQueue();
+        gate.complete();
+        await Future.wait([c, ...quits]);
+        expect(f.core.writes.map((w) => w.op), ['start:A', 'proxy:set', 'proxy:release', 'stop']);
+        if (h != null) expect(h.handoffs.where((r) => r.to == 'exit'), hasLength(1));
+      });
+    }
+  });
+}
+
+class _StaleRestoreFails extends _AttributingCore {
+  _StaleRestoreFails(super.mihomo);
+
+  @override
+  Future<SysProxyRelease> restoreStaleSystemProxy() async => throw StateError('the registry refused');
 }
 
 /// The scripted core, recording which writer made each OS change.

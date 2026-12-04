@@ -923,6 +923,8 @@ const en = <String, String>{
   'TUN：{0}': 'TUN: {0}',
   'MimoX · 已连接 · {0}': 'MimoX · connected · {0}',
   'MimoX · 未连接': 'MimoX · not connected',
+  'MimoX · 正在退出': 'MimoX · quitting',
+  '正在退出…': 'Quitting…',
   '显示 MimoX': 'Show MimoX',
   '断开': 'Disconnect',
   '退出': 'Quit',
