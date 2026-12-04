@@ -646,7 +646,7 @@ class _BottomPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final radius = floating ? BorderRadius.circular(28) : const BorderRadius.vertical(top: Radius.circular(28));
-    final edge = BorderSide(color: Colors.white.withValues(alpha: 0.10));
+    final edge = BorderSide(color: Colors.white.withValues(alpha: 0.14));
     // The floating dock covers the bottom of the page: its background runs
     // behind the pill, its content stays above it. A floating card is
     // already placed above it by its padding.
@@ -664,7 +664,16 @@ class _BottomPanel extends StatelessWidget {
             (dense ? 10 : 14) + bottom,
           ),
           decoration: BoxDecoration(
-            color: const Color(0xFF0C0E15).withValues(alpha: 0.62),
+            // A lit pane, not a hole: the tint has to sit above the space
+            // behind it, and the top of the pane catches more light.
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [
+                const Color(0xFF171B26).withValues(alpha: 0.80),
+                const Color(0xFF0B0D14).withValues(alpha: 0.74),
+              ],
+            ),
             borderRadius: radius,
             border: floating ? Border.fromBorderSide(edge) : Border(top: edge),
           ),
@@ -685,8 +694,10 @@ class _BottomPanel extends StatelessWidget {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  // The start button sits in the middle of the card, the name
+                  // keeps the left half.
                   _Orb(s: s, size: dense ? 48 : 56, glass: true),
+                  const Expanded(child: SizedBox()),
                 ],
               ),
               SizedBox(height: dense ? 8 : 12),
