@@ -195,6 +195,23 @@ class DeployAttempt {
   /// The core was (possibly) changed by this attempt.
   bool get coreTouched => phase != DeployPhase.prepared;
 
+  /// True while the core may be running an unconfirmed candidate or rolling
+  /// back (between [DeployPhase.coreChanging] and a settled terminal phase).
+  bool get isUnsettled => switch (phase) {
+        DeployPhase.coreChanging ||
+        DeployPhase.loaded ||
+        DeployPhase.healthy ||
+        DeployPhase.rollingBack =>
+          true,
+        DeployPhase.prepared ||
+        DeployPhase.committed ||
+        DeployPhase.rolledBack ||
+        DeployPhase.rollbackFailed ||
+        DeployPhase.stopped ||
+        DeployPhase.stopUnconfirmed =>
+          false,
+      };
+
   /// M2-PLAN-01: the semantic plan of the candidate (its runtime bindings
   /// apart), set when the shadow comparison finishes; null before, or
   /// with the comparison off.
