@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -15,6 +16,8 @@ import '../core_bridge/tun_service.dart';
 import 'widgets.dart';
 import 'segments.dart';
 import 'profile_picker.dart';
+import 'prism_bridge.dart';
+import 'prism_tiles.dart';
 import '../l10n/l10n.dart';
 
 /// Home: a phone layout with a hero card and stacked tiles, and a desktop
@@ -26,7 +29,9 @@ class DashboardPage extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(appStateProvider);
-    return isWideLayout(context) ? _Desktop(s: s) : _Phone(s: s);
+    return PrismBridge(
+      child: isWideLayout(context) ? _Desktop(s: s) : _Phone(s: s),
+    );
   }
 }
 
@@ -261,33 +266,31 @@ class _WhiteOrb extends StatelessWidget {
     return SizedBox.square(
       dimension: 96,
       child: Center(
-        child: Material(
-          color: Colors.white.withValues(alpha: 0.22),
+        child: prism.PressRegion(
+          onTap: onTap,
           shape: CircleBorder(
             side: BorderSide(
               color: Colors.white.withValues(alpha: 0.5),
               width: 1.5,
             ),
           ),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: onTap,
-            child: SizedBox.square(
-              dimension: 72,
-              child: busy
-                  ? const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.5,
-                        color: Colors.white,
-                      ),
-                    )
-                  : const Icon(
-                      Icons.power_settings_new_rounded,
+          fill: Colors.white.withValues(alpha: 0.22),
+          overlay: prism.PressRegion.pressOverlay,
+          child: SizedBox.square(
+            dimension: 72,
+            child: busy
+                ? const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: prism.ActivityIndicator(
+                      size: 24,
                       color: Colors.white,
-                      size: 32,
                     ),
-            ),
+                  )
+                : const Icon(
+                    Icons.power_settings_new_rounded,
+                    color: Colors.white,
+                    size: 32,
+                  ),
           ),
         ),
       ),
@@ -301,37 +304,35 @@ class _ProfileChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
-    return Material(
-      color: m.panel,
+    return prism.PressRegion(
+      onTap: () => showProfilePicker(context),
       shape: StadiumBorder(side: BorderSide(color: m.border)),
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: () => showProfilePicker(context),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                _profileIcon(s),
-                size: 16,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-              const SizedBox(width: 6),
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 150),
-                child: Text(
-                  _profileName(s),
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w600,
-                    fontSize: 13,
-                  ),
+      fill: m.panel,
+      overlay: prism.PressRegion.pressOverlay,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _profileIcon(s),
+              size: 16,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(width: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 150),
+              child: Text(
+                _profileName(s),
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
                 ),
               ),
-              Icon(Icons.expand_more_rounded, size: 18, color: m.muted),
-            ],
-          ),
+            ),
+            Icon(Icons.expand_more_rounded, size: 18, color: m.muted),
+          ],
         ),
       ),
     );
@@ -554,7 +555,7 @@ class _WarningsTile extends StatelessWidget {
       leading: Icon(Icons.info_outline_rounded, color: Mimo.of(context).fair),
       title: Text(tr('{0} 条提示', [s.lastWarnings.length])),
       children: [
-        for (final w in s.lastWarnings) ListTile(dense: true, title: Text(w)),
+        for (final w in s.lastWarnings) PrismTile(title: Text(w)),
       ],
     ),
   );
@@ -601,7 +602,7 @@ class _SysProxyTile extends StatelessWidget {
               ],
             ),
           ),
-          Switch(value: want, onChanged: s.busy ? null : s.setSystemProxy),
+          prism.Switch(value: want, onChanged: s.busy ? null : s.setSystemProxy),
         ],
       ),
     );

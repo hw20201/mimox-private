@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -8,6 +9,7 @@ import '../core_bridge/mihomo_api.dart';
 import '../domain/member_ref.dart';
 import 'common.dart';
 import 'node_page.dart';
+import 'prism_bridge.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
@@ -32,13 +34,15 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     // Before connecting the groups come from the generated config
     // (AppState.loadOfflineGroups): nodes can be picked, then connected.
     if (s.groups.isEmpty) {
-      return Empty(
-        Icons.hub_outlined,
-        tr('连接后显示策略组'),
-        action: FilledButton.icon(
-          onPressed: s.busy ? null : s.connect,
-          icon: const Icon(Icons.power_settings_new),
-          label: Text(tr('连接')),
+      return PrismBridge(
+        child: Empty(
+          Icons.hub_outlined,
+          tr('连接后显示策略组'),
+          action: prism.FilledButton.icon(
+            onPressed: s.busy ? null : s.connect,
+            icon: const Icon(Icons.power_settings_new),
+            label: Text(tr('连接')),
+          ),
         ),
       );
     }
@@ -61,28 +65,30 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     }
 
     final view = _MemberView(s, _q.toLowerCase());
-    return RefreshIndicator(
-      onRefresh: s.refreshGroups,
-      child: ListView.builder(
-        // The dock floats over the page: keep the last row above it.
-        padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
-        itemCount: groups.length + 1,
-        itemBuilder: (context, i) => i == 0
-            ? Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: _Toolbar(s: s, onQuery: (v) => setState(() => _q = v.trim())),
-              )
-            : Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: _GroupCard(
-            s: s,
-            view: view,
-            g: groups[i - 1],
-            open: _open.contains(groups[i - 1].name) || _q.isNotEmpty,
-            onToggle: () => setState(
-              () => _open.contains(groups[i - 1].name)
-                  ? _open.remove(groups[i - 1].name)
-                  : _open.add(groups[i - 1].name),
+    return PrismBridge(
+      child: RefreshIndicator(
+        onRefresh: s.refreshGroups,
+        child: ListView.builder(
+          // The dock floats over the page: keep the last row above it.
+          padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
+          itemCount: groups.length + 1,
+          itemBuilder: (context, i) => i == 0
+              ? Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _Toolbar(s: s, onQuery: (v) => setState(() => _q = v.trim())),
+                )
+              : Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: _GroupCard(
+              s: s,
+              view: view,
+              g: groups[i - 1],
+              open: _open.contains(groups[i - 1].name) || _q.isNotEmpty,
+              onToggle: () => setState(
+                () => _open.contains(groups[i - 1].name)
+                    ? _open.remove(groups[i - 1].name)
+                    : _open.add(groups[i - 1].name),
+              ),
             ),
           ),
         ),
@@ -141,16 +147,16 @@ class _Toolbar extends StatelessWidget {
     final sorts = {'default': tr('默认顺序'), 'delay': tr('按延迟'), 'name': tr('按名称')};
     return Row(children: [
       Expanded(
-        child: TextField(
-          decoration: InputDecoration(
-            prefixIcon: const Icon(Icons.search_rounded),
+        child: PrismBridge(
+          child: prism.SearchField(
             hintText: tr('搜索节点'),
-            isDense: true,
+            onChanged: onQuery,
           ),
-          onChanged: onQuery,
         ),
       ),
       const SizedBox(width: 6),
+      // Kept Material: prism's PopupAnchor opens a press-and-drag menu whose
+      // route sits above PrismBridge, so the prism theme would not reach it.
       PopupMenuButton<String>(
         tooltip: tr('排序和筛选'),
         icon: Icon(
@@ -232,8 +238,12 @@ class _GroupCard extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            InkWell(
+            prism.PressRegion(
               onTap: onToggle,
+              shape: RoundedSuperellipseBorder(
+                borderRadius: prism.AppRadius.top(kRadius),
+              ),
+              overlay: prism.PressRegion.pressOverlay,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(14, 14, 6, 14),
                 child: Row(
@@ -288,18 +298,15 @@ class _GroupCard extends StatelessWidget {
                       ),
                     ),
                     if (g.fixed != null)
-                      TextButton(
+                      prism.TextButton(
                         onPressed: () => s.unfix(g.name),
                         child: Text(tr('恢复自动')),
                       ),
-                    IconButton(
+                    prism.IconButton(
                       tooltip: tr('测速'),
                       onPressed: testing ? null : () => s.testGroup(g),
                       icon: testing
-                          ? const SizedBox.square(
-                              dimension: 18,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
+                          ? const prism.ActivityIndicator(size: 18)
                           : Icon(
                               Icons.bolt_rounded,
                               color: t.colorScheme.primary,

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../../app/app_state.dart';
 import '../../app/host_resolver.dart';
@@ -16,12 +17,12 @@ import '../../domain/mmdb.dart';
 import '../../l10n/l10n.dart';
 import '../common.dart';
 import '../shell.dart';
+import '../prism_bridge.dart';
 import '../theme.dart';
 import '../takeover.dart';
 import '../../core_bridge/tun_service.dart';
 import '../widgets.dart';
 import 'flip.dart';
-import '../segments.dart';
 import '../profile_picker.dart';
 import 'globe.dart';
 
@@ -1060,18 +1061,24 @@ class _EarthMode extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cur = s.settings.runMode;
-    return SlidingSegments<String>(
-      onDark: true,
-      plainHighlight: true,
-      height: dense ? 36 : 40,
-      radius: dense ? 12 : 14,
-      segments: [
-          Segment('rule', tr('规则'), icon: Icons.alt_route_rounded),
-          Segment('global', tr('全局'), icon: Icons.public_rounded),
-          Segment('direct', tr('直连'), icon: Icons.east_rounded),
-        ],
-      selected: cur,
-      onChanged: s.busy ? null : (id) => id == cur ? null : s.setRunMode(id),
+    return PrismBridge(
+      child: SizedBox(
+        width: dense ? 232 : 260,
+        child: prism.SegmentedControl<String>(
+          segments: [
+            ('rule', tr('规则')),
+            ('global', tr('全局')),
+            ('direct', tr('直连')),
+          ],
+          value: cur,
+          // The control has no disabled state: while the core is switching,
+          // tapping does nothing instead.
+          onChanged: (id) {
+            if (s.busy || id == cur) return;
+            s.setRunMode(id);
+          },
+        ),
+      ),
     );
   }
 }

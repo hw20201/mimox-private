@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/diagnostics.dart';
 import '../app/providers.dart';
@@ -15,6 +16,8 @@ import 'common.dart';
 import 'connections_page.dart';
 import 'logs_page.dart';
 import 'overrides_page.dart';
+import 'prism_bridge.dart';
+import 'prism_tiles.dart';
 import 'rules_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -32,14 +35,15 @@ class ToolsPage extends ConsumerWidget {
     final advanced = s.settings.uiMode == UiMode.advanced;
     Widget icon(IconData i, [Color? c]) => IconBadge(i, size: 32, color: c);
     Widget tile(IconData i, Color? c, String title, String sub, Widget page) =>
-        ListTile(
+        PrismTile(
           leading: icon(i, c),
           title: Text(title),
           subtitle: Text(sub),
           trailing: const Icon(Icons.chevron_right_rounded),
           onTap: () => push(context, page),
         );
-    return AdaptiveListView(
+    return PrismBridge(
+      child: AdaptiveListView(
       // The dock floats over the page: keep the last row above it.
       padding: EdgeInsets.only(top: 8, bottom: 24 + MediaQuery.paddingOf(context).bottom),
       children: [
@@ -119,6 +123,7 @@ class ToolsPage extends ConsumerWidget {
           ],
         ),
       ],
+      ),
     );
   }
 }
@@ -146,11 +151,12 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
       _key = key;
       _future = s.runningConfig();
     }
-    return Scaffold(
+    return PrismBridge(
+      child: Scaffold(
       appBar: AppBar(
         title: Text(tr('生效配置')),
         actions: [
-          IconButton(
+          prism.IconButton(
             tooltip: _reveal ? tr('打码') : tr('显示敏感字段'),
             icon: Icon(_reveal ? Icons.visibility_off : Icons.visibility),
             onPressed: () => setState(() => _reveal = !_reveal),
@@ -170,10 +176,9 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
           final text = _reveal ? y : maskSecrets(y);
           return Column(
             children: [
-              ListTile(
-                dense: true,
+              PrismTile(
                 title: Text(tr('控制端口、监听地址等由 App 管理，不来自订阅')),
-                trailing: IconButton(
+                trailing: prism.IconButton(
                   icon: const Icon(Icons.copy),
                   onPressed: () => copyText(context, text, what: tr('配置文本')),
                 ),
@@ -193,6 +198,7 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
             ],
           );
         },
+      ),
       ),
     );
   }
@@ -241,16 +247,17 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
       _key = key;
       _future = s.recentApplies();
     }
-    return Scaffold(
+    return PrismBridge(
+      child: Scaffold(
       appBar: AppBar(
         title: Text(tr('诊断')),
         actions: [
-          IconButton(
+          prism.IconButton(
             tooltip: tr('导出诊断包'),
             icon: const Icon(Icons.archive_outlined),
             onPressed: _exporting ? null : _exportBundle,
           ),
-          IconButton(
+          prism.IconButton(
             tooltip: tr('复制摘要'),
             icon: const Icon(Icons.copy),
             onPressed: () =>
@@ -262,7 +269,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
         future: _future,
         builder: (context, snap) => ListView(
           children: [
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.archive_outlined),
               title: Text(tr('导出诊断包（.zip）')),
               subtitle: Text(tr('包含脱敏后的生效配置、日志、生效记录和设备信息')),
@@ -271,7 +278,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
                   : const Icon(Icons.download_rounded),
               onTap: _exporting ? null : _exportBundle,
             ),
-            ListTile(
+            PrismTile(
               title: Text(tr('状态')),
               subtitle: Text(
                 tr('{0} · {1} · 模式 {2}', [
@@ -282,11 +289,10 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
               ),
             ),
             if (s.lastError != null)
-              ListTile(title: Text(tr('最近错误')), subtitle: Text(s.lastError!)),
+              PrismTile(title: Text(tr('最近错误')), subtitle: Text(s.lastError!)),
             SectionTitle(tr('配置生效记录')),
             for (final a in snap.data ?? const <AppliedConfig>[])
-              ListTile(
-                dense: true,
+              PrismTile(
                 leading: Icon(
                   switch (a.status) {
                     'last_good' => Icons.check_circle,
@@ -311,6 +317,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
               ),
           ],
         ),
+      ),
       ),
     );
   }

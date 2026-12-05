@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/host_resolver.dart';
 import '../core_bridge/mihomo_api.dart';
@@ -11,6 +12,7 @@ import '../domain/xray.dart';
 import '../domain/ip_family.dart';
 import '../domain/merge_patch.dart';
 import '../l10n/l10n.dart';
+import 'prism_bridge.dart';
 import 'theme.dart';
 
 /// Rounded surface with a hairline border: the building block of every page.
@@ -535,31 +537,34 @@ class PageHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context);
+    final m = Mimo.of(context);
+    // The title is the first thing on every page, so it is also the first
+    // piece of prism typography: iOS's page title. Only the text sits under
+    // the bridge: prism's theme also sets an icon theme, and the actions are
+    // still Material icons that answer to the page's own.
     return Padding(
       padding: padding,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: t.textTheme.headlineMedium?.copyWith(fontSize: 28),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
+            child: PrismBridge(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    subtitle!,
-                    style: TextStyle(
-                      color: Mimo.of(context).muted,
-                      fontSize: 13,
-                    ),
+                    title,
+                    style: prism.AppTextStyle.pageTitle.of(context),
                   ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      style: TextStyle(color: m.muted, fontSize: 13),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           ...actions,

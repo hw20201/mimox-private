@@ -20,6 +20,7 @@ import 'ui/compact_home.dart';
 import 'ui/desktop_frame.dart';
 import 'ui/shell.dart';
 import 'ui/palettes.dart';
+import 'ui/prism_l10n.dart';
 import 'ui/theme.dart';
 
 /// Kept alive for the whole run: restores the system proxy when the window
@@ -98,6 +99,14 @@ class MimoXApp extends ConsumerWidget {
           key: ValueKey(lang),
           title: 'MimoX',
           locale: Locale(lang),
+          // prism_ui's own component text (search fields, menus, selection
+          // handles); the Material defaults stay for everything still on
+          // Material.
+          localizationsDelegates: const [
+            DefaultMaterialLocalizations.delegate,
+            DefaultWidgetsLocalizations.delegate,
+            MimoUiLocalizationsDelegate(),
+          ],
           debugShowCheckedModeBanner: false,
           // Earth mode: every page in the globe's space colours (dark), so
           // the pages behind it match; standard and advanced follow the
