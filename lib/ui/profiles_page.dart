@@ -25,6 +25,7 @@ import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
+import 'prism_menu.dart';
 
 /// docs/M3.2.md R6 + docs/M3.3.md R5/R6: three parts — ① 节点库, ② 自建节点
 /// (each usable on its own), ③ 订阅. Tap a card to switch to it; expand it to
@@ -287,17 +288,22 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                     ),
                   ),
                   if (whole) Tag(tr('当前')),
-                  PopupMenuButton<String>(
+                  PrismMenuButton(
+                    tooltip: tr('更多'),
                     icon: Icon(Icons.more_vert_rounded, color: m.muted),
-                    onSelected: (v) => switch (v) {
-                      'pick' => push(context, const PickNodesPage()),
-                      'rules' => push(context, BorrowPage(profileId: lib.id)),
-                      _ => push(context, NodesPage(profileId: lib.id)),
-                    },
-                    itemBuilder: (_) => [
-                      PopupMenuItem(value: 'pick', child: Text(tr('挑选节点'))),
-                      PopupMenuItem(value: 'rules', child: Text(tr('规则来源'))),
-                      PopupMenuItem(value: 'nodes', child: Text(tr('全部自建节点'))),
+                    items: () => [
+                      prism.PopupMenuItem(
+                        label: tr('挑选节点'),
+                        onPressed: () => push(context, const PickNodesPage()),
+                      ),
+                      prism.PopupMenuItem(
+                        label: tr('规则来源'),
+                        onPressed: () => push(context, BorrowPage(profileId: lib.id)),
+                      ),
+                      prism.PopupMenuItem(
+                        label: tr('全部自建节点'),
+                        onPressed: () => push(context, NodesPage(profileId: lib.id)),
+                      ),
                     ],
                   ),
                 ],
@@ -735,6 +741,48 @@ class _NodeList extends StatelessWidget {
     final m = Mimo.of(context);
     final active = n.id == activeId && activeId != null;
     final inLib = inLibrary?.contains(n.id);
+    // The node row's menu, once per row: the menu items only pick a value.
+        Future<void> pick(String v) async {
+                        switch (v) {
+                          case 'edit':
+                            if (n.mihomoSpec == null) {
+                              await push(context, NodePage(nodeId: n.id));
+                            } else {
+                              await push(context, NodeFormPage(nodeId: n.id));
+                              await s.change(() async {});
+                            }
+                          case 'detail':
+                            await push(context, NodePage(nodeId: n.id));
+                          case 'lib':
+                            await s.addLibraryPick(n.id);
+                            if (context.mounted) {
+                              snack(
+                                context,
+                                tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]),
+                              );
+                            }
+                          case 'remove':
+                            onRemove?.call(n);
+                          case 'unlib':
+                            await s.removeLibraryPick(n.id);
+                            if (context.mounted) {
+                              snack(
+                                context,
+                                tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]),
+                              );
+                            }
+                          case 'delete':
+                            if (await confirm(
+                              context,
+                              tr('删除「{0}」？', [n.remark ?? n.upstreamName]),
+                              tr('这个自建节点会被删除。'),
+                              ok: tr('删除'),
+                              danger: true,
+                            )) {
+                              await s.editNodes(() => s.repo.deleteNodes([n.id]));
+                            }
+                        }
+                      }
     return Material(
       color: active
           ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.12)
@@ -783,61 +831,21 @@ class _NodeList extends StatelessWidget {
               const SizedBox(width: 4),
               Tag(tr('已移除'), color: m.muted),
             ],
-            PopupMenuButton<String>(
+            PrismMenuButton(
+              tooltip: tr('更多'),
               icon: Icon(Icons.more_vert_rounded, color: m.muted, size: 20),
-              onSelected: (v) async {
-                switch (v) {
-                  case 'edit':
-                    if (n.mihomoSpec == null) {
-                      await push(context, NodePage(nodeId: n.id));
-                    } else {
-                      await push(context, NodeFormPage(nodeId: n.id));
-                      await s.change(() async {});
-                    }
-                  case 'detail':
-                    await push(context, NodePage(nodeId: n.id));
-                  case 'lib':
-                    await s.addLibraryPick(n.id);
-                    if (context.mounted) {
-                      snack(
-                        context,
-                        tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]),
-                      );
-                    }
-                  case 'remove':
-                    onRemove?.call(n);
-                  case 'unlib':
-                    await s.removeLibraryPick(n.id);
-                    if (context.mounted) {
-                      snack(
-                        context,
-                        tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]),
-                      );
-                    }
-                  case 'delete':
-                    if (await confirm(
-                      context,
-                      tr('删除「{0}」？', [n.remark ?? n.upstreamName]),
-                      tr('这个自建节点会被删除。'),
-                      ok: tr('删除'),
-                      danger: true,
-                    )) {
-                      await s.editNodes(() => s.repo.deleteNodes([n.id]));
-                    }
-                }
-              },
-              itemBuilder: (_) => [
+              items: () => [
                 if (n.mihomoSpec != null)
-                  PopupMenuItem(value: 'edit', child: Text(tr('修改参数'))),
-                PopupMenuItem(value: 'detail', child: Text(tr('详情'))),
+                  prism.PopupMenuItem(label: tr('修改参数'), onPressed: () => pick('edit')),
+                prism.PopupMenuItem(label: tr('详情'), onPressed: () => pick('detail')),
                 if (list != 'lib' && inLib == false)
-                  PopupMenuItem(value: 'lib', child: Text(tr('加入节点库'))),
+                  prism.PopupMenuItem(label: tr('加入节点库'), onPressed: () => pick('lib')),
                 if (list != 'lib' && inLib == true)
-                  PopupMenuItem(value: 'unlib', child: Text(tr('移出节点库'))),
+                  prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('unlib')),
                 if (onRemove != null)
-                  PopupMenuItem(value: 'remove', child: Text(tr('移出节点库'))),
+                  prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('remove')),
                 if (list == 'own')
-                  PopupMenuItem(value: 'delete', child: Text(tr('删除'))),
+                  prism.PopupMenuItem(label: tr('删除'), danger: true, onPressed: () => pick('delete')),
               ],
             ),
           ],
@@ -1154,24 +1162,43 @@ class _SubscriptionCard extends StatelessWidget {
                     onPressed: s.busy ? null : () => _update(context),
                     icon: Icon(Icons.refresh_rounded, color: m.muted, size: 20),
                   ),
-                PopupMenuButton<String>(
+                PrismMenuButton(
+                  tooltip: tr('更多'),
                   icon: Icon(Icons.more_vert_rounded, color: m.muted),
-                  onSelected: (v) => _menu(context, v),
-                  itemBuilder: (_) => [
-                    PopupMenuItem(value: 'nodes', child: Text(tr('节点'))),
+                  items: () => [
+                    prism.PopupMenuItem(
+                      label: tr('节点'),
+                      onPressed: () => _menu(context, 'nodes'),
+                    ),
                     if (pureNode)
-                      PopupMenuItem(value: 'rules', child: Text(tr('规则来源'))),
-                    PopupMenuItem(
-                      value: 'compose',
-                      child: Text(tr('加入其他来源的节点')),
+                      prism.PopupMenuItem(
+                        label: tr('规则来源'),
+                        onPressed: () => _menu(context, 'rules'),
+                      ),
+                    prism.PopupMenuItem(
+                      label: tr('加入其他来源的节点'),
+                      onPressed: () => _menu(context, 'compose'),
                     ),
                     if (local)
-                      PopupMenuItem(value: 'raw', child: Text(tr('编辑原文'))),
+                      prism.PopupMenuItem(
+                        label: tr('编辑原文'),
+                        onPressed: () => _menu(context, 'raw'),
+                      ),
                     if (!local)
-                      PopupMenuItem(value: 'edit', child: Text(tr('订阅设置'))),
+                      prism.PopupMenuItem(
+                        label: tr('订阅设置'),
+                        onPressed: () => _menu(context, 'edit'),
+                      ),
                     if (p.url != null)
-                      PopupMenuItem(value: 'copy', child: Text(tr('复制订阅地址'))),
-                    PopupMenuItem(value: 'delete', child: Text(tr('删除'))),
+                      prism.PopupMenuItem(
+                        label: tr('复制订阅地址'),
+                        onPressed: () => _menu(context, 'copy'),
+                      ),
+                    prism.PopupMenuItem(
+                      label: tr('删除'),
+                      danger: true,
+                      onPressed: () => _menu(context, 'delete'),
+                    ),
                   ],
                 ),
               ],

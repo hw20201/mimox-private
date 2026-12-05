@@ -1,6 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -12,6 +13,7 @@ import 'prism_bar.dart';
 import 'theme.dart';
 import 'segments.dart';
 import 'widgets.dart';
+import 'prism_menu.dart';
 
 /// 设置 → VPN (Android): the per-app proxy, the quick settings tile, boot
 /// connect and the VpnService options v2rayNG / NekoBox have.
@@ -331,16 +333,20 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
       appBar: mimoBar(context, tr('分应用代理'),
         actions: [
           if (_mode != AppMode.all)
-            PopupMenuButton<String>(
-              onSelected: _menu,
-              itemBuilder: (_) => [
-                PopupMenuItem(value: 'cn', child: Text(tr('选中国内应用'))),
-                PopupMenuItem(value: 'all', child: Text(tr('全选（当前列表）'))),
-                PopupMenuItem(value: 'invert', child: Text(tr('反选（当前列表）'))),
-                PopupMenuItem(value: 'none', child: Text(tr('全部取消'))),
-                const PopupMenuDivider(),
-                PopupMenuItem(value: 'import', child: Text(tr('从剪贴板导入'))),
-                PopupMenuItem(value: 'export', child: Text(tr('导出到剪贴板'))),
+            PrismMenuButton(
+              tooltip: tr('更多'),
+              icon: const Icon(Icons.more_vert_rounded),
+              items: () => [
+                prism.PopupMenuItem(label: tr('选中国内应用'), onPressed: () => _menu('cn')),
+                prism.PopupMenuItem(label: tr('全选（当前列表）'), onPressed: () => _menu('all')),
+                prism.PopupMenuItem(label: tr('反选（当前列表）'), onPressed: () => _menu('invert')),
+                prism.PopupMenuItem(label: tr('全部取消'), onPressed: () => _menu('none')),
+                prism.PopupMenuItem(
+                  label: tr('从剪贴板导入'),
+                  section: prism.PopupMenuSection(),
+                  onPressed: () => _menu('import'),
+                ),
+                prism.PopupMenuItem(label: tr('导出到剪贴板'), onPressed: () => _menu('export')),
               ],
             ),
           TextButton(onPressed: _save, child: Text(tr('保存'))),

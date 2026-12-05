@@ -12,6 +12,7 @@ import 'common.dart';
 import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_menu.dart';
 import 'prism_tiles.dart';
 
 /// SPEC §3.8.2: where a pure-node source (the library, a Base64
@@ -296,29 +297,37 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
           if (entry?.userSet ?? false) tr('手动设置') else tr('自动'),
         ].where((e) => e.isNotEmpty).join(' · '),
       ),
-      trailing: PopupMenuButton<String>(
-        enabled: !s.busy,
-        onSelected: (v) async {
-          if (v == 'auto') return _run(() => s.resetBorrowEntry(p.id, name));
-          final mode = BorrowMode.parse(v);
-          if (mode != BorrowMode.pick) {
-            return _run(() => s.setBorrowEntry(p.id, name, mode));
+      trailing: PrismMenuButton(
+        tooltip: tr('规则来源'),
+        icon: const Icon(Icons.more_vert_rounded),
+        items: () {
+          Future<void> pick(String v) async {
+            if (v == 'auto') return _run(() => s.resetBorrowEntry(p.id, name));
+            final mode = BorrowMode.parse(v);
+            if (mode != BorrowMode.pick) {
+              return _run(() => s.setBorrowEntry(p.id, name, mode));
+            }
+            final ids = await _pickNodes(
+              context,
+              d.nodes,
+              entry?.nodeIds ?? const [],
+            );
+            if (ids != null) {
+              await _run(() => s.setBorrowEntry(p.id, name, mode, nodeIds: ids));
+            }
           }
-          final ids = await _pickNodes(
-            context,
-            d.nodes,
-            entry?.nodeIds ?? const [],
-          );
-          if (ids != null) {
-            await _run(() => s.setBorrowEntry(p.id, name, mode, nodeIds: ids));
-          }
+
+          return [
+            for (final m in BorrowMode.values)
+              if (hadNodes || m == BorrowMode.asIs || m == BorrowMode.followMain)
+                prism.PopupMenuItem(label: _modeLabel[m]!, onPressed: () => pick(m.id)),
+            prism.PopupMenuItem(
+              label: tr('恢复自动'),
+              section: prism.PopupMenuSection(),
+              onPressed: () => pick('auto'),
+            ),
+          ];
         },
-        itemBuilder: (_) => [
-          for (final m in BorrowMode.values)
-            if (hadNodes || m == BorrowMode.asIs || m == BorrowMode.followMain)
-              PopupMenuItem(value: m.id, child: Text(_modeLabel[m]!)),
-          PopupMenuItem(value: 'auto', child: Text(tr('恢复自动'))),
-        ],
       ),
     );
   }

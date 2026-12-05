@@ -13,6 +13,7 @@ import 'prism_bridge.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
+import 'prism_menu.dart';
 
 /// SPEC §7 代理: group cards with type badges, node grid, delay tests,
 /// pin / "恢复自动" for automatic groups, stale nodes greyed out.
@@ -157,29 +158,43 @@ class _Toolbar extends StatelessWidget {
       const SizedBox(width: 6),
       // Kept Material: prism's PopupAnchor opens a press-and-drag menu whose
       // route sits above PrismBridge, so the prism theme would not reach it.
-      PopupMenuButton<String>(
+      PrismMenuButton(
         tooltip: tr('排序和筛选'),
         icon: Icon(
           Icons.filter_list_rounded,
           color: st.proxySort != 'default' || st.proxyHideTimeout || st.proxyShowHidden ? cs.primary : m.muted,
         ),
-        onSelected: (v) {
-          switch (v) {
-            case 'timeout':
-              st.proxyHideTimeout = !st.proxyHideTimeout;
-            case 'hidden':
-              st.proxyShowHidden = !st.proxyShowHidden;
-            default:
-              st.proxySort = v;
+        items: () {
+          void pick(String v) {
+            switch (v) {
+              case 'timeout':
+                st.proxyHideTimeout = !st.proxyHideTimeout;
+              case 'hidden':
+                st.proxyShowHidden = !st.proxyShowHidden;
+              default:
+                st.proxySort = v;
+            }
+            s.displayChanged();
           }
-          s.displayChanged();
+
+          return [
+            for (final e in sorts.entries)
+              prism.PopupMenuItem(label: e.value, checked: st.proxySort == e.key, onPressed: () => pick(e.key)),
+            prism.PopupMenuItem(
+              label: tr('不显示超时的节点'),
+              section: prism.PopupMenuSection(),
+              keepsOpen: true,
+              checked: st.proxyHideTimeout,
+              onPressed: () => pick('timeout'),
+            ),
+            prism.PopupMenuItem(
+              label: tr('显示已隐藏的节点'),
+              keepsOpen: true,
+              checked: st.proxyShowHidden,
+              onPressed: () => pick('hidden'),
+            ),
+          ];
         },
-        itemBuilder: (_) => [
-          for (final e in sorts.entries) CheckedPopupMenuItem(value: e.key, checked: st.proxySort == e.key, child: Text(e.value)),
-          const PopupMenuDivider(),
-          CheckedPopupMenuItem(value: 'timeout', checked: st.proxyHideTimeout, child: Text(tr('不显示超时的节点'))),
-          CheckedPopupMenuItem(value: 'hidden', checked: st.proxyShowHidden, child: Text(tr('显示已隐藏的节点'))),
-        ],
       ),
     ]);
   }

@@ -9,6 +9,7 @@ import '../domain/import_analyzer.dart' show redact;
 import 'common.dart';
 import 'prism_bar.dart';
 import '../l10n/l10n.dart';
+import 'prism_menu.dart';
 
 /// F-MON-3: live core log with level filter, search, pause; copying /
 /// exporting redacts credentials and query secrets.
@@ -91,20 +92,19 @@ class _LogsPageState extends ConsumerState<LogsPage> {
     return Scaffold(
       appBar: mimoBar(context, tr('日志'),
         actions: [
-          PopupMenuButton<String>(
+          PrismMenuButton(
             tooltip: tr('级别'),
             icon: const Icon(Icons.filter_list),
-            initialValue: s.settings.logLevel,
-            onSelected: (v) {
-              s.settings.logLevel = v;
-              _lines.clear();
-              _listen();
-              setState(() {});
-            },
-            itemBuilder: (_) => [
-              for (final l in const ['debug', 'info', 'warning', 'error'])
-                PopupMenuItem(value: l, child: Text(l)),
-            ],
+            items: () => choiceItems(
+              options: [for (final l in const ['debug', 'info', 'warning', 'error']) (l, l)],
+              value: s.settings.logLevel,
+              onSelected: (v) {
+                s.settings.logLevel = v;
+                _lines.clear();
+                _listen();
+                setState(() {});
+              },
+            ),
           ),
           IconButton(
             tooltip: _paused ? tr('继续') : tr('暂停'),

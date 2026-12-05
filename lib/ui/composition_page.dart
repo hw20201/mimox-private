@@ -10,6 +10,7 @@ import 'common.dart';
 import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_menu.dart';
 import 'prism_tiles.dart';
 
 /// F-PRO-9 + SPEC §3.4: nodes added to this profile's groups from the node
@@ -150,22 +151,24 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
                       ].join(' · '),
                     ),
                     // Kept Material: prism has no popup-menu equivalent that
-                    // is a drop-in for PopupMenuButton (its popup route also
-                    // sits above PrismBridge).
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (v) async {
-                        if (v == 'move') {
-                          final g = await _pickGroup(tr('改为加入哪个组？'));
-                          if (g != null) {
-                            await _change(() => s.repo.moveAddition(a.id, g));
-                          }
-                        } else {
-                          await _change(() => s.repo.removeAddition(a.id));
-                        }
-                      },
-                      itemBuilder: (_) => [
-                        PopupMenuItem(value: 'move', child: Text(tr('换一个组'))),
-                        PopupMenuItem(value: 'remove', child: Text(tr('移出'))),
+                    trailing: PrismMenuButton(
+                      tooltip: tr('更多'),
+                      icon: const Icon(Icons.more_vert_rounded),
+                      items: () => [
+                        prism.PopupMenuItem(
+                          label: tr('换一个组'),
+                          onPressed: () async {
+                            final g = await _pickGroup(tr('改为加入哪个组？'));
+                            if (g != null) {
+                              await _change(() => s.repo.moveAddition(a.id, g));
+                            }
+                          },
+                        ),
+                        prism.PopupMenuItem(
+                          label: tr('移出'),
+                          danger: true,
+                          onPressed: () => _change(() => s.repo.removeAddition(a.id)),
+                        ),
                       ],
                     ),
                   ),
