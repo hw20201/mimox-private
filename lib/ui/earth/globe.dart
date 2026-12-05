@@ -125,6 +125,10 @@ class _View extends ChangeNotifier {
   /// the atmosphere.
   double reveal = 0;
 
+  /// The shader fading in over the plain sphere, 0..1. The clock for [reveal]
+  /// only runs once this starts, so a late shader never lands mid-animation.
+  double appear = 0;
+
   /// Pinch zoom over the globe, 1 = the resting size.
   double zoom = 1;
   void tick() => notifyListeners();
@@ -197,7 +201,13 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
     _v.t += dt;
-    if (_v.reveal < 1) _v.reveal = math.min(1.0, _v.reveal + dt / 1.2);
+    if (_gpu != null) {
+      // The arrival starts when the earth can actually be drawn: while the
+      // shader loads only the sphere shows, and letting the clock run would
+      // make its first frame jump straight to a grown continent mask.
+      if (_v.appear < 1) _v.appear = math.min(1.0, _v.appear + dt / 0.18);
+      if (_v.reveal < 1) _v.reveal = math.min(1.0, _v.reveal + dt / 1.2);
+    }
     final a = _anim;
     if (a != null) {
       final p = math.min(1.0, a.p + dt / 0.9);
@@ -365,7 +375,14 @@ class _GlobePainter extends CustomPainter {
 
     final g = gpu;
     if (g != null) {
-      _earth(canvas, c, r, g, lon0, lat0, v.reveal);
+      final appear = v.appear;
+      if (appear < 1) {
+        // Cross-fade: the sphere is already on screen when the shader arrives.
+        _sphere(canvas, c, r);
+        _earth(canvas, c, r, g, lon0, lat0, v.reveal, alpha: appear);
+      } else {
+        _earth(canvas, c, r, g, lon0, lat0, v.reveal);
+      }
     } else if (loading) {
       // Loading: the sphere alone. A dot globe for a few frames and then the
       // real earth reads as a flash of the wrong globe.
@@ -386,17 +403,20 @@ class _GlobePainter extends CustomPainter {
     _Gpu g,
     double lon0,
     double lat0,
-    double t,
-  ) {
-    _shaderEarth(
-      canvas,
-      c,
-      r,
-      g,
-      lon0,
-      lat0,
-      Curves.easeInOutCubic.transform(t),
+    double t, {
+    double alpha = 1,
+  }) {
+    final reveal = Curves.easeInOutCubic.transform(t);
+    if (alpha >= 1) {
+      _shaderEarth(canvas, c, r, g, lon0, lat0, reveal);
+      return;
+    }
+    canvas.saveLayer(
+      Rect.fromCircle(center: c, radius: r * 1.12),
+      Paint()..color = Colors.white.withValues(alpha: alpha),
     );
+    _shaderEarth(canvas, c, r, g, lon0, lat0, reveal);
+    canvas.restore();
   }
 
   void _shaderEarth(
