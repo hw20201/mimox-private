@@ -346,7 +346,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                     obscureText: obscure,
                     decoration: prism.InputDecoration(
                       hintText: tr('密码 / 应用密码'),
-                      suffixIcon: IconButton(
+                      suffixIcon: prism.IconButton(
                         tooltip: obscure ? tr('显示') : tr('隐藏'),
                         icon: Icon(
                           obscure ? Icons.visibility : Icons.visibility_off,
@@ -538,7 +538,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
       body: AdaptiveListView(
         children: [
           if (_busy) ...[
-            const LinearProgressIndicator(),
+            const prism.LinearProgressIndicator(),
             if (_busyText != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -552,7 +552,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
             child: Text(tr('本地备份'), style: tt.titleSmall),
           ),
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.upload_file),
             title: Text(tr('导出备份')),
             subtitle: Text(tr('配置、节点、覆写、规则、订阅原文、规则集缓存和设置')),
@@ -564,7 +564,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             subtitle: Text(tr('支持加密（.mimoxbak）和未加密（.zip）的备份；可以在全新安装上恢复')),
             onTap: _busy ? null : _import,
           ),
-          const Divider(height: 24),
+          const prism.Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
             child: Text(tr('WebDAV 加密云同步'), style: tt.titleSmall),

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../core_bridge/tun_service.dart';
@@ -8,6 +9,7 @@ import '../data/db.dart';
 import '../l10n/l10n.dart';
 import 'card_panel.dart';
 import 'common.dart';
+import 'prism_tiles.dart';
 import 'program_picker.dart';
 import 'segments.dart';
 import 'theme.dart';
@@ -124,8 +126,11 @@ class TakeoverModes extends StatelessWidget {
             style: TextStyle(color: m.muted, fontSize: 11.5),
           ),
         ),
-        Builder(builder: (context) => TextButton.icon(
-          style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 8)),
+        Builder(builder: (context) => prism.TextButton.icon(
+          style: const prism.ButtonStyle(
+            visualDensity: prism.VisualDensity.compact,
+            padding: EdgeInsets.symmetric(horizontal: 8),
+          ),
           onPressed: () => showProgramRules(context, s),
           icon: const Icon(Icons.apps_rounded, size: 16),
           label: Text(tr('选择程序')),
@@ -218,14 +223,12 @@ extension on TakeoverModes {
       Builder(
         builder: (context) => Tooltip(
           message: tr('选择程序'),
-          child: Material(
-            color: track,
+          child: prism.PressRegion(
+            onTap: () => showProgramRules(context, s),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12), side: BorderSide(color: edge)),
-            child: InkWell(
-              customBorder: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-              onTap: () => showProgramRules(context, s),
-              child: SizedBox(width: 44, height: 36, child: Icon(Icons.apps_rounded, size: 18, color: m.muted)),
-            ),
+            fill: track,
+            overlay: prism.PressRegion.pressOverlay,
+            child: SizedBox(width: 44, height: 36, child: Icon(Icons.apps_rounded, size: 18, color: m.muted)),
           ),
         ),
       ),
@@ -310,10 +313,10 @@ Future<bool> ensureService(BuildContext context, AppState s) async {
 Future<bool> ensureNdis(BuildContext context, AppState s) async {
   if (await TunService.ndisInstalled()) return true;
   if (!context.mounted) return false;
-  final ok = await showDialog<bool>(
+  final ok = await prism.showFloatingDialog<bool>(
     context: context,
-    barrierDismissible: false,
-    builder: (_) => _NdisDialog(s: s),
+    dismissible: false,
+    child: _NdisDialog(s: s),
   );
   await s.refreshTunStatus();
   return ok == true && await TunService.ndisInstalled();
@@ -359,9 +362,13 @@ class _NdisDialogState extends State<_NdisDialog> {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final t = Theme.of(context);
-    return AlertDialog(
-      title: Text(tr('进程代理需要 Windows Packet Filter 驱动')),
-      content: ConstrainedBox(
+    return prism.AlertDialog(
+      title: tr('进程代理需要 Windows Packet Filter 驱动'),
+      actions: [
+        prism.TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: Text(tr('取消'))),
+        prism.FilledButton(onPressed: _busy ? null : _install, child: Text(_error == null ? tr('下载并安装') : tr('重试'))),
+      ],
+      child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(tr('进程代理用 Windows Packet Filter 驱动（ProxiFyre 也用它）接管选中的程序，不建虚拟网卡，其他程序照常直连。')),
@@ -372,7 +379,7 @@ class _NdisDialogState extends State<_NdisDialog> {
           ),
           if (_busy) ...[
             const SizedBox(height: 16),
-            LinearProgressIndicator(value: _progress == null || _progress! >= 1 ? null : _progress),
+            prism.LinearProgressIndicator(value: _progress == null || _progress! >= 1 ? null : _progress),
             const SizedBox(height: 6),
             Text(
               _progress == null
@@ -388,18 +395,17 @@ class _NdisDialogState extends State<_NdisDialog> {
             Text(_error!, style: TextStyle(color: t.colorScheme.error, fontSize: 12.5)),
             const SizedBox(height: 4),
             Text(tr('也可以自己下载安装：'), style: TextStyle(color: m.muted, fontSize: 12)),
-            TextButton(
-              style: TextButton.styleFrom(padding: EdgeInsets.zero, visualDensity: VisualDensity.compact),
+            prism.TextButton(
+              style: const prism.ButtonStyle(
+                padding: EdgeInsets.zero,
+                visualDensity: prism.VisualDensity.compact,
+              ),
               onPressed: () => Process.run('explorer', [TunService.ndisUrl]),
               child: Text(TunService.ndisUrl, style: const TextStyle(fontSize: 12)),
             ),
           ],
         ]),
       ),
-      actions: [
-        TextButton(onPressed: _busy ? null : () => Navigator.pop(context, false), child: Text(tr('取消'))),
-        FilledButton(onPressed: _busy ? null : _install, child: Text(_error == null ? tr('下载并安装') : tr('重试'))),
-      ],
     );
   }
 }
@@ -473,7 +479,7 @@ class _ProgramRulesPanelState extends State<ProgramRulesPanel> {
     final m = Mimo.of(context);
     final rules = _rules;
     final list = rules == null
-        ? const Center(child: CircularProgressIndicator())
+        ? const Center(child: prism.ActivityIndicator())
         : rules.isEmpty
             ? Center(
                 child: Padding(
@@ -495,13 +501,13 @@ class _ProgramRulesPanelState extends State<ProgramRulesPanel> {
                 children: [for (final r in rules) _RuleTile(s: s, r: r, onChanged: _changed, onEdit: () => _custom(r))],
               );
     final addButton = Builder(
-      builder: (from) => FilledButton.icon(
+      builder: (from) => prism.FilledButton.icon(
         onPressed: () => _add(from),
         icon: const Icon(Icons.add_rounded, size: 18),
         label: Text(tr('添加程序')),
       ),
     );
-    final customButton = TextButton.icon(
+    final customButton = prism.TextButton.icon(
       onPressed: () => _custom(),
       icon: const Icon(Icons.edit_note_rounded, size: 18),
       label: Text(tr('按名称或路径')),
@@ -520,7 +526,7 @@ class _ProgramRulesPanelState extends State<ProgramRulesPanel> {
         padding: const EdgeInsets.fromLTRB(22, 18, 12, 4),
         child: Row(children: [
           Expanded(child: Text(tr('选择程序'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-          IconButton(
+          prism.IconButton(
             tooltip: tr('关闭'),
             icon: const Icon(Icons.close_rounded),
             onPressed: () => Navigator.pop(context),
@@ -531,13 +537,13 @@ class _ProgramRulesPanelState extends State<ProgramRulesPanel> {
         padding: const EdgeInsets.fromLTRB(22, 0, 22, 10),
         child: Text(programRulesHint(s), style: TextStyle(color: m.muted, fontSize: 12.5)),
       ),
-      Divider(height: 1, color: m.border),
+      prism.Divider(height: 1, thickness: 1),
       Expanded(child: list),
-      Divider(height: 1, color: m.border),
+      prism.Divider(height: 1, thickness: 1),
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 16, 12),
         child: Row(children: [
-          TextButton(
+          prism.TextButton(
             onPressed: () {
               Navigator.pop(context);
               push(context, const TunPage());
@@ -582,9 +588,28 @@ class _RuleTile extends StatelessWidget {
     final folder = isFolderPattern(r.matchKind, r.pattern);
     final problem = s.tunProblems[r.id];
     final groups = [for (final g in s.groups) g.name];
+    Future<void> select(String v) async {
+      switch (v) {
+        case 'edit':
+          onEdit();
+          return;
+        case 'toggle':
+          await s.processRules.update(r.id, enabled: !r.enabled);
+        case 'children':
+          await s.processRules.update(r.id, children: !r.children);
+        case 'delete':
+          await s.processRules.delete(r.id);
+        case 'follow_rules' || 'direct' || 'reject':
+          await s.processRules.update(r.id, action: v);
+        default:
+          await s.processRules.update(r.id, action: 'force_group', targetProfileId: s.active?.id, targetGroup: v.substring(2));
+      }
+      await onChanged();
+    }
+
     return Opacity(
       opacity: r.enabled ? 1 : 0.5,
-      child: ListTile(
+      child: PrismTile(
         leading: Icon(folder ? Icons.folder_rounded : Icons.terminal_rounded, color: problem != null ? t.colorScheme.error : m.muted),
         title: Text(ruleTitle(r), maxLines: 1, overflow: TextOverflow.ellipsis),
         subtitle: Text(
@@ -598,61 +623,46 @@ class _RuleTile extends StatelessWidget {
           style: TextStyle(fontSize: 12, color: problem != null ? t.colorScheme.error : m.muted),
         ),
         onTap: onEdit,
-        trailing: PopupMenuButton<String>(
-          tooltip: tr('这个程序的流量'),
-          onSelected: (v) async {
-            switch (v) {
-              case 'edit':
-                onEdit();
-                return;
-              case 'toggle':
-                await s.processRules.update(r.id, enabled: !r.enabled);
-              case 'children':
-                await s.processRules.update(r.id, children: !r.children);
-              case 'delete':
-                await s.processRules.delete(r.id);
-              case 'follow_rules' || 'direct' || 'reject':
-                await s.processRules.update(r.id, action: v);
-              default:
-                await s.processRules.update(r.id, action: 'force_group', targetProfileId: s.active?.id, targetGroup: v.substring(2));
-            }
-            await onChanged();
-          },
-          itemBuilder: (_) => [
-            PopupMenuItem(value: 'follow_rules', child: Text(tr('按配置规则'))),
-            for (final g in groups) PopupMenuItem(value: 'g:$g', child: Text(tr('策略组「{0}」', [g]))),
-            PopupMenuItem(value: 'direct', child: Text(tr('直连'))),
-            PopupMenuItem(value: 'reject', child: Text(tr('拒绝'))),
-            const PopupMenuDivider(),
-            CheckedPopupMenuItem(
-              value: 'children',
-              checked: r.children,
-              child: Tooltip(
-                message: tr('它启动的程序也按这条规则走（启动器拉起游戏时有用）'),
-                child: Text(tr('包含子进程')),
+        trailing: prism.PopupAnchor(
+          targetBuilder: (open) => prism.PressRegion(
+            onTap: open,
+            shape: prism.AppShape.all(10),
+            overlay: prism.PressRegion.pressOverlay,
+            child: Container(
+              constraints: const BoxConstraints(maxWidth: 170),
+              padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
+              decoration: BoxDecoration(
+                color: t.colorScheme.primary.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(10),
               ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(
+                  child: Text(ruleActionLabel(r),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.colorScheme.primary)),
+                ),
+                Icon(Icons.expand_more_rounded, size: 16, color: t.colorScheme.primary),
+              ]),
             ),
-            PopupMenuItem(value: 'edit', child: Text(tr('编辑'))),
-            PopupMenuItem(value: 'toggle', child: Text(r.enabled ? tr('停用') : tr('启用'))),
-            PopupMenuItem(value: 'delete', child: Text(tr('删除'), style: TextStyle(color: t.colorScheme.error))),
-          ],
-          child: Container(
-            constraints: const BoxConstraints(maxWidth: 170),
-            padding: const EdgeInsets.fromLTRB(10, 6, 6, 6),
-            decoration: BoxDecoration(
-              color: t.colorScheme.primary.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Flexible(
-                child: Text(ruleActionLabel(r),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.colorScheme.primary)),
-              ),
-              Icon(Icons.expand_more_rounded, size: 16, color: t.colorScheme.primary),
-            ]),
           ),
+          popupBuilder: (_) => prism.PopupMenu(items: [
+            prism.PopupMenuItem(label: tr('按配置规则'), onPressed: () => select('follow_rules')),
+            for (final g in groups)
+              prism.PopupMenuItem(label: tr('策略组「{0}」', [g]), onPressed: () => select('g:$g')),
+            prism.PopupMenuItem(label: tr('直连'), onPressed: () => select('direct')),
+            prism.PopupMenuItem(label: tr('拒绝'), onPressed: () => select('reject')),
+            prism.PopupMenuItem(
+              label: tr('包含子进程'),
+              subtitle: tr('它启动的程序也按这条规则走（启动器拉起游戏时有用）'),
+              checked: r.children,
+              section: const prism.PopupMenuSection(),
+              onPressed: () => select('children'),
+            ),
+            prism.PopupMenuItem(label: tr('编辑'), onPressed: () => select('edit')),
+            prism.PopupMenuItem(label: r.enabled ? tr('停用') : tr('启用'), onPressed: () => select('toggle')),
+            prism.PopupMenuItem(label: tr('删除'), danger: true, onPressed: () => select('delete')),
+          ]),
         ),
       ),
     );

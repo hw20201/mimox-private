@@ -534,7 +534,7 @@ class _ErrorBanner extends StatelessWidget {
           Icon(Icons.error_outline_rounded, color: m.bad, size: 20),
           const SizedBox(width: 10),
           Expanded(
-            child: SelectableText(
+            child: prism.SelectableText(
               text,
               style: TextStyle(color: m.bad, fontSize: 13),
             ),

@@ -401,39 +401,38 @@ class _NodeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final g = s.primaryGroup;
-    return Material(
-      color: m.panelHigh,
+    final onTap = g == null ? null : () => _pickNode(context, s);
+    return prism.PressRegion(
+      onTap: onTap,
       shape: StadiumBorder(side: BorderSide(color: m.border)),
-      child: InkWell(
-        customBorder: const StadiumBorder(),
-        onTap: g == null ? null : () => _pickNode(context, s),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
-          child: Row(children: [
-            Expanded(
-              child: Text(
-                leaf ?? (s.running ? '-' : tr('连接后显示')),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
-              ),
+      fill: m.panelHigh,
+      overlay: onTap == null ? null : prism.PressRegion.pressOverlay,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 7, 8, 7),
+        child: Row(children: [
+          Expanded(
+            child: Text(
+              leaf ?? (s.running ? '-' : tr('连接后显示')),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
             ),
-            if (leaf != null) ...[
-              const SizedBox(width: 6),
-              DelayPill(s.delays[leaf], testing: s.testing.contains(leaf), onTap: () => s.testOne(leaf!)),
-            ],
-            Icon(Icons.unfold_more_rounded, size: 16, color: m.muted),
-          ]),
-        ),
+          ),
+          if (leaf != null) ...[
+            const SizedBox(width: 6),
+            DelayPill(s.delays[leaf], testing: s.testing.contains(leaf), onTap: () => s.testOne(leaf!)),
+          ],
+          Icon(Icons.unfold_more_rounded, size: 16, color: m.muted),
+        ]),
       ),
     );
   }
 }
 
 /// The exit group's nodes; tap one to use it.
-Future<void> _pickNode(BuildContext context, AppState s) => showDialog<void>(
+Future<void> _pickNode(BuildContext context, AppState s) => prism.showFloatingDialog<void>(
       context: context,
-      builder: (context) => Consumer(builder: (context, ref, _) {
+      child: Consumer(builder: (context, ref, _) {
         final s = ref.watch(appStateProvider);
         final g = s.primaryGroup;
         if (g == null) return const SizedBox.shrink();
@@ -441,46 +440,36 @@ Future<void> _pickNode(BuildContext context, AppState s) => showDialog<void>(
         final chain = s.chainOf(g.name);
         final cur = chain.isEmpty ? null : chain.last;
         final m = Mimo.of(context);
-        return Dialog(
-          insetPadding: const EdgeInsets.all(12),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420, maxHeight: 520),
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 8, 4),
-                child: Row(children: [
-                  Expanded(
-                    child: Text(g.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleMedium),
-                  ),
-                  prism.TextButton.icon(
-                    onPressed: () => s.testMany(leaves),
-                    icon: const Icon(Icons.bolt_rounded, size: 16),
-                    label: Text(tr('测速')),
-                  ),
-                ]),
-              ),
-              Flexible(
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
-                  itemCount: leaves.length,
-                  itemBuilder: (context, i) {
-                    final n = leaves[i];
-                    final sel = n == cur;
-                    return PrismTile(
-                      selected: sel,
-                      leading: Icon(sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, size: 18, color: sel ? Theme.of(context).colorScheme.primary : m.muted),
-                      title: Text(n, maxLines: 1, overflow: TextOverflow.ellipsis),
-                      trailing: DelayPill(s.delays[n], testing: s.testing.contains(n), onTap: () => s.testOne(n)),
-                      onTap: () async {
-                        await s.selectLeaf(n);
-                        if (context.mounted) Navigator.pop(context);
-                      },
-                    );
+        // The alert scrolls its body: the list needs a bounded box of its own.
+        final listH = (MediaQuery.sizeOf(context).height * 0.45).clamp(160.0, 360.0);
+        return prism.AlertDialog(
+          title: g.name,
+          trailing: prism.TextButton.icon(
+            onPressed: () => s.testMany(leaves),
+            icon: const Icon(Icons.bolt_rounded, size: 16),
+            label: Text(tr('测速')),
+          ),
+          child: SizedBox(
+            width: 260,
+            height: listH,
+            child: ListView.builder(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+              itemCount: leaves.length,
+              itemBuilder: (context, i) {
+                final n = leaves[i];
+                final sel = n == cur;
+                return PrismTile(
+                  selected: sel,
+                  leading: Icon(sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, size: 18, color: sel ? Theme.of(context).colorScheme.primary : m.muted),
+                  title: Text(n, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  trailing: DelayPill(s.delays[n], testing: s.testing.contains(n), onTap: () => s.testOne(n)),
+                  onTap: () async {
+                    await s.selectLeaf(n);
+                    if (context.mounted) Navigator.pop(context);
                   },
-                ),
-              ),
-            ]),
+                );
+              },
+            ),
           ),
         );
       }),

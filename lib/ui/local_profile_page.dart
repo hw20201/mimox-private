@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../data/custom_repo.dart';
@@ -82,17 +83,17 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
       child: Scaffold(
         appBar: mimoBar(context, tr('编辑「{0}」', [widget.profile.name]),
           actions: [
-            TextButton(
+            prism.TextButton(
               onPressed: _busy || _original == null ? null : _save,
               child: Text(tr('保存')),
             ),
           ],
         ),
         body: _original == null
-            ? const Center(child: CircularProgressIndicator())
+            ? const Center(child: prism.ActivityIndicator())
             : Column(
                 children: [
-                  if (_busy) const LinearProgressIndicator(),
+                  if (_busy) const prism.LinearProgressIndicator(),
                   if (_error != null)
                     MaterialBanner(
                       backgroundColor: Theme.of(context)
@@ -102,7 +103,7 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
                         tr('没有保存，原来的内容保持不变：\n{0}', [_error]),
                       ),
                       actions: [
-                        TextButton(
+                        prism.TextButton(
                           onPressed: () => setState(() => _error = null),
                           child: Text(tr('知道了')),
                         ),
@@ -111,7 +112,7 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
                   Expanded(
                     child: Padding(
                       padding: const EdgeInsets.all(8),
-                      child: TextField(
+                      child: prism.TextField(
                         controller: _ctl,
                         expands: true,
                         maxLines: null,
@@ -121,9 +122,7 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
                           fontFamily: 'monospace',
                           fontSize: 12.5,
                         ),
-                        decoration: const InputDecoration(
-                          border: OutlineInputBorder(),
-                        ),
+                        decoration: const prism.InputDecoration(),
                       ),
                     ),
                   ),

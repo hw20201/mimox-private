@@ -133,7 +133,7 @@ class DelayText extends StatelessWidget {
     if (testing) {
       return const SizedBox.square(
         dimension: 12,
-        child: CircularProgressIndicator(strokeWidth: 2),
+        child: prism.ActivityIndicator(size: 12),
       );
     }
     final v = ms;

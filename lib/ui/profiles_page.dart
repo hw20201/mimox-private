@@ -677,7 +677,11 @@ class _NodeList extends StatelessWidget {
     return Column(
       children: [
         for (final (i, n) in nodes.indexed) ...[
-          if (i > 0) Divider(height: 1, indent: 60, color: m.border),
+          if (i > 0)
+            const Padding(
+              padding: EdgeInsets.only(left: 60),
+              child: prism.Divider(height: 1, thickness: 1),
+            ),
           DragTarget<_Drag>(
             onWillAcceptWithDetails: (d) =>
                 d.data.list == list && d.data.node.id != n.id,
@@ -693,9 +697,9 @@ class _NodeList extends StatelessWidget {
               data: _Drag(n, list),
               onDragStarted: () => onDrag(_Drag(n, list)),
               onDragEnd: (_) => onDrag(null),
-              feedback: Material(
+              feedback: prism.Surface(
                 elevation: 10,
-                borderRadius: BorderRadius.circular(kRadiusSmall),
+                shape: prism.AppShape.all(kRadiusSmall),
                 color: m.panelHigh,
                 child: SizedBox(
                   width: 300,
@@ -783,77 +787,73 @@ class _NodeList extends StatelessWidget {
                             }
                         }
                       }
-    return Material(
-      color: active
-          ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.12)
-          : Colors.transparent,
-      child: PrismTile(
-        leading: IconBadge(
-          active ? Icons.radio_button_checked_rounded : Icons.dns_rounded,
-          size: 30,
+    return PrismTile(
+      selected: active,
+      leading: IconBadge(
+        active ? Icons.radio_button_checked_rounded : Icons.dns_rounded,
+        size: 30,
+        color: n.stale ? m.muted : null,
+      ),
+      title: Text(
+        n.remark ?? n.upstreamName,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
           color: n.stale ? m.muted : null,
         ),
-        title: Text(
-          n.remark ?? n.upstreamName,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-            color: n.stale ? m.muted : null,
-          ),
-        ),
-        subtitle: Text(
-          [
-            n.type,
-            _server(n),
-            if (n.userPatch != null) tr('已修改'),
-          ].where((x) => x.isNotEmpty).join(' · '),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            NodeTags(n),
-            if (list == 'own' && inLib == false) ...[
-              const SizedBox(width: 4),
-              Tag(tr('不在库中'), color: m.muted),
-            ],
-            if (list.startsWith('sub:') && inLib == true) ...[
-              const SizedBox(width: 4),
-              Icon(
-                Icons.inventory_2_rounded,
-                size: 15,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ],
-            if (n.stale) ...[
-              const SizedBox(width: 4),
-              Tag(tr('已移除'), color: m.muted),
-            ],
-            PrismMenuButton(
-              tooltip: tr('更多'),
-              icon: Icon(Icons.more_vert_rounded, color: m.muted, size: 20),
-              items: () => [
-                if (n.mihomoSpec != null)
-                  prism.PopupMenuItem(label: tr('修改参数'), onPressed: () => pick('edit')),
-                prism.PopupMenuItem(label: tr('详情'), onPressed: () => pick('detail')),
-                if (list != 'lib' && inLib == false)
-                  prism.PopupMenuItem(label: tr('加入节点库'), onPressed: () => pick('lib')),
-                if (list != 'lib' && inLib == true)
-                  prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('unlib')),
-                if (onRemove != null)
-                  prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('remove')),
-                if (list == 'own')
-                  prism.PopupMenuItem(label: tr('删除'), danger: true, onPressed: () => pick('delete')),
-              ],
+      ),
+      subtitle: Text(
+        [
+          n.type,
+          _server(n),
+          if (n.userPatch != null) tr('已修改'),
+        ].where((x) => x.isNotEmpty).join(' · '),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          NodeTags(n),
+          if (list == 'own' && inLib == false) ...[
+            const SizedBox(width: 4),
+            Tag(tr('不在库中'), color: m.muted),
+          ],
+          if (list.startsWith('sub:') && inLib == true) ...[
+            const SizedBox(width: 4),
+            Icon(
+              Icons.inventory_2_rounded,
+              size: 15,
+              color: Theme.of(context).colorScheme.primary,
             ),
           ],
-        ),
-        onTap: onTap == null
-            ? () => push(context, NodePage(nodeId: n.id))
-            : () => onTap!(n),
+          if (n.stale) ...[
+            const SizedBox(width: 4),
+            Tag(tr('已移除'), color: m.muted),
+          ],
+          PrismMenuButton(
+            tooltip: tr('更多'),
+            icon: Icon(Icons.more_vert_rounded, color: m.muted, size: 20),
+            items: () => [
+              if (n.mihomoSpec != null)
+                prism.PopupMenuItem(label: tr('修改参数'), onPressed: () => pick('edit')),
+              prism.PopupMenuItem(label: tr('详情'), onPressed: () => pick('detail')),
+              if (list != 'lib' && inLib == false)
+                prism.PopupMenuItem(label: tr('加入节点库'), onPressed: () => pick('lib')),
+              if (list != 'lib' && inLib == true)
+                prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('unlib')),
+              if (onRemove != null)
+                prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('remove')),
+              if (list == 'own')
+                prism.PopupMenuItem(label: tr('删除'), danger: true, onPressed: () => pick('delete')),
+            ],
+          ),
+        ],
       ),
+      onTap: onTap == null
+          ? () => push(context, NodePage(nodeId: n.id))
+          : () => onTap!(n),
     );
   }
 
@@ -956,9 +956,10 @@ class _ActiveBorder extends StatelessWidget {
         ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(onTap: onTap, child: child),
+      child: prism.PressRegion(
+        onTap: onTap,
+        overlay: prism.PressRegion.pressOverlay,
+        child: child,
       ),
     );
   }
@@ -1389,10 +1390,8 @@ Future<void> showSubscriptionSettings(
   var hours = ((p.updateIntervalMin ?? 1440) / 60).round();
   var viaProxy = p.useProxyUpdate;
   try {
-    final ok = await showModalBottomSheet<bool>(
+    final ok = await prism.showSheet<bool>(
       context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
       builder: (c) => StatefulBuilder(
       builder: (c, set) => Padding(
         padding: EdgeInsets.fromLTRB(

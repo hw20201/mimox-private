@@ -581,8 +581,9 @@ class _TopBar extends StatelessWidget {
             ],
           ),
         ),
-        InkWell(
-          borderRadius: BorderRadius.circular(10),
+        prism.PressRegion(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          overlay: prism.PressRegion.pressOverlay,
           onTap: () => showProfilePicker(context),
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
@@ -1216,29 +1217,27 @@ class _MiniHome extends StatelessWidget {
                   Center(child: _Orb(s: s, size: orb)),
                   const SizedBox(height: 12),
                   // The node: tap to pick another in its region.
-                  Material(
-                    color: Colors.white.withValues(alpha: 0.07),
+                  prism.PressRegion(
+                    onTap: onNode,
                     shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: 0.12))),
-                    child: InkWell(
-                      customBorder: const StadiumBorder(),
-                      onTap: onNode,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(5, 5, 10, 5),
-                        child: Row(
-                          children: [
-                            _CodeBadge(region?.code ?? '··', size: 26),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                leaf ?? (s.running ? '-' : tr('连接后显示')),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
-                              ),
+                    fill: Colors.white.withValues(alpha: 0.07),
+                    overlay: onNode == null ? null : prism.PressRegion.pressOverlay,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(5, 5, 10, 5),
+                      child: Row(
+                        children: [
+                          _CodeBadge(region?.code ?? '··', size: 26),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              leaf ?? (s.running ? '-' : tr('连接后显示')),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
                             ),
-                            if (onNode != null) Icon(Icons.unfold_more_rounded, size: 16, color: m.muted),
-                          ],
-                        ),
+                          ),
+                          if (onNode != null) Icon(Icons.unfold_more_rounded, size: 16, color: m.muted),
+                        ],
                       ),
                     ),
                   ),

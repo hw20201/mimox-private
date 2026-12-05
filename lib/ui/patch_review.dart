@@ -2,11 +2,13 @@ import 'dart:convert';
 
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../data/db.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 
 /// Upstream spec of every node the user edited in a profile, before an update.
@@ -79,15 +81,25 @@ Future<void> resolvePatchedNodes(
   }
   if (!context.mounted) return;
   final keep = {for (final e in edited) e.node.id};
-  final ok = await showDialog<bool>(
+  final ok = await prism.showFloatingDialog<bool>(
     context: context,
-    builder: (c) => StatefulBuilder(
+    child: StatefulBuilder(
       builder: (c, set) {
         final m = Mimo.of(c);
         final nConflicts = edited.where((e) => e.conflicts.isNotEmpty).length;
-        return AlertDialog(
-          title: Text(tr('保留你对节点的修改？')),
-          content: SizedBox(
+        return prism.AlertDialog(
+          title: tr('保留你对节点的修改？'),
+          actions: [
+            prism.TextButton(
+              onPressed: () => set(keep.clear),
+              child: Text(tr('全部用订阅的新值')),
+            ),
+            prism.FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: Text(tr('确定')),
+            ),
+          ],
+          child: SizedBox(
             width: 460,
             child: ListView(
               shrinkWrap: true,
@@ -105,11 +117,12 @@ Future<void> resolvePatchedNodes(
                 ),
                 const SizedBox(height: 8),
                 for (final e in edited)
-                  CheckboxListTile(
-                    contentPadding: EdgeInsets.zero,
-                    value: keep.contains(e.node.id),
-                    onChanged: (v) => set(
-                      () => v! ? keep.add(e.node.id) : keep.remove(e.node.id),
+                  PrismTile(
+                    trailing: prism.Checkbox(
+                      value: keep.contains(e.node.id),
+                      onChanged: (v) => set(
+                        () => v! ? keep.add(e.node.id) : keep.remove(e.node.id),
+                      ),
                     ),
                     title: Row(
                       children: [
@@ -139,20 +152,15 @@ Future<void> resolvePatchedNodes(
                             ].join('\n'),
                       style: const TextStyle(fontSize: 12),
                     ),
+                    onTap: () => set(
+                      () => keep.contains(e.node.id)
+                          ? keep.remove(e.node.id)
+                          : keep.add(e.node.id),
+                    ),
                   ),
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => set(keep.clear),
-              child: Text(tr('全部用订阅的新值')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(c, true),
-              child: Text(tr('确定')),
-            ),
-          ],
         );
       },
     ),

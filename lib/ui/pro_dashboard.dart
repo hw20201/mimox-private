@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../core_bridge/mihomo_api.dart';
@@ -196,7 +197,7 @@ class _ProDashboardState extends State<ProDashboard> {
       ],
       const SizedBox(height: 14),
       _Header(tr('流量最多的连接'),
-          action: TextButton(onPressed: () => push(context, const ConnectionsPage()), child: Text(tr('全部连接')))),
+          action: prism.TextButton(onPressed: () => push(context, const ConnectionsPage()), child: Text(tr('全部连接')))),
       Panel(
         padding: const EdgeInsets.symmetric(vertical: 6),
         child: top.isEmpty

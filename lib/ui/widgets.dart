@@ -52,9 +52,10 @@ class Panel extends StatelessWidget {
       ),
       child: Material(
         type: MaterialType.transparency,
-        child: InkWell(
-          borderRadius: r,
+        child: prism.PressRegion(
           onTap: onTap,
+          shape: RoundedRectangleBorder(borderRadius: r),
+          overlay: onTap == null ? null : prism.PressRegion.pressOverlay,
           child: Padding(padding: padding, child: child),
         ),
       ),
@@ -166,10 +167,7 @@ class DelayPill extends StatelessWidget {
     final m = Mimo.of(context);
     final c = m.delay(ms);
     final Widget label = testing
-        ? SizedBox.square(
-            dimension: 10,
-            child: CircularProgressIndicator(strokeWidth: 1.6, color: m.muted),
-          )
+        ? prism.ActivityIndicator(size: 10, color: m.muted)
         : ms == null
         ? Icon(Icons.bolt, size: 13, color: m.muted)
         : Text(
@@ -181,9 +179,10 @@ class DelayPill extends StatelessWidget {
               height: 1.1,
             ),
           );
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
+    return prism.PressRegion(
       onTap: onTap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      overlay: onTap == null ? null : prism.PressRegion.pressOverlay,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
         decoration: BoxDecoration(
@@ -282,8 +281,12 @@ class _PowerOrbState extends State<PowerOrb>
         type: MaterialType.transparency,
         shape: const CircleBorder(),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
+        child: prism.PressRegion(
           onTap: widget.onTap,
+          shape: const CircleBorder(),
+          overlay: widget.onTap == null
+              ? null
+              : prism.PressRegion.pressOverlay,
           child: Icon(
             Icons.power_settings_new_rounded,
             size: s * 0.3,

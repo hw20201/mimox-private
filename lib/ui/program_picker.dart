@@ -16,6 +16,7 @@ import 'card_panel.dart';
 import 'widgets.dart';
 import 'prism_bar.dart';
 import 'prism_bridge.dart';
+import 'prism_tiles.dart';
 
 /// One program chosen in the picker, as a rule pattern.
 class PickedProgram {
@@ -327,55 +328,66 @@ class _ActionSheetState extends State<_ActionSheet> {
   String _action = 'follow_rules';
   String? _group;
 
+  /// One choice row: prism has no radio, so the row carries the tick icon.
+  Widget _choice(String value, String title, [String? subtitle]) {
+    final m = Mimo.of(context);
+    final on = _action == value;
+    return PrismTile(
+      leading: Icon(
+        on ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+        color: on ? Theme.of(context).colorScheme.primary : m.muted,
+      ),
+      title: Text(title),
+      subtitle: subtitle == null ? null : Text(subtitle),
+      onTap: () => setState(() => _action = value),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final groups = [for (final g in widget.s.groups) g.name];
     final m = Mimo.of(context);
-    // The radio rows and the dropdown are Material widgets: prism's sheet
-    // does not bring a Material ancestor of its own.
+    // The group dropdown is still a Material widget: prism's sheet does not
+    // bring a Material ancestor of its own.
     return Material(
       type: MaterialType.transparency,
       child: SafeArea(
       child: Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
         child: SingleChildScrollView(
-          child: RadioGroup<String>(
-            groupValue: _action,
-            onChanged: (v) => setState(() => _action = v ?? _action),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(tr('这 {0} 个程序的流量', [widget.count]), style: Theme.of(context).textTheme.titleMedium),
+            ),
+            _choice('follow_rules', tr('按配置规则'), tr('和浏览器一样按当前配置的规则分流')),
+            _choice('force_group', tr('走指定的策略组'), tr('例如游戏总是走「游戏」组')),
+            if (_action == 'force_group')
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                child: Text(tr('这 {0} 个程序的流量', [widget.count]), style: Theme.of(context).textTheme.titleMedium),
+                child: groups.isEmpty
+                    ? Text(tr('连接后才能选择策略组；也可以先选「按配置规则」，以后再改'), style: TextStyle(color: m.muted))
+                    : MimoDropdownField<String>(
+                        initialValue: _group,
+                        decoration: InputDecoration(labelText: tr('策略组（属于当前配置「{0}」）', [widget.s.active?.name ?? ''])),
+                        items: [for (final g in groups) DropdownMenuItem(value: g, child: Text(g))],
+                        onChanged: (v) => setState(() => _group = v),
+                      ),
               ),
-              RadioListTile(value: 'follow_rules', title: Text(tr('按配置规则')), subtitle: Text(tr('和浏览器一样按当前配置的规则分流'))),
-              RadioListTile(value: 'force_group', title: Text(tr('走指定的策略组')), subtitle: Text(tr('例如游戏总是走「游戏」组'))),
-              if (_action == 'force_group')
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-                  child: groups.isEmpty
-                      ? Text(tr('连接后才能选择策略组；也可以先选「按配置规则」，以后再改'), style: TextStyle(color: m.muted))
-                      : MimoDropdownField<String>(
-                          initialValue: _group,
-                          decoration: InputDecoration(labelText: tr('策略组（属于当前配置「{0}」）', [widget.s.active?.name ?? ''])),
-                          items: [for (final g in groups) DropdownMenuItem(value: g, child: Text(g))],
-                          onChanged: (v) => setState(() => _group = v),
-                        ),
-                ),
-              RadioListTile(value: 'direct', title: Text(tr('直连'))),
-              RadioListTile(value: 'reject', title: Text(tr('拒绝')), subtitle: Text(tr('这些程序不能联网'))),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
-                child: prism.FilledButton(
-                  onPressed: _action == 'force_group' && _group == null
-                      ? null
-                      : () => Navigator.pop(context, (action: _action, group: _group)),
-                  child: Text(tr('添加 {0} 条规则', [widget.count])),
-                ),
+            _choice('direct', tr('直连')),
+            _choice('reject', tr('拒绝'), tr('这些程序不能联网')),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
+              child: prism.FilledButton(
+                onPressed: _action == 'force_group' && _group == null
+                    ? null
+                    : () => Navigator.pop(context, (action: _action, group: _group)),
+                child: Text(tr('添加 {0} 条规则', [widget.count])),
               ),
-            ]),
-          ),
+            ),
+          ]),
         ),
       ),
-    ));
+      ));
   }
 }

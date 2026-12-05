@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -67,7 +68,7 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
         padding: const EdgeInsets.fromLTRB(20, 16, 10, 4),
         child: Row(children: [
           Expanded(child: Text(tr('切换配置'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-          IconButton(tooltip: tr('关闭'), icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(context)),
+          prism.IconButton(tooltip: tr('关闭'), icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(context)),
         ]),
       ),
       Flexible(
@@ -112,11 +113,11 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
           },
         ),
       ),
-      Divider(height: 1, color: m.border),
+      const prism.Divider(height: 1, thickness: 1),
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 16, 12),
         child: Row(children: [
-          TextButton(
+          prism.TextButton(
             onPressed: () {
               Navigator.pop(context);
               push(context, const ProfilesPageRoute());
@@ -124,7 +125,7 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
             child: Text(tr('管理配置')),
           ),
           const Spacer(),
-          FilledButton.icon(
+          prism.FilledButton.icon(
             onPressed: () {
               Navigator.pop(context);
               push(context, const ImportPage());

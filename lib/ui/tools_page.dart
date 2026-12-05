@@ -168,7 +168,7 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
         builder: (context, snap) {
           final y = snap.data;
           if (snap.connectionState != ConnectionState.done && y == null) {
-            return const Center(child: CircularProgressIndicator());
+            return const Center(child: prism.ActivityIndicator());
           }
           if (y == null) {
             return Empty(Icons.description_outlined, tr('还没有成功生效过的配置'));
@@ -273,7 +273,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
               title: Text(tr('导出诊断包（.zip）')),
               subtitle: Text(tr('包含脱敏后的生效配置、日志、生效记录和设备信息')),
               trailing: _exporting
-                  ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                  ? const SizedBox(width: 20, height: 20, child: prism.ActivityIndicator(size: 20))
                   : const Icon(Icons.download_rounded),
               onTap: _exporting ? null : _exportBundle,
             ),

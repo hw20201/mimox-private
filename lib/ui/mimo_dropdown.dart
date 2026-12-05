@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'theme.dart';
 
@@ -134,8 +135,11 @@ class _MenuRoute<T> extends PopupRoute<_Pick<T>> {
                 ).animate(rowAnim),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
+                  child: prism.PressRegion(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    overlay: prism.PressRegion.pressOverlay,
                     onTap: it.enabled
                         ? () => Navigator.pop(context, _Pick<T>(it.value as T))
                         : null,
@@ -258,8 +262,11 @@ class _MimoDropdownState<T> extends State<MimoDropdown<T>> {
     final cur = widget.items.where((i) => i.value == widget.value).firstOrNull;
     return Opacity(
       opacity: enabled ? 1 : 0.5,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+      child: prism.PressRegion(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
+        overlay: prism.PressRegion.pressOverlay,
         onTap: enabled ? _tap : null,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
@@ -359,9 +366,12 @@ class _MimoDropdownFieldState<T> extends State<MimoDropdownField<T>> {
     final cs = Theme.of(context).colorScheme;
     final cur = widget.items.where((i) => i.value == _value).firstOrNull;
     final enabled = widget.onChanged != null;
-    return InkWell(
+    return prism.PressRegion(
       onTap: enabled ? _tap : null,
-      borderRadius: BorderRadius.circular(12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      overlay: prism.PressRegion.pressOverlay,
       child: InputDecorator(
         decoration: widget.decoration.copyWith(
           enabled: enabled,

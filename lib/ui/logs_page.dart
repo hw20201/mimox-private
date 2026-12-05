@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../core_bridge/mihomo_api.dart';
@@ -106,17 +107,17 @@ class _LogsPageState extends ConsumerState<LogsPage> {
               },
             ),
           ),
-          IconButton(
+          prism.IconButton(
             tooltip: _paused ? tr('继续') : tr('暂停'),
             icon: Icon(_paused ? Icons.play_arrow : Icons.pause),
             onPressed: () => setState(() => _paused = !_paused),
           ),
-          IconButton(
+          prism.IconButton(
             tooltip: tr('清空'),
             icon: const Icon(Icons.delete_sweep_outlined),
             onPressed: () => setState(_lines.clear),
           ),
-          IconButton(
+          prism.IconButton(
             tooltip: tr('复制（已脱敏）'),
             icon: const Icon(Icons.copy),
             onPressed: _lines.isEmpty
@@ -131,8 +132,8 @@ class _LogsPageState extends ConsumerState<LogsPage> {
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: TextField(
-                    decoration: InputDecoration(
+                  child: prism.TextField(
+                    decoration: prism.InputDecoration(
                       prefixIcon: const Icon(Icons.search),
                       hintText: tr('搜索 · 级别 {0}', [s.settings.logLevel]),
                       isDense: true,
