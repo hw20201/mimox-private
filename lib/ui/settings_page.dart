@@ -10,6 +10,8 @@ import 'common.dart';
 import 'advanced_settings_page.dart';
 import 'palettes.dart';
 import 'mimo_dropdown.dart';
+import 'prism_bridge.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../app/desktop_shell.dart' show Autostart;
@@ -36,14 +38,15 @@ class SettingsPage extends ConsumerWidget {
 
     Widget icon(IconData i, [Color? c]) => IconBadge(i, size: 32, color: c);
 
-    return AdaptiveListView(
+    return PrismBridge(
+      child: AdaptiveListView(
       // The dock floats over the page: keep the last row above it.
       padding: EdgeInsets.only(top: 8, bottom: 24 + MediaQuery.paddingOf(context).bottom),
       children: [
         SettingsGroup(
           title: tr('界面'),
           children: [
-            ListTile(
+            PrismTile(
               leading: icon(Icons.tune_rounded),
               title: Text(tr('界面模式')),
               // The selector sits under the title so long translations still fit.
@@ -69,7 +72,7 @@ class SettingsPage extends ConsumerWidget {
                 ],
               ),
             ),
-            ListTile(
+            PrismTile(
               leading: icon(Icons.translate_rounded, Mimo.cyan),
               title: Text(tr('语言')),
               trailing: MimoDropdown<String>(
@@ -82,7 +85,7 @@ class SettingsPage extends ConsumerWidget {
                 onChanged: (v) => st.language = v!,
               ),
             ),
-            ListTile(
+            PrismTile(
               leading: icon(Icons.dark_mode_rounded, Mimo.indigo),
               title: Text(tr('主题')),
               subtitle: st.uiMode == UiMode.earth ? Text(tr('地球模式下所有页面使用太空深色')) : null,
@@ -105,7 +108,7 @@ class SettingsPage extends ConsumerWidget {
                 onChanged: (v) => st.themeMode = v!,
               ),
             ),
-            ListTile(
+            PrismTile(
               leading: icon(Icons.color_lens_rounded, Mimo.violet),
               title: Text(tr('配色')),
               trailing: MimoDropdown<String>(
@@ -136,8 +139,8 @@ class SettingsPage extends ConsumerWidget {
             ),
             // Material You: an Android feature, so only there.
             if (Platform.isAndroid)
-              SwitchListTile(
-                secondary: icon(Icons.palette_rounded, Mimo.pink),
+              PrismSwitchTile(
+                leading: icon(Icons.palette_rounded, Mimo.pink),
                 title: Text(tr('动态取色')),
                 subtitle: Text(tr('强调色跟随壁纸（Android 12+）')),
                 value: st.dynamicColor,
@@ -166,7 +169,7 @@ class SettingsPage extends ConsumerWidget {
                   style: TextStyle(color: Mimo.of(context).muted, fontSize: 12),
                 ),
               ),
-              ListTile(
+              PrismTile(
                 leading: icon(Icons.rule_folder_outlined),
                 title: Text(tr('程序与服务')),
                 subtitle: Text(takeoverSummary(s)),
@@ -179,8 +182,8 @@ class SettingsPage extends ConsumerWidget {
           SettingsGroup(
             title: tr('桌面'),
             children: [
-              SwitchListTile(
-                secondary: icon(Icons.minimize_rounded),
+              PrismSwitchTile(
+                leading: icon(Icons.minimize_rounded),
                 title: Text(tr('关闭窗口时留在托盘')),
                 subtitle: Text(tr('从托盘菜单「退出」才真正退出')),
                 value: st.closeToTray,
@@ -192,14 +195,14 @@ class SettingsPage extends ConsumerWidget {
         SettingsGroup(
           title: tr('订阅'),
           children: [
-            SwitchListTile(
-              secondary: icon(Icons.update_rounded),
+            PrismSwitchTile(
+              leading: icon(Icons.update_rounded),
               title: Text(tr('自动更新订阅')),
               subtitle: Text(tr('App 打开时按每个订阅的间隔检查；失败时保留旧数据')),
               value: st.autoUpdate,
               onChanged: (v) => st.autoUpdate = v,
             ),
-            ListTile(
+            PrismTile(
               leading: icon(Icons.edit_note_rounded),
               title: Text(tr('更新时我的节点修改')),
               subtitle: Text(tr('手动更新订阅后，对你改过的节点怎么处理；自动更新总是保留')),
@@ -218,7 +221,7 @@ class SettingsPage extends ConsumerWidget {
         SettingsGroup(
           title: tr('测速'),
           children: [
-            ListTile(
+            PrismTile(
               leading: icon(Icons.speed_rounded, Mimo.cyan),
               title: Text(tr('测速地址')),
               subtitle: Text(st.testUrl),
@@ -231,7 +234,7 @@ class SettingsPage extends ConsumerWidget {
                 if (v != null) st.testUrl = v;
               },
             ),
-            ListTile(
+            PrismTile(
               leading: icon(Icons.timer_rounded, Mimo.cyan),
               title: Text(tr('超时')),
               subtitle: Text('${st.testTimeoutMs} ms'),
@@ -250,7 +253,7 @@ class SettingsPage extends ConsumerWidget {
         SettingsGroup(
           title: tr('高级'),
           children: [
-            ListTile(
+            PrismTile(
               leading: icon(Icons.tune_rounded, Mimo.indigo),
               title: Text(tr('高级设置')),
               subtitle: Text(tr('端口与局域网、DNS、嗅探、连接、TUN、GEO 数据、日志等')),
@@ -262,7 +265,7 @@ class SettingsPage extends ConsumerWidget {
         SettingsGroup(
           title: tr('数据'),
           children: [
-            ListTile(
+            PrismTile(
               leading: icon(Icons.backup_rounded, Mimo.of(context).fair),
               title: Text(tr('备份与恢复')),
               subtitle: Text(tr('加密备份全部配置、节点、覆写和设置')),
@@ -276,7 +279,7 @@ class SettingsPage extends ConsumerWidget {
           children: [
             _CoreVersionTile(api: s.api),
             if (UpdateController.supported) UpdateTiles(s: s, icon: (i) => icon(i)),
-            ListTile(
+            PrismTile(
               leading: icon(Icons.public_rounded, Mimo.cyan),
               title: Text(tr('地球贴图')),
               subtitle: Text(
@@ -288,6 +291,7 @@ class SettingsPage extends ConsumerWidget {
           ],
         ),
       ],
+      ),
     );
   }
 }

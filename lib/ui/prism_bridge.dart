@@ -1,4 +1,6 @@
-import 'package:material_ui/material_ui.dart' hide Theme;
+import 'dart:io' show Platform;
+
+import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'theme.dart';
@@ -6,6 +8,10 @@ import 'theme.dart';
 /// Bridges MimoX's Material world into prism_ui while the UI migrates page by
 /// page: everything below gets prism's own theme, view scope and glass switch,
 /// so prism widgets can live inside the existing [MaterialApp].
+///
+/// The prism scheme is built from the same tokens as the Material one instead
+/// of a seed colour, so a prism widget dropped on a MimoX page does not look
+/// like it came from another app.
 class PrismBridge extends StatelessWidget {
   const PrismBridge({super.key, required this.child});
 
@@ -14,14 +20,43 @@ class PrismBridge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
+    final material = Theme.of(context);
+    final base = material.colorScheme;
     final size = MediaQuery.sizeOf(context);
-    final scheme = prism.ColorScheme.fromSeed(
-      seedColor: Mimo.violet,
+    final scheme = prism.ColorScheme(
       brightness: m.dark ? Brightness.dark : Brightness.light,
-      style: prism.ColorStyle.vivid,
+      primary: base.primary,
+      onPrimary: base.onPrimary,
+      primaryContainer: base.primaryContainer,
+      onPrimaryContainer: base.onPrimaryContainer,
+      secondary: base.secondary,
+      onSecondary: base.onSecondary,
+      secondaryContainer: base.secondaryContainer,
+      onSecondaryContainer: base.onSecondaryContainer,
+      error: m.bad,
+      onError: Colors.white,
+      surface: m.panel,
+      onSurface: base.onSurface,
+      onSurfaceVariant: m.muted,
+      surfaceContainerLowest: base.surfaceContainerLowest,
+      surfaceContainerLow: m.panel,
+      surfaceContainer: m.panel,
+      surfaceContainerHigh: m.panelHigh,
+      surfaceContainerHighest: base.surfaceContainerHighest,
+      outline: m.muted,
+      outlineVariant: m.border,
     );
     return prism.Theme(
-      data: prism.ThemeData(colorScheme: scheme),
+      data: prism.ThemeData(
+        colorScheme: scheme,
+        scaffoldBackgroundColor: material.scaffoldBackgroundColor,
+        // The same Windows font override the Material theme uses: Segoe's CJK
+        // fallback draws several Chinese characters with the wrong forms.
+        fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null,
+        fontFamilyFallback: Platform.isWindows
+            ? const ['Microsoft YaHei', 'Segoe UI', 'Segoe UI Emoji']
+            : null,
+      ),
       child: prism.ViewScope(
         size: size,
         isMobile: size.width < 600,
