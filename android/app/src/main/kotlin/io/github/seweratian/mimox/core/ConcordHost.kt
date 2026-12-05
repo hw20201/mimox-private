@@ -21,6 +21,9 @@ class ConcordRpcException(val code: Int, message: String, val data: JSONObject?)
 object ConcordHost {
     private const val REQ_ID = 2
 
+    /** Same number as [CoreProtocol.CONCORD_CONTROLLER_PORT], kept local to the RPC layer. */
+    private const val CONTROLLER_PORT = 9095
+
     @Volatile private var started = false
     @Volatile private var hostInstalled = false
     @Volatile private var initialized = false
@@ -142,6 +145,7 @@ object ConcordHost {
         mtu: Int,
         ipv6: Boolean,
         dns: List<String>,
+        secret: String,
     ): String? = try {
         ensureInit(home)
         Log.i("MimoXConcord", "bringUp: init done")
@@ -153,7 +157,14 @@ object ConcordHost {
                 .put("selection", JSONObject())
                 .put("options", JSONObject()),
         )
-        Log.i("MimoXConcord", "bringUp: profile applied")
+        // The UI speaks mihomo's Clash REST API: serve it from the core on loopback.
+        call(
+            "config.patch",
+            JSONObject()
+                .put("externalController", "127.0.0.1:$CONTROLLER_PORT")
+                .put("secret", secret),
+        )
+        Log.i("MimoXConcord", "bringUp: profile applied, controller on $CONTROLLER_PORT")
         val address = JSONArray().put("172.19.0.1/30").apply {
             if (ipv6) put("fdfe:dcba:9876::1/126")
         }

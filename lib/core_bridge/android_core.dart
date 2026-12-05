@@ -85,6 +85,12 @@ class AndroidCore extends CoreController {
   Future<ControllerEndpoint?> endpoint() async {
     if (!_running) return null;
     final m = await _method.invokeMapMethod<String, dynamic>('controller');
+    final secret = m?['secret'] as String? ?? '';
+    // The embedded core (Concord) serves mihomo's API on loopback; the Go core
+    // uses the app-private unix socket instead.
+    if (m?['mode'] == 'tcp') {
+      return TcpEndpoint(m?['host'] as String? ?? '127.0.0.1', m?['port'] as int? ?? 9095, secret);
+    }
     final path = m?['unixSocket'] as String?;
     return path == null ? null : UnixEndpoint(path);
   }

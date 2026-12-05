@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'backup_seal.dart';
+
 import 'android_core.dart';
 import 'desktop_core.dart';
 import 'mihomo_api.dart';
@@ -114,9 +116,20 @@ extension CoreScripts on CoreController {
   }
 
   /// Encrypts / decrypts a file with a passphrase (SPEC F-SET-8). Error text or null.
+  ///
+  /// Done in Dart with [BackupSeal] (the same format the Go core wrote), so it
+  /// works with any core, the embedded Concord one included.
   Future<String?> seal(String inPath, String outPath, String passphrase, {bool open = false}) async {
-    final r = await call({'method': open ? 'open' : 'seal', 'in': inPath, 'out': outPath, 'passphrase': passphrase});
-    return r['error'] as String?;
+    try {
+      final data = await File(inPath).readAsBytes();
+      final out = open ? BackupSeal.open(data, passphrase) : BackupSeal.seal(data, passphrase);
+      await File(outPath).writeAsBytes(out, flush: true);
+      return null;
+    } on FormatException catch (e) {
+      return e.message;
+    } catch (e) {
+      return '$e';
+    }
   }
 }
 

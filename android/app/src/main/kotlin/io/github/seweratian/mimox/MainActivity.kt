@@ -56,6 +56,7 @@ class MainActivity : FlutterActivity() {
                 "state" to d.getString(CoreProtocol.KEY_STATE),
                 "error" to d.getString(CoreProtocol.KEY_ERROR),
                 "secret" to d.getString(CoreProtocol.KEY_SECRET),
+                "controller" to d.getString(CoreProtocol.KEY_CONTROLLER),
             )
             stateSink?.success(lastState)
         }
@@ -270,6 +271,9 @@ class MainActivity : FlutterActivity() {
                 mapOf(
                     "unixSocket" to CoreProtocol.controllerSocket(this).absolutePath,
                     "secret" to lastState["secret"],
+                    "mode" to lastState["controller"],
+                    "host" to "127.0.0.1",
+                    "port" to CoreProtocol.CONCORD_CONTROLLER_PORT,
                 )
             )
             // Both write the YAML to run/candidate.yaml and return the core's error, or null.

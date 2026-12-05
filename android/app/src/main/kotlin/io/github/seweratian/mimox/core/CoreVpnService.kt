@@ -68,7 +68,15 @@ class CoreVpnService : VpnService() {
                 runCatching {
                     when (what) {
                         CoreProtocol.MSG_CALL ->
-                            if (callIn == null || callOut == null) "bad call" else NativeCore.nativeCall(callIn, callOut)
+                            if (callIn == null || callOut == null) {
+                                "bad call"
+                            } else if (concordRunning) {
+                                // Concord has no goja script engine and no seal tool: backups are
+                                // sealed in the app now, and offline delay tests need the Go core.
+                                "this core does not provide the tool (script, seal, offline delay)"
+                            } else {
+                                NativeCore.nativeCall(callIn, callOut)
+                            }
                         CoreProtocol.MSG_RPC ->
                             if (callIn == null || callOut == null) "bad rpc" else rpcCall(callIn, callOut)
                         CoreProtocol.MSG_VALIDATE ->
@@ -479,6 +487,8 @@ class CoreVpnService : VpnService() {
             }
             val handle = ConcordHost.adoptFd(fd) // consumes fd, even on refusal
             if (handle == 0L) return "Concord could not adopt the tun descriptor"
+            secret = randomSecret()
+            activeSecret = secret
             val err = ConcordHost.bringUp(
                 CoreProtocol.homeDir(this),
                 config,
@@ -486,6 +496,7 @@ class CoreVpnService : VpnService() {
                 mtu,
                 o.ipv6,
                 initialDns.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+                secret,
             )
             if (err != null) {
                 runCatching { ConcordHost.shutdown() }
@@ -766,6 +777,7 @@ class CoreVpnService : VpnService() {
             putString(CoreProtocol.KEY_STATE, state.name)
             putString(CoreProtocol.KEY_ERROR, lastError)
             putString(CoreProtocol.KEY_SECRET, secret)
+            putString(CoreProtocol.KEY_CONTROLLER, if (concordRunning) "tcp" else "unix")
         }
         try {
             client.send(Message.obtain(null, CoreProtocol.MSG_STATE).apply { this.data = data })

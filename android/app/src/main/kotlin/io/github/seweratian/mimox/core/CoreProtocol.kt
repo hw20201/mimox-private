@@ -52,6 +52,10 @@ object CoreProtocol {
     const val KEY_STATE = "state"           // State.name
     const val KEY_ERROR = "error"
     const val KEY_SECRET = "secret"
+    const val KEY_CONTROLLER = "controller" // "unix" (mihomo) or "tcp" (Concord)
+
+    /** Loopback port of the Clash-compatible controller when the embedded core serves it. */
+    const val CONCORD_CONTROLLER_PORT = 9095
     const val KEY_VERSION = "version"
 
     enum class State { IDLE, STARTING, RUNNING, STOPPING, ERROR }
