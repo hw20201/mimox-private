@@ -111,6 +111,9 @@ Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
 
 class _View extends ChangeNotifier {
   double lon = 110, lat = 18, t = 0;
+
+  /// Pinch zoom over the globe, 1 = the resting size.
+  double zoom = 1;
   void tick() => notifyListeners();
 }
 
@@ -119,6 +122,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
   late final Ticker _ticker;
   Duration _last = Duration.zero;
   bool _dragging = false;
+  double _zoomAtStart = 1;
   double _idleFor = 10; // seconds since the last interaction
   double _spinLon = 0; // inertia after a fling, degrees per second
   ({double lon, double lat, double fromLon, double fromLat, double p})? _anim;
@@ -203,7 +207,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
   }
 
   void _tap(Offset pos, Size size) {
-    final r = _radius(size);
+    final r = _radius(size) * _v.zoom;
     final c = size.center(Offset.zero);
     GlobePin? best;
     var bestD = 30.0;
@@ -225,24 +229,33 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
     return LayoutBuilder(
       builder: (context, c) {
         final size = Size(c.maxWidth, c.maxHeight);
+        // One gesture arena for both: a finger spins the globe, two pinch
+        // it a little closer (the sphere is capped, it never fills the
+        // window).
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: (d) => _tap(d.localPosition, size),
-          onPanStart: (_) {
+          onScaleStart: (_) {
             _dragging = true;
             _anim = null;
             _spinLon = 0;
+            _zoomAtStart = _v.zoom;
           },
-          onPanUpdate: (d) {
-            final k = 180 / (math.pi * _radius(size));
-            _v.lon -= d.delta.dx * k;
-            _v.lat = (_v.lat + d.delta.dy * k).clamp(-70.0, 70.0);
+          onScaleUpdate: (d) {
+            if (d.pointerCount > 1) {
+              _v.zoom = (_zoomAtStart * d.scale).clamp(1.0, 2.5);
+              return;
+            }
+            final k = 180 / (math.pi * _radius(size) * _v.zoom);
+            _v.lon -= d.focalPointDelta.dx * k;
+            _v.lat = (_v.lat + d.focalPointDelta.dy * k).clamp(-70.0, 70.0);
           },
-          onPanEnd: (d) {
+          onScaleEnd: (d) {
             _dragging = false;
             _idleFor = 0;
-            _spinLon =
-                d.velocity.pixelsPerSecond.dx * 180 / (math.pi * _radius(size));
+            _spinLon = d.velocity.pixelsPerSecond.dx *
+                180 /
+                (math.pi * _radius(size) * _v.zoom);
           },
           child: CustomPaint(
             size: size,
@@ -317,7 +330,7 @@ class _GlobePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final r = _radius(size);
+    final r = _radius(size) * v.zoom;
     final c = size.center(Offset.zero);
     final lon0 = v.lon, lat0 = v.lat;
 
