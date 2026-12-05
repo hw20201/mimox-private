@@ -77,6 +77,12 @@ abstract class CoreController {
   /// Returns the decoded response; `error` is set on failure.
   Future<Map<String, Object?>> call(Map<String, Object?> request);
 
+  /// JSON-RPC to an embedded core (Concord on Android). Returns the result
+  /// object, or `{'error': …}` when the call failed. Platforms whose core is a
+  /// separate process with its own controller answer through [endpoint] instead.
+  Future<Map<String, Object?>> rpc(String method, [Map<String, Object?> params = const {}]) async =>
+      {'error': 'rpc is not supported on this platform'};
+
   /// Null while the core is not running.
   Future<ControllerEndpoint?> endpoint();
 

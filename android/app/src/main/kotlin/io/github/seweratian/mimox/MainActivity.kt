@@ -276,6 +276,7 @@ class MainActivity : FlutterActivity() {
             "validate" -> coreRequest(CoreProtocol.MSG_VALIDATE, call, result)
             "reload" -> coreRequest(CoreProtocol.MSG_RELOAD, call, result)
             "call" -> toolsCall(call, result)
+            "rpc" -> coreRpc(call, result)
             "abi" -> result.success(android.os.Build.SUPPORTED_ABIS.firstOrNull())
             "setBootConnect" -> {
                 val f = CoreProtocol.bootFlag(this)
@@ -633,6 +634,48 @@ class MainActivity : FlutterActivity() {
             override fun notImplemented() = result.notImplemented()
         }
         val msg = Message.obtain(null, CoreProtocol.MSG_CALL).apply {
+            data = android.os.Bundle().apply {
+                putInt(CoreProtocol.KEY_REQ_ID, id)
+                putString(CoreProtocol.KEY_IN, inFile.absolutePath)
+                putString(CoreProtocol.KEY_OUT, outFile.absolutePath)
+            }
+            replyTo = incoming
+        }
+        try {
+            svc.send(msg)
+        } catch (e: android.os.RemoteException) {
+            pending.remove(id)?.success("core process is not reachable")
+        }
+    }
+
+    /** JSON-RPC to the embedded core: {method, params} -> result object (or {error}). */
+    private fun coreRpc(call: MethodCall, result: MethodChannel.Result) {
+        val svc = service
+        val request = call.argument<String>("request")
+        if (svc == null || request == null) {
+            result.error("core", if (svc == null) "core service not bound yet" else "request is empty", null)
+            return
+        }
+        val id = nextReqId++
+        val inFile = java.io.File(CoreProtocol.runDir(this), "rpc-$id.in.json")
+        val outFile = java.io.File(CoreProtocol.runDir(this), "rpc-$id.out.json")
+        inFile.writeText(request)
+        pending[id] = object : MethodChannel.Result {
+            override fun success(error: Any?) {
+                val text = runCatching { outFile.readText() }.getOrNull()
+                inFile.delete()
+                outFile.delete()
+                if (error == null && text != null) {
+                    result.success(text)
+                } else {
+                    result.error("core", (error as? String) ?: "no response", null)
+                }
+            }
+
+            override fun error(code: String, message: String?, details: Any?) = result.error(code, message, details)
+            override fun notImplemented() = result.notImplemented()
+        }
+        val msg = Message.obtain(null, CoreProtocol.MSG_RPC).apply {
             data = android.os.Bundle().apply {
                 putInt(CoreProtocol.KEY_REQ_ID, id)
                 putString(CoreProtocol.KEY_IN, inFile.absolutePath)

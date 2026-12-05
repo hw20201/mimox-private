@@ -64,6 +64,21 @@ class AndroidCore extends CoreController {
   }
 
   @override
+  Future<Map<String, Object?>> rpc(String method, [Map<String, Object?> params = const {}]) async {
+    try {
+      final text = await _method.invokeMethod<String>(
+        'rpc',
+        {'request': jsonEncode({'method': method, 'params': params})},
+      );
+      if (text == null) return {'error': 'no response'};
+      final decoded = jsonDecode(text);
+      return decoded is Map ? Map<String, Object?>.from(decoded) : {'result': decoded};
+    } on PlatformException catch (e) {
+      return {'error': e.message ?? e.code};
+    }
+  }
+
+  @override
   bool get isRunning => _running;
 
   @override

@@ -254,10 +254,7 @@ class ConfigApplier {
     var controller = false;
     while (left() > Duration.zero) {
       try {
-        if (!controller) {
-          await api.version().timeout(left());
-          controller = true;
-        }
+        if (!controller) controller = await _controllerUp(api, left());
         if (mixedPort != null) {
           final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
           s.destroy();
@@ -268,6 +265,21 @@ class ConfigApplier {
       }
     }
     return false;
+  }
+
+  /// The core answers: through mihomo's controller, or for an embedded core
+  /// (Concord) that has none, through the JSON-RPC handshake.
+  Future<bool> _controllerUp(MihomoApi api, Duration limit) async {
+    try {
+      await api.version().timeout(limit);
+      return true;
+    } catch (_) {
+      final r = await core.rpc('core.hello', {
+        'protocol': {'min': 1, 'max': 1},
+        'client': {'name': 'mimox', 'version': '1'},
+      }).timeout(limit);
+      return !r.containsKey('error');
+    }
   }
 
   /// The stored choice of each group as {group: member name}, for the

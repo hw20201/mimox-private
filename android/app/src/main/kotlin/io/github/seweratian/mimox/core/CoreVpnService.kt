@@ -69,14 +69,25 @@ class CoreVpnService : VpnService() {
                     when (what) {
                         CoreProtocol.MSG_CALL ->
                             if (callIn == null || callOut == null) "bad call" else NativeCore.nativeCall(callIn, callOut)
+                        CoreProtocol.MSG_RPC ->
+                            if (callIn == null || callOut == null) "bad rpc" else rpcCall(callIn, callOut)
                         CoreProtocol.MSG_VALIDATE ->
-                            NativeCore.nativeValidate(
-                                CoreProtocol.homeDir(this).absolutePath,
-                                candidate.absolutePath,
-                                xrayBinary(),
-                            )
+                            if (concordAvailable()) {
+                                ConcordHost.start(this)
+                                    ?: ConcordHost.validate(CoreProtocol.homeDir(this), candidate)
+                            } else {
+                                NativeCore.nativeValidate(
+                                    CoreProtocol.homeDir(this).absolutePath,
+                                    candidate.absolutePath,
+                                    xrayBinary(),
+                                )
+                            }
                         else -> if (!coreRunning) {
                             "core is not running"
+                        } else if (concordRunning) {
+                            ConcordHost.start(this)
+                                ?: ConcordHost.reload(CoreProtocol.homeDir(this), candidate)
+                                ?: run { candidate.copyTo(CoreProtocol.configFile(this), overwrite = true); null }
                         } else {
                             NativeCore.nativeReload(candidate.absolutePath)
                                 ?: run { candidate.copyTo(CoreProtocol.configFile(this), overwrite = true); null }
@@ -317,10 +328,11 @@ class CoreVpnService : VpnService() {
         setState(State.STARTING)
         worker.execute {
             if (coreRunning) {
-                NativeCore.nativeStop()
+                stopNativeCore()
                 coreRunning = false
             }
             val err = runCatching { startCore(o) }.getOrElse { it.message ?: it.toString() }
+            if (err != null) Log.w("MimoXCore", "start failed: $err")
             main.post {
                 if (seq != runSeq) return@post
                 if (err == null) {
@@ -337,6 +349,56 @@ class CoreVpnService : VpnService() {
     }
 
     @Volatile private var coreRunning = false
+
+    /** True once the Concord core took over this run's descriptor. */
+    @Volatile private var concordRunning = false
+
+    /** Stops whichever core is running. Runs on [worker]. */
+    private fun stopNativeCore() {
+        if (concordRunning) {
+            ConcordHost.shutdown()
+            concordRunning = false
+        } else {
+            NativeCore.nativeStop()
+        }
+    }
+
+    /** Closes every live connection after a network switch (SPEC F-RUN-9). */
+    private fun closeConnections() {
+        if (concordRunning) {
+            runCatching { ConcordHost.call("connection.close", org.json.JSONObject().put("all", true)) }
+        } else {
+            NativeCore.nativeCloseConnections()
+        }
+    }
+
+    /**
+     * One JSON-RPC exchange with the embedded core: [inPath] holds
+     * `{"method": …, "params": {…}}`, [outPath] receives the result or `{"error": …}`.
+     */
+    private fun rpcCall(inPath: String, outPath: String): String? = try {
+        val request = org.json.JSONObject(java.io.File(inPath).readText())
+        val method = request.optString("method")
+        if (method.isEmpty()) return "rpc: method is missing"
+        val params = request.optJSONObject("params") ?: org.json.JSONObject()
+        val hostErr = ConcordHost.start(this)
+        if (hostErr != null) hostErr else {
+            val result = ConcordHost.call(method, params)
+            java.io.File(outPath).writeText(result.toString())
+            null
+        }
+    } catch (e: Exception) {
+        runCatching {
+            java.io.File(outPath).writeText(
+                org.json.JSONObject().put("error", e.message ?: e.toString()).toString(),
+            )
+        }
+        null
+    }
+
+    /** libconcord.so is optional: builds without it keep running the Go core. */
+    private fun concordAvailable(): Boolean =
+        java.io.File(applicationInfo.nativeLibraryDir, "libconcord.so").exists()
 
     /** Runs on [worker]. Returns null on success or an error message. */
     private fun startCore(o: Options): String? {
@@ -406,7 +468,33 @@ class CoreVpnService : VpnService() {
 
         val pfd: ParcelFileDescriptor = builder.establish()
             ?: return "VPN permission was revoked or another VPN is always-on"
-        val fd = pfd.detachFd() // Go owns it from here on
+        val fd = pfd.detachFd() // the core owns it from here on
+
+        if (concordAvailable()) {
+            // Concord (Rust): the profile drives routing, the adopted descriptor is its tun.
+            val hostErr = ConcordHost.start(this)
+            if (hostErr != null) {
+                runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+                return hostErr
+            }
+            val handle = ConcordHost.adoptFd(fd) // consumes fd, even on refusal
+            if (handle == 0L) return "Concord could not adopt the tun descriptor"
+            val err = ConcordHost.bringUp(
+                CoreProtocol.homeDir(this),
+                config,
+                handle,
+                mtu,
+                o.ipv6,
+                initialDns.split(',').map { it.trim() }.filter { it.isNotEmpty() },
+            )
+            if (err != null) {
+                runCatching { ConcordHost.shutdown() }
+                return err
+            }
+            concordRunning = true
+            coreRunning = true
+            return null
+        }
 
         secret = randomSecret()
         activeSecret = secret
@@ -479,7 +567,7 @@ class CoreVpnService : VpnService() {
         unregisterNetworkCallback()
         worker.execute {
             if (coreRunning) {
-                NativeCore.nativeStop()
+                stopNativeCore()
                 coreRunning = false
             }
             main.post {
@@ -506,6 +594,28 @@ class CoreVpnService : VpnService() {
         }
     }
 
+    // --- Concord platform host callbacks (see cpp/concord_host.c) ---
+
+    /** UID owning a connection, for per-app rules and the connection list (Android 10+). */
+    fun ownerUid(protocol: Int, source: String, target: String): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
+        return runCatching {
+            getSystemService(ConnectivityManager::class.java)
+                .getConnectionOwnerUid(protocol, socketAddress(source), socketAddress(target))
+        }.getOrDefault(-1)
+    }
+
+    /** The one package of [uid], or "" when it is shared or unknown. */
+    fun packageForUid(uid: Int): String = runCatching {
+        packageManager.getPackagesForUid(uid)?.singleOrNull().orEmpty()
+    }.getOrDefault("")
+
+    private fun socketAddress(value: String): java.net.InetSocketAddress {
+        val i = value.lastIndexOf(':')
+        require(i > 0) { "Invalid socket address" }
+        return java.net.InetSocketAddress(value.substring(0, i).trim('[', ']'), value.substring(i + 1).toInt())
+    }
+
     /** SPEC F-RUN-10: the user revoked the VPN or another VPN took over. */
     override fun onRevoke() {
         stop("VPN was revoked by the system or another VPN app")
@@ -520,7 +630,7 @@ class CoreVpnService : VpnService() {
         main.removeCallbacks(trafficTick)
         unregisterNetworkCallback()
         if (coreRunning) {
-            worker.execute { NativeCore.nativeStop(); coreRunning = false }
+            worker.execute { stopNativeCore(); coreRunning = false }
         }
         worker.shutdown()
         super.onDestroy()
@@ -611,7 +721,7 @@ class CoreVpnService : VpnService() {
                     val nextDns = collectSystemDns(cm, next)
                     worker.execute {
                         pushSystemDns(nextDns)
-                        if (coreRunning) runCatching { NativeCore.nativeCloseConnections() }
+                        if (coreRunning) runCatching { closeConnections() }
                     }
                 }
             }
@@ -624,7 +734,7 @@ class CoreVpnService : VpnService() {
                 // SPEC F-RUN-9 / §6.1: sync underlying DNS and close stale connections when switching networks.
                 worker.execute {
                     if (dns.isNotEmpty()) pushSystemDns(dns)
-                    if (switched && coreRunning) runCatching { NativeCore.nativeCloseConnections() }
+                    if (switched && coreRunning) runCatching { closeConnections() }
                 }
             }
         }

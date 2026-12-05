@@ -41,6 +41,8 @@ object CoreProtocol {
     const val MSG_RELOAD = 21      // hot-reload run/candidate.yaml; on success it becomes config.yaml
     // Tools call (script override, backup seal/open): data = {req_id, in, out}; files in run/
     const val MSG_CALL = 22
+    // JSON-RPC to the embedded core (Concord): data = {req_id, in, out}; in = request, out = result
+    const val MSG_RPC = 23
     const val KEY_IN = "in"
     const val KEY_OUT = "out"
     const val REPLY_OFFSET = 100

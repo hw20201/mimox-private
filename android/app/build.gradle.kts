@@ -69,6 +69,16 @@ android {
             }
         }
     }
+
+    // JNI shim to libconcord.so (src/main/cpp/concord_host.c). The Rust core
+    // itself is a prebuilt library in jniLibs/<abi>/libconcord.so, dlopen()ed at
+    // runtime, so the app still builds when it is absent.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 }
 
 kotlin {
