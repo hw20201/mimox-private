@@ -79,6 +79,28 @@ class MainActivity : FlutterActivity() {
             lastState = mapOf("state" to CoreProtocol.State.IDLE.name, "error" to "core process exited")
             stateSink?.success(lastState)
         }
+
+        override fun onBindingDied(name: ComponentName?) {
+            // The system killed the :core process while we were bound: the binding is gone for
+            // good, so drop it and bind again (the service comes back with BIND_AUTO_CREATE).
+            service = null
+            coreBound = false
+            failPending("core process exited")
+            lastState = mapOf("state" to CoreProtocol.State.IDLE.name, "error" to "core process exited")
+            stateSink?.success(lastState)
+            main.postDelayed({
+                if (!isFinishing && !isDestroyed) bindCore()
+            }, REBIND_DELAY_MS)
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            // The service answered without a binder: nothing to talk to until it is restarted.
+            service = null
+            coreBound = false
+            failPending("core service unavailable")
+            lastState = mapOf("state" to CoreProtocol.State.IDLE.name, "error" to "core service unavailable")
+            stateSink?.success(lastState)
+        }
     }
 
     private fun failPending(reason: String) {
@@ -701,5 +723,8 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val REQ_VPN = 1001
         private const val REQ_NOTIFY = 1002
+
+        /** Wait before binding again after the :core process died, so a crash loop cannot spin. */
+        private const val REBIND_DELAY_MS = 1000L
     }
 }

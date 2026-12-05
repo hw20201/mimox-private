@@ -243,7 +243,16 @@ class CoreVpnService : VpnService() {
                     stopSelf()
                 }
             }
-            // Restarted by the system with a null intent: nothing to resume yet (M0).
+            // Always-on VPN: Android starts the service with a null intent instead of a UI start,
+            // so bring the tunnel back from the last saved options, like the tile and boot do.
+            null -> if (state == State.IDLE || state == State.ERROR) {
+                if (!CoreProtocol.configFile(this).exists()) {
+                    stopSelf()
+                } else {
+                    enterForeground()
+                    start(Options.load(this))
+                }
+            }
             else -> if (state == State.IDLE) stopSelf()
         }
         return START_NOT_STICKY
