@@ -354,6 +354,15 @@ ThemeData buildMimoTheme(Brightness b, {Color? accent, Palette? palette, bool sp
   );
 }
 
+/// The earth page's chrome theme, localized with [base]'s text geometry exactly
+/// like `Theme.of` does. An [AnimatedTheme] between a raw [buildMimoTheme] and a
+/// localized theme throws "Failed to interpolate TextStyles with different
+/// inherit values" on every switch between the home and another page.
+ThemeData earthChromeTheme(ThemeData base, {ScriptCategory? category}) => ThemeData.localize(
+  buildMimoTheme(Brightness.dark, space: true),
+  base.typography.geometryThemeFor(category ?? ScriptCategory.englishLike),
+);
+
 
 /// A new page rises a little and fades in over the old one, which dims and
 /// sinks back slightly; popping plays it backwards.

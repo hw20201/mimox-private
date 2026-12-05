@@ -374,12 +374,17 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     );
 
     // Animated, so entering or leaving Earth fades the chrome instead of snapping.
-    Widget themed(Widget w) => AnimatedTheme(
-      duration: const Duration(milliseconds: 320),
-      curve: Curves.easeOutCubic,
-      data: immersive ? buildMimoTheme(Brightness.dark, space: true) : Theme.of(context),
-      child: w,
-    );
+    Widget themed(Widget w) {
+      final base = Theme.of(context);
+      return AnimatedTheme(
+        duration: const Duration(milliseconds: 320),
+        curve: Curves.easeOutCubic,
+        data: immersive
+            ? earthChromeTheme(base, category: MaterialLocalizations.of(context).scriptCategory)
+            : base,
+        child: w,
+      );
+    }
 
     // One scaffold for every layout, the pages always in the same keyed slot:
     // turning the phone swaps the navigation around them without rebuilding
