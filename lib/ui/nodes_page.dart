@@ -12,6 +12,7 @@ import 'prism_tiles.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_bar.dart';
 
 /// The nodes of one profile (library or subscription): search, stale
 /// clean-up (F-PRX-11) and resolving "待确认" nodes (SPEC §3.5).
@@ -56,8 +57,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               n,
         ];
         return Scaffold(
-          appBar: AppBar(
-            title: Text(isLib ? tr('节点库') : tr('{0} 的节点', [p?.name ?? ''])),
+          appBar: mimoBar(context, isLib ? tr('节点库') : tr('{0} 的节点', [p?.name ?? '']),
             actions: [
               if (stale.isNotEmpty)
                 prism.TextButton(

@@ -9,6 +9,7 @@ import '../app/providers.dart';
 import '../domain/generator.dart' show DnsPreset, defaultDns, dnsPresetConfig;
 import '../domain/yaml_writer.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 
@@ -84,7 +85,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   Widget build(BuildContext context) {
     final st = ref.watch(settingsProvider);
     return Scaffold(
-      appBar: AppBar(title: Text(tr('DNS 与 TUN'))),
+      appBar: mimoBar(context, tr('DNS 与 TUN')),
       body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [

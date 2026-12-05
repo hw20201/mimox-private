@@ -10,6 +10,7 @@ import '../domain/node_builder.dart';
 import '../domain/openvpn.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'mimo_dropdown.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
@@ -722,7 +723,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     final problem = d.problem;
     final nets = netsOf(d.proto);
     return Scaffold(
-      appBar: AppBar(title: Text(tr('填写节点参数'))),
+      appBar: mimoBar(context, tr('填写节点参数')),
       body: AdaptiveListView(
         padding: const EdgeInsets.only(top: 8, bottom: 16),
         children: [

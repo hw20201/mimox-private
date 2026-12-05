@@ -7,6 +7,7 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import '../domain/overrides.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'tools_page.dart' show maskSecrets;
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
@@ -49,7 +50,7 @@ class _OverridesPageState extends ConsumerState<OverridesPage> {
     final items = _items;
     final names = {for (final p in s.profiles) p.id: p.name};
     return Scaffold(
-      appBar: AppBar(title: Text(tr('覆写'))),
+      appBar: mimoBar(context, tr('覆写')),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () async {
           await push(context, const OverrideEditPage());
@@ -319,8 +320,7 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
     final s = ref.watch(appStateProvider);
     final profiles = [for (final p in s.profiles) p];
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.existing == null ? tr('新建覆写') : tr('编辑覆写')),
+      appBar: mimoBar(context, widget.existing == null ? tr('新建覆写') : tr('编辑覆写'),
         actions: [
           if (widget.existing != null)
             IconButton(

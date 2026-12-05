@@ -8,6 +8,7 @@ import '../app/providers.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../core_bridge/tun_service.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'segments.dart';
 import 'theme.dart';
 import 'rules_page.dart';
@@ -118,8 +119,7 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
     final programs = TunService.supported && (s.tunStatus.running || s.tunStatus.proxify);
     if (!programs && _view != 'all') _view = 'all';
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('连接（{0}）', [_view == 'all' ? _conns.length : _svc.length])),
+      appBar: mimoBar(context, tr('连接（{0}）', [_view == 'all' ? _conns.length : _svc.length]),
         actions: [
           IconButton(
             tooltip: tr('全部关闭'),

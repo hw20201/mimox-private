@@ -16,6 +16,7 @@ import '../domain/member_ref.dart';
 import 'common.dart';
 import 'earth/earth_page.dart' show reloadGeoIpFromFile;
 import '../l10n/l10n.dart';
+import 'prism_bar.dart';
 import 'prism_tiles.dart';
 
 /// SPEC §2.5: effective rules (F-RUL-1), user rules (F-RUL-3), unreachable
@@ -141,8 +142,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
     return DefaultTabController(
       length: 3,
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(tr('规则')),
+        appBar: mimoBar(context, tr('规则'),
           bottom: TabBar(
             tabs: [
               Tab(text: tr('我的规则')),

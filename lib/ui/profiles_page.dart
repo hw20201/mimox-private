@@ -13,6 +13,7 @@ import 'borrow_page.dart';
 import 'composition_page.dart';
 import 'local_profile_page.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'import_page.dart';
 import 'node_builder_page.dart';
 import 'node_form.dart';
@@ -900,7 +901,7 @@ class ProfilesPageRoute extends StatelessWidget {
   const ProfilesPageRoute({super.key});
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(tr('配置'))),
+    appBar: mimoBar(context, tr('配置')),
     body: const ProfilesPage(),
   );
 }

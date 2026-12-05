@@ -8,6 +8,7 @@ import '../app/providers.dart';
 import '../app/settings.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'prism_tiles.dart';
 import 'dns_page.dart';
 import 'theme.dart';
@@ -421,8 +422,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
     Widget icon(IconData i, [Color? c]) => IconBadge(i, size: 32, color: c);
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('高级设置')),
+      appBar: mimoBar(context, tr('高级设置'),
         actions: [
           prism.TextButton(
             onPressed: () async {

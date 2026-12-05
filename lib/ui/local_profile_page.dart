@@ -5,6 +5,7 @@ import '../app/providers.dart';
 import '../data/custom_repo.dart';
 import '../data/db.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'profiles_page.dart' show showUpdateReport;
 import '../l10n/l10n.dart';
 
@@ -79,8 +80,7 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
         }
       },
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(tr('编辑「{0}」', [widget.profile.name])),
+        appBar: mimoBar(context, tr('编辑「{0}」', [widget.profile.name]),
           actions: [
             TextButton(
               onPressed: _busy || _original == null ? null : _save,

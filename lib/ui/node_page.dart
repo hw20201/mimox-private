@@ -19,6 +19,7 @@ import 'prism_tiles.dart';
 import 'widgets.dart' show EngineTag;
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_bar.dart';
 
 /// One node: remark, favourite, export (link / QR / YAML, F-PRX-8), edit.
 class NodePage extends ConsumerStatefulWidget {
@@ -55,7 +56,7 @@ class _NodePageState extends ConsumerState<NodePage> {
     final n = _n;
     if (n == null) {
       return Scaffold(
-        appBar: AppBar(),
+        appBar: mimoBar(context, ''),
         body: _loaded
             ? Empty(Icons.error_outline, tr('节点已不存在'))
             : const Center(child: prism.ActivityIndicator()),
@@ -79,8 +80,7 @@ class _NodePageState extends ConsumerState<NodePage> {
     final liveName = s.gen?.nameByNodeId[n.id];
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(n.remark ?? n.upstreamName),
+      appBar: mimoBar(context, n.remark ?? n.upstreamName,
         actions: [
           prism.IconButton(
             tooltip: n.hidden ? tr('在代理页显示') : tr('在代理页隐藏'),
@@ -411,8 +411,7 @@ class _XrayOutboundEditorState extends State<XrayOutboundEditor> {
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('Xray 出站')),
+      appBar: mimoBar(context, tr('Xray 出站'),
         actions: [TextButton(onPressed: _save, child: Text(tr('保存')))],
       ),
       body: Column(

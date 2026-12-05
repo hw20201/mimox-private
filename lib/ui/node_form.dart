@@ -12,6 +12,7 @@ import '../domain/share_link.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_bar.dart';
 import 'prism_tiles.dart';
 
 /// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
@@ -988,7 +989,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
   Widget build(BuildContext context) {
     if (!_loaded) {
       return Scaffold(
-        appBar: AppBar(),
+        appBar: mimoBar(context, ''),
         body: const Center(child: prism.ActivityIndicator()),
       );
     }
@@ -1005,8 +1006,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       (sections[f.section] ??= []).add(f);
     }
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.nodeId == null ? tr('新建节点') : tr('编辑节点')),
+      appBar: mimoBar(context, widget.nodeId == null ? tr('新建节点') : tr('编辑节点'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 8),

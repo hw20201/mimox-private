@@ -8,6 +8,7 @@ import '../core_bridge/android_core.dart';
 import '../core_bridge/core_controller.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'theme.dart';
 import 'segments.dart';
 import 'widgets.dart';
@@ -327,8 +328,7 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
           onChanged: (v) => setState(() => v! ? _sel.add(a.package) : _sel.remove(a.package)),
         );
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('分应用代理')),
+      appBar: mimoBar(context, tr('分应用代理'),
         actions: [
           if (_mode != AppMode.all)
             PopupMenuButton<String>(

@@ -7,6 +7,7 @@ import '../app/providers.dart';
 import '../data/custom_repo.dart';
 import '../data/db.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_tiles.dart';
@@ -109,7 +110,7 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
     final s = ref.watch(appStateProvider);
     final rows = _rows;
     return Scaffold(
-      appBar: AppBar(title: Text(tr('「{0}」的加入节点', [widget.profile.name]))),
+      appBar: mimoBar(context, tr('「{0}」的加入节点', [widget.profile.name])),
       // Kept Material: prism_ui has no floating action button.
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _groups.isEmpty ? null : _add,
@@ -199,8 +200,7 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
     final q = _q.toLowerCase();
     final sources = _sources;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('选择节点')),
+      appBar: mimoBar(context, tr('选择节点'),
         actions: [
           prism.TextButton(
             onPressed: _sel.isEmpty

@@ -24,6 +24,7 @@ import 'widgets.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'android_vpn.dart';
+import 'prism_bar.dart';
 
 /// SPEC §7 工具 (standard mode and up).
 class ToolsPage extends ConsumerWidget {
@@ -153,8 +154,7 @@ class _RunningConfigPageState extends ConsumerState<RunningConfigPage> {
     }
     return PrismBridge(
       child: Scaffold(
-      appBar: AppBar(
-        title: Text(tr('生效配置')),
+      appBar: mimoBar(context, tr('生效配置'),
         actions: [
           prism.IconButton(
             tooltip: _reveal ? tr('打码') : tr('显示敏感字段'),
@@ -249,8 +249,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
     }
     return PrismBridge(
       child: Scaffold(
-      appBar: AppBar(
-        title: Text(tr('诊断')),
+      appBar: mimoBar(context, tr('诊断'),
         actions: [
           prism.IconButton(
             tooltip: tr('导出诊断包'),

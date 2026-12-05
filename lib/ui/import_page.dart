@@ -11,6 +11,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../app/providers.dart';
 import '../domain/import_analyzer.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
@@ -280,12 +281,12 @@ class _ImportPageState extends ConsumerState<ImportPage> {
 
     if (_waiting) {
       return Scaffold(
-        appBar: AppBar(title: Text(_title)),
+        appBar: mimoBar(context, _title),
         body: const Center(child: CircularProgressIndicator()),
       );
     }
     return Scaffold(
-      appBar: AppBar(title: Text(_title)),
+      appBar: mimoBar(context, _title),
       body: AdaptiveListView(
         padding: const EdgeInsets.only(top: 8, bottom: 16),
         children: [
@@ -564,7 +565,7 @@ class _ScannerPageState extends State<_ScannerPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(tr('扫描二维码'))),
+      appBar: mimoBar(context, tr('扫描二维码')),
       body: MobileScanner(
         onDetect: (cap) {
           if (_done) return;

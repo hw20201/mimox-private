@@ -9,6 +9,7 @@ import '../domain/borrow.dart';
 import '../domain/generator.dart' show GenNode;
 import '../domain/member_ref.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_tiles.dart';
@@ -114,10 +115,9 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
     final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
-    if (p == null) return Scaffold(appBar: AppBar());
+    if (p == null) return Scaffold(appBar: mimoBar(context, ''));
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('{0} · 规则来源', [p.kind == 'library' ? tr('节点库') : p.name])),
+      appBar: mimoBar(context, tr('{0} · 规则来源', [p.kind == 'library' ? tr('节点库') : p.name]),
       ),
       body: FutureBuilder<_Data>(
         future: _data,

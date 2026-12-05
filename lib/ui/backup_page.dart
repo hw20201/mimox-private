@@ -10,6 +10,7 @@ import '../app/backup.dart';
 import '../app/providers.dart';
 import '../app/webdav.dart';
 import 'common.dart';
+import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_tiles.dart';
@@ -533,7 +534,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     final tt = Theme.of(context).textTheme;
 
     return Scaffold(
-      appBar: AppBar(title: Text(tr('备份与恢复'))),
+      appBar: mimoBar(context, tr('备份与恢复')),
       body: AdaptiveListView(
         children: [
           if (_busy) ...[

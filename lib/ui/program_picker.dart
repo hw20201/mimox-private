@@ -13,6 +13,7 @@ import 'mimo_dropdown.dart';
 import 'theme.dart';
 import 'card_panel.dart';
 import 'widgets.dart';
+import 'prism_bar.dart';
 
 /// One program chosen in the picker, as a rule pattern.
 class PickedProgram {
@@ -204,8 +205,7 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
     return DefaultTabController(
       length: 3,
       child: Scaffold(
-        appBar: AppBar(
-          title: Text(tr('选择程序')),
+        appBar: mimoBar(context, tr('选择程序'),
           actions: [
             TextButton.icon(onPressed: _browseExe, icon: const Icon(Icons.description_outlined, size: 18), label: Text(tr('浏览 exe'))),
             TextButton.icon(onPressed: _browseFolder, icon: const Icon(Icons.folder_open_rounded, size: 18), label: Text(tr('选文件夹'))),

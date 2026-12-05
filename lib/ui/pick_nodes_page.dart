@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import 'common.dart';
 import 'theme.dart';
 import 'widgets.dart';
+import 'prism_bar.dart';
 
 /// docs/M3.2.md R7: pick nodes from any subscription into the node library.
 /// Picks are references: the nodes keep following their subscription.
@@ -88,8 +89,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
     final srcs = _sources;
     final q = _q.toLowerCase();
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('挑选节点到节点库')),
+      appBar: mimoBar(context, tr('挑选节点到节点库'),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),

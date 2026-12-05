@@ -7,6 +7,7 @@ import '../app/providers.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../domain/import_analyzer.dart' show redact;
 import 'common.dart';
+import 'prism_bar.dart';
 import '../l10n/l10n.dart';
 
 /// F-MON-3: live core log with level filter, search, pause; copying /
@@ -88,8 +89,7 @@ class _LogsPageState extends ConsumerState<LogsPage> {
     ];
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(
-        title: Text(tr('日志')),
+      appBar: mimoBar(context, tr('日志'),
         actions: [
           PopupMenuButton<String>(
             tooltip: tr('级别'),
