@@ -23,6 +23,9 @@ class PrismBridge extends StatelessWidget {
     final material = Theme.of(context);
     final base = material.colorScheme;
     final size = MediaQuery.sizeOf(context);
+    // prism measures its rows from the text scale; PrismApp normally provides
+    // this, and without PrismApp we are the ones who must.
+    final factor = MediaQuery.textScalerOf(context).scale(10) / 10;
     final scheme = prism.ColorScheme(
       brightness: m.dark ? Brightness.dark : Brightness.light,
       primary: base.primary,
@@ -57,14 +60,17 @@ class PrismBridge extends StatelessWidget {
             ? const ['Microsoft YaHei', 'Segoe UI', 'Segoe UI Emoji']
             : null,
       ),
-      child: prism.ViewScope(
-        size: size,
-        isMobile: size.width < 600,
-        child: prism.LiquidGlassScope(
-          // Without Impeller the glass frosts instead of refracting; it is a
-          // degradation, not a failure, so it stays on everywhere.
-          enabled: true,
-          child: child,
+      child: prism.MeasureScope(
+        measure: prism.Measure.of(context, factor),
+        child: prism.ViewScope(
+          size: size,
+          isMobile: size.width < 600,
+          child: prism.LiquidGlassScope(
+            // Without Impeller the glass frosts instead of refracting; it is a
+            // degradation, not a failure, so it stays on everywhere.
+            enabled: true,
+            child: child,
+          ),
         ),
       ),
     );
