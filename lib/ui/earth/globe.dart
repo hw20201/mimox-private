@@ -121,6 +121,10 @@ Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
 class _View extends ChangeNotifier {
   double lon = 110, lat = 18, t = 0;
 
+  /// How far the earth's arrival animation is, 0..1: ocean, then land, then
+  /// the atmosphere.
+  double reveal = 0;
+
   /// Pinch zoom over the globe, 1 = the resting size.
   double zoom = 1;
   void tick() => notifyListeners();
@@ -193,6 +197,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
     _v.t += dt;
+    if (_v.reveal < 1) _v.reveal = math.min(1.0, _v.reveal + dt / 1.1);
     final a = _anim;
     if (a != null) {
       final p = math.min(1.0, a.p + dt / 0.9);
@@ -360,26 +365,7 @@ class _GlobePainter extends CustomPainter {
 
     final g = gpu;
     if (g != null) {
-      final sun = sunVector(DateTime.now());
-      g.shader
-        ..setFloat(0, c.dx)
-        ..setFloat(1, c.dy)
-        ..setFloat(2, r)
-        ..setFloat(3, lon0 * math.pi / 180)
-        ..setFloat(4, lat0 * math.pi / 180)
-        ..setFloat(5, sun.x)
-        ..setFloat(6, sun.y)
-        ..setFloat(7, sun.z)
-        ..setFloat(8, v.t)
-        ..setFloat(9, 1 / g.day.width)
-        ..setFloat(10, 1 / g.day.height)
-        ..setImageSampler(0, g.day, filterQuality: FilterQuality.medium)
-        ..setImageSampler(1, g.night, filterQuality: FilterQuality.medium)
-        ..setImageSampler(2, g.clouds, filterQuality: FilterQuality.medium);
-      canvas.drawRect(
-        Rect.fromCircle(center: c, radius: r * 1.12),
-        Paint()..shader = g.shader,
-      );
+      _earth(canvas, c, r, g, lon0, lat0, v.reveal);
     } else if (loading) {
       // Loading: the sphere alone. A dot globe for a few frames and then the
       // real earth reads as a flash of the wrong globe.
@@ -388,6 +374,88 @@ class _GlobePainter extends CustomPainter {
       _dotGlobe(canvas, c, r, lon0, lat0);
     }
     _overlays(canvas, c, r, lon0, lat0);
+  }
+
+  /// The earth arriving: the ocean ball first, then the land and clouds
+  /// inside it, then the atmosphere around it.
+  void _earth(
+    Canvas canvas,
+    Offset c,
+    double r,
+    _Gpu g,
+    double lon0,
+    double lat0,
+    double t,
+  ) {
+    if (t >= 1) {
+      _shaderEarth(canvas, c, r, g, lon0, lat0);
+      return;
+    }
+    _ocean(canvas, c, r);
+    final land = Curves.easeOutCubic.transform(((t - 0.08) / 0.52).clamp(0.0, 1.0));
+    final air = Curves.easeInOutCubic.transform(((t - 0.55) / 0.45).clamp(0.0, 1.0));
+    if (land > 0) {
+      canvas.save();
+      canvas.clipPath(Path()..addOval(Rect.fromCircle(center: c, radius: r)));
+      _fade(canvas, c, r, land, () => _shaderEarth(canvas, c, r, g, lon0, lat0));
+      canvas.restore();
+    }
+    if (air > 0) {
+      _fade(canvas, c, r, air, () => _shaderEarth(canvas, c, r, g, lon0, lat0));
+    }
+  }
+
+  void _fade(Canvas canvas, Offset c, double r, double a, VoidCallback draw) {
+    canvas.saveLayer(
+      Rect.fromCircle(center: c, radius: r * 1.2),
+      Paint()..color = Color.fromRGBO(0, 0, 0, a),
+    );
+    draw();
+    canvas.restore();
+  }
+
+  void _shaderEarth(
+    Canvas canvas,
+    Offset c,
+    double r,
+    _Gpu g,
+    double lon0,
+    double lat0,
+  ) {
+    final sun = sunVector(DateTime.now());
+    g.shader
+      ..setFloat(0, c.dx)
+      ..setFloat(1, c.dy)
+      ..setFloat(2, r)
+      ..setFloat(3, lon0 * math.pi / 180)
+      ..setFloat(4, lat0 * math.pi / 180)
+      ..setFloat(5, sun.x)
+      ..setFloat(6, sun.y)
+      ..setFloat(7, sun.z)
+      ..setFloat(8, v.t)
+      ..setFloat(9, 1 / g.day.width)
+      ..setFloat(10, 1 / g.day.height)
+      ..setImageSampler(0, g.day, filterQuality: FilterQuality.medium)
+      ..setImageSampler(1, g.night, filterQuality: FilterQuality.medium)
+      ..setImageSampler(2, g.clouds, filterQuality: FilterQuality.medium);
+    canvas.drawRect(
+      Rect.fromCircle(center: c, radius: r * 1.12),
+      Paint()..shader = g.shader,
+    );
+  }
+
+  /// Just the water, for the first beat of the arrival.
+  void _ocean(Canvas canvas, Offset c, double r) {
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-0.35, -0.4),
+          radius: 1.1,
+          colors: const [_ocean1, _ocean2],
+        ).createShader(Rect.fromCircle(center: c, radius: r)),
+    );
   }
 
   /// The globe's body without its land: the shader is still loading, or the
@@ -435,17 +503,7 @@ class _GlobePainter extends CustomPainter {
         ).createShader(Rect.fromCircle(center: c, radius: r * 1.22)),
     );
 
-    // Ocean.
-    canvas.drawCircle(
-      c,
-      r,
-      Paint()
-        ..shader = RadialGradient(
-          center: const Alignment(-0.35, -0.4),
-          radius: 1.1,
-          colors: const [_ocean1, _ocean2],
-        ).createShader(Rect.fromCircle(center: c, radius: r)),
-    );
+    _ocean(canvas, c, r);
 
     // Graticule.
     final grid = Paint()
