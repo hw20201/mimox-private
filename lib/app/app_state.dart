@@ -884,9 +884,16 @@ class AppState extends ChangeNotifier {
   /// running plugin) and chains are left untested.
   Future<void> _testOffline(Iterable<String> names) async {
     if (await core.isEmbedded()) {
-      lastError = tr('未连接时不能测速：当前内核不支持离线测速，连接后再测');
-      notifyListeners();
-      return;
+      // No tun needed: the core can run its engine on its own for a delay test.
+      // A stuck core must not hang the tap.
+      final r = await core
+          .rpc('engine.ensure')
+          .timeout(const Duration(seconds: 6), onTimeout: () => {'error': 'timeout'});
+      if (r['error'] != null) {
+        lastError = tr('未连接时不能测速：当前内核不支持离线测速，连接后再测');
+        notifyListeners();
+        return;
+      }
     }
     if (_offlineProxies.isEmpty) await loadOfflineGroups();
     final specs = <Map<String, Object?>>[];
