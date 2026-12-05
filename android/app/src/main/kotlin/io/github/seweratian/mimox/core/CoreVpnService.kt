@@ -28,6 +28,7 @@ import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
 import android.util.Log
+import androidx.annotation.Keep
 import io.github.seweratian.mimox.MainActivity
 import io.github.seweratian.mimox.R
 import io.github.seweratian.mimox.core.CoreProtocol.AppMode
@@ -633,6 +634,7 @@ class CoreVpnService : VpnService() {
     // --- Concord platform host callbacks (see cpp/concord_host.c) ---
 
     /** UID owning a connection, for per-app rules and the connection list (Android 10+). */
+    @Keep // called from cpp/concord_host.c by name: R8 must not rename or drop it.
     fun ownerUid(protocol: Int, source: String, target: String): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
         return runCatching {
@@ -642,6 +644,7 @@ class CoreVpnService : VpnService() {
     }
 
     /** The one package of [uid], or "" when it is shared or unknown. */
+    @Keep // called from cpp/concord_host.c by name: R8 must not rename or drop it.
     fun packageForUid(uid: Int): String = runCatching {
         packageManager.getPackagesForUid(uid)?.singleOrNull().orEmpty()
     }.getOrDefault("")
