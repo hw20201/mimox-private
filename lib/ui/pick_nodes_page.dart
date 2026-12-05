@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../data/db.dart';
@@ -9,6 +10,7 @@ import 'common.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'prism_bar.dart';
+import 'prism_tiles.dart';
 
 /// docs/M3.2.md R7: pick nodes from any subscription into the node library.
 /// Picks are references: the nodes keep following their subscription.
@@ -93,7 +95,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 12),
-            child: FilledButton(
+            child: prism.FilledButton(
               onPressed: srcs == null || _saving ? null : _save,
               child: Text(tr('保存（{0}）', [_sel.length])),
             ),
@@ -101,17 +103,14 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
         ],
       ),
       body: srcs == null
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: prism.ActivityIndicator())
           : srcs.isEmpty
           ? Empty(Icons.cloud_off_outlined, tr('还没有订阅或本地配置。先导入订阅，再来挑选节点。'))
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               children: [
-                TextField(
-                  decoration: InputDecoration(
-                    prefixIcon: const Icon(Icons.search),
-                    hintText: tr('搜索节点名称、地区或协议'),
-                  ),
+                prism.SearchField(
+                  hintText: tr('搜索节点名称、地区或协议'),
                   onChanged: (v) => setState(() => _q = v),
                 ),
                 Padding(
@@ -147,7 +146,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
         padding: EdgeInsets.zero,
         child: Column(
           children: [
-            ListTile(
+            PrismTile(
               leading: IconBadge(
                 src.profile.kind == 'local_yaml'
                     ? Icons.description_rounded
@@ -162,7 +161,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
               trailing: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  TextButton(
+                  prism.TextButton(
                     onPressed: () => setState(
                       () => all
                           ? _sel.removeAll(nodes.map((n) => n.id))
@@ -186,11 +185,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
             ),
             if (open)
               for (final n in nodes)
-                CheckboxListTile(
-                  dense: true,
-                  value: _sel.contains(n.id),
-                  onChanged: (v) =>
-                      setState(() => v! ? _sel.add(n.id) : _sel.remove(n.id)),
+                PrismTile(
                   title: Text(
                     n.remark ?? n.upstreamName,
                     maxLines: 1,
@@ -210,6 +205,16 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
                         Tag(tr('已移除'), color: m.muted),
                       ],
                     ],
+                  ),
+                  trailing: prism.Checkbox(
+                    value: _sel.contains(n.id),
+                    onChanged: (v) =>
+                        setState(() => v! ? _sel.add(n.id) : _sel.remove(n.id)),
+                  ),
+                  onTap: () => setState(
+                    () => _sel.contains(n.id)
+                        ? _sel.remove(n.id)
+                        : _sel.add(n.id),
                   ),
                 ),
           ],

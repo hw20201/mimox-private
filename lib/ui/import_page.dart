@@ -7,11 +7,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../domain/import_analyzer.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'prism_bridge.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
@@ -222,16 +225,12 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     if (start != null) await _run(start);
   }
 
-  Widget _textField() => TextField(
+  Widget _textField() => prism.TextField(
     controller: _text,
     maxLines: 8,
     minLines: 4,
     style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-    decoration: InputDecoration(
-      border: InputBorder.none,
-      enabledBorder: InputBorder.none,
-      focusedBorder: InputBorder.none,
-      filled: false,
+    decoration: prism.InputDecoration(
       contentPadding: const EdgeInsets.all(16),
       hintText: tr('分享链接（可多行）、订阅地址，Clash YAML、Xray/sing-box JSON，或 WireGuard .conf / OpenVPN .ovpn'),
     ),
@@ -280,12 +279,12 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final lines = _text.text.trim().split('\n');
 
     if (_waiting) {
-      return Scaffold(
+      return PrismBridge(child: Scaffold(
         appBar: mimoBar(context, _title),
-        body: const Center(child: CircularProgressIndicator()),
-      );
+        body: const Center(child: prism.ActivityIndicator()),
+      ));
     }
-    return Scaffold(
+    return PrismBridge(child: Scaffold(
       appBar: mimoBar(context, _title),
       body: AdaptiveListView(
         padding: const EdgeInsets.only(top: 8, bottom: 16),
@@ -303,7 +302,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                         padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
                         child: Row(
                           children: [
-                            TextButton.icon(
+                            prism.TextButton.icon(
                               onPressed: _paste,
                               icon: const Icon(
                                 Icons.content_paste_rounded,
@@ -312,7 +311,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                               label: Text(tr('粘贴')),
                             ),
                             if (hasText)
-                              TextButton.icon(
+                              prism.TextButton.icon(
                                 onPressed: () {
                                   _text.clear();
                                   _analyze();
@@ -331,7 +330,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
             SettingsGroup(
               title: srcLabel,
               children: [
-                ListTile(
+                PrismTile(
                   leading: IconBadge(srcIcon),
                   title: Text(
                     redact(lines.first),
@@ -347,7 +346,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                     style: TextStyle(color: m.muted, fontSize: 12),
                   ),
                 ),
-                ListTile(
+                PrismTile(
                   leading: const SizedBox(
                     width: 36,
                     child: Icon(Icons.edit_outlined),
@@ -357,7 +356,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                 ),
                 if (widget.start == ImportStart.camera ||
                     widget.start == ImportStart.image)
-                  ListTile(
+                  PrismTile(
                     leading: SizedBox(width: 36, child: Icon(srcIcon)),
                     title: Text(tr('再识别一个')),
                     onTap: _again,
@@ -368,7 +367,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
           if (hasText && _items.isEmpty)
             SettingsGroup(
               children: [
-                ListTile(
+                PrismTile(
                   leading: IconBadge(
                     Icons.help_outline_rounded,
                     color: t.colorScheme.error,
@@ -417,11 +416,11 @@ class _ImportPageState extends ConsumerState<ImportPage> {
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: clash
-              ? FilledButton(
+              ? prism.FilledButton(
                   onPressed: s.busy ? null : _saveLocal,
                   child: Text(tr('保存为本地配置')),
                 )
-              : FilledButton(
+              : prism.FilledButton(
                   onPressed: usable.isEmpty || s.busy
                       ? null
                       : () async {
@@ -446,7 +445,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                 ),
         ),
       ),
-    );
+    ));
   }
 
   Widget _itemTile(BuildContext context, ImportItem i) {
@@ -461,7 +460,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       ImportKind.xrayJson || ImportKind.singboxJson => Icons.data_object_rounded,
       _ => Icons.error_outline_rounded,
     };
-    return ListTile(
+    return PrismTile(
       leading: IconBadge(icon, color: bad ? t.colorScheme.error : null),
       title: Text(
         i.node?['name']?.toString() ?? i.raw,
@@ -506,7 +505,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
         ],
       ),
       trailing: i.kind == ImportKind.ambiguousUrl
-          ? Switch(
+          ? prism.Switch(
               value: _asProxy.contains(i.line),
               onChanged: (v) => setState(
                 () => v ? _asProxy.add(i.line) : _asProxy.remove(i.line),

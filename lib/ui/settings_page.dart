@@ -316,8 +316,8 @@ class _AutostartTileState extends State<_AutostartTile> {
   }
 
   @override
-  Widget build(BuildContext context) => SwitchListTile(
-        secondary: widget.icon,
+  Widget build(BuildContext context) => PrismSwitchTile(
+        leading: widget.icon,
         title: Text(tr('开机启动')),
         subtitle: Text(tr('登录 Windows 后在托盘里启动')),
         value: _on ?? false,
@@ -363,7 +363,7 @@ class _CoreVersionTileState extends State<_CoreVersionTile> {
   @override
   Widget build(BuildContext context) => FutureBuilder<String?>(
         future: _future,
-        builder: (context, snap) => ListTile(
+        builder: (context, snap) => PrismTile(
           leading: const LogoMark(size: 32),
           title: const Text('MimoX $appVersion'),
           subtitle: Text(

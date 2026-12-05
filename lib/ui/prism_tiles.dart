@@ -70,10 +70,21 @@ class PrismSwitchTile extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) => prism.ListRow(
-    leading: leading,
-    title: title,
-    subtitle: subtitle,
-    trailing: prism.Switch(value: value, onChanged: onChanged),
-  );
+  Widget build(BuildContext context) {
+    final row = prism.ListRow(
+      leading: leading,
+      title: title,
+      subtitle: subtitle,
+      trailing: prism.Switch(value: value, onChanged: onChanged),
+    );
+    // Material's SwitchListTile toggles from anywhere on the row; prism's
+    // switch is only the control it draws, so the row carries the tap.
+    final toggle = onChanged;
+    return toggle == null
+        ? row
+        : prism.PressRegion(
+            onTap: () => toggle(!value),
+            child: row,
+          );
+  }
 }

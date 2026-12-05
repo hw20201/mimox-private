@@ -8,6 +8,7 @@ import '../core_bridge/mihomo_api.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'connections_page.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -183,8 +184,7 @@ class _ProDashboardState extends State<ProDashboard> {
               Builder(builder: (context) {
                 final chain = s.chainOf(g.name);
                 final leaf = chain.isEmpty ? null : chain.last;
-                return ListTile(
-                  dense: true,
+                return PrismTile(
                   title: Text(g.name, maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(chain.isEmpty ? '—' : chain.join(' → '),
                       maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: m.muted, fontSize: 12)),
@@ -206,8 +206,7 @@ class _ProDashboardState extends State<ProDashboard> {
               )
             : Column(children: [
                 for (final c in top)
-                  ListTile(
-                    dense: true,
+                  PrismTile(
                     leading: Icon(c.network.toLowerCase() == 'udp' ? Icons.graphic_eq_rounded : Icons.http_rounded, size: 20, color: m.muted),
                     title: Text(c.host, maxLines: 1, overflow: TextOverflow.ellipsis),
                     subtitle: Text(

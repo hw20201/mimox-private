@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -9,6 +10,7 @@ import '../core_bridge/mihomo_api.dart';
 import '../core_bridge/tun_service.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'prism_tiles.dart';
 import 'segments.dart';
 import 'theme.dart';
 import 'rules_page.dart';
@@ -121,7 +123,7 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
     return Scaffold(
       appBar: mimoBar(context, tr('连接（{0}）', [_view == 'all' ? _conns.length : _svc.length]),
         actions: [
-          IconButton(
+          prism.IconButton(
             tooltip: tr('全部关闭'),
             icon: const Icon(Icons.clear_all),
             onPressed: s.api == null
@@ -156,8 +158,8 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
                   ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: TextField(
-                    decoration: InputDecoration(prefixIcon: Icon(Icons.search), hintText: tr('域名、规则、节点、应用'), isDense: true),
+                  child: prism.SearchField(
+                    hintText: tr('域名、规则、节点、应用'),
                     onChanged: (v) => setState(() => _q = v.trim()),
                   ),
                 ),
@@ -170,7 +172,7 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
                         ? Empty(Icons.swap_vert, tr('暂时没有连接'))
                         : ListView.separated(
                             itemCount: shown.length,
-                            separatorBuilder: (_, _) => const Divider(height: 1),
+                            separatorBuilder: (_, _) => const prism.Divider(height: 1, thickness: 1),
                             itemBuilder: (context, i) => _ConnTile(
                               shown[i],
                               onClose: () async {
@@ -229,10 +231,10 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
                 for (final n in [null, ...names])
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(n == null ? tr('全部程序') : '$n ${counts[n]}'),
+                    child: prism.Chip(
+                      label: n == null ? tr('全部程序') : '$n ${counts[n]}',
                       selected: _proc == n,
-                      onSelected: (_) => setState(() => _proc = n),
+                      onPressed: () => setState(() => _proc = n),
                     ),
                   ),
               ],
@@ -243,12 +245,12 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
               ? Empty(Icons.apps_rounded, tr('暂时没有经过 TUN 的连接'))
               : ListView.separated(
                   itemCount: shown.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
+                  separatorBuilder: (_, _) => const prism.Divider(height: 1, thickness: 1),
                   itemBuilder: (context, i) {
                     final c = shown[i];
                     final t = Theme.of(context);
                     final rule = c.payload.isEmpty ? c.rule : tr('{0}（{1}）', [c.rule, c.payload]);
-                    return ListTile(
+                    return PrismTile(
                       leading: Icon(Icons.terminal_rounded, color: m.muted),
                       title: Text(c.host, maxLines: 1, overflow: TextOverflow.ellipsis),
                       subtitle: Column(
@@ -271,7 +273,6 @@ class _ConnectionsPageState extends ConsumerState<ConnectionsPage> {
                           ),
                         ],
                       ),
-                      isThreeLine: true,
                     );
                   },
                 ),
@@ -291,7 +292,7 @@ class _ConnTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     final rule = c.rulePayload.isEmpty ? c.rule : tr('{0}（{1}）', [c.rule, c.rulePayload]);
-    return ListTile(
+    return PrismTile(
       title: Text(c.host, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -305,12 +306,11 @@ class _ConnTile extends StatelessWidget {
           ),
         ],
       ),
-      isThreeLine: true,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(icon: const Icon(Icons.add_road), tooltip: tr('为它添加规则'), onPressed: onRule),
-          IconButton(icon: const Icon(Icons.close), tooltip: tr('关闭'), onPressed: onClose),
+          prism.IconButton(icon: const Icon(Icons.add_road), tooltip: tr('为它添加规则'), onPressed: onRule),
+          prism.IconButton(icon: const Icon(Icons.close), tooltip: tr('关闭'), onPressed: onClose),
         ],
       ),
     );

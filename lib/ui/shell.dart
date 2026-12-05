@@ -374,7 +374,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
             top: 0,
             left: 0,
             right: 0,
-            child: LinearProgressIndicator(minHeight: 2),
+            child: prism.LinearProgressIndicator(minHeight: 2),
           ),
       ],
     );
@@ -871,7 +871,7 @@ class _MiniPower extends StatelessWidget {
             child: busy
                 ? Padding(
                     padding: EdgeInsets.all(size * 0.28),
-                    child: CircularProgressIndicator(strokeWidth: 2, color: on ? Colors.white : m.muted),
+                    child: prism.ActivityIndicator(size: size * 0.44, color: on ? Colors.white : m.muted),
                   )
                 : Icon(Icons.power_settings_new_rounded, size: size * 0.5, color: on ? Colors.white : m.muted),
           ),

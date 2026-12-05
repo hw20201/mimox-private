@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import 'card_panel.dart';
 import 'common.dart';
 import 'import_page.dart';
+import 'prism_tiles.dart';
 import 'profiles_page.dart';
 import 'theme.dart';
 
@@ -158,20 +159,22 @@ class _Choice extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: selected ? cs.primary.withValues(alpha: 0.5) : Colors.transparent),
         ),
-        child: ListTile(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-          leading: Icon(icon, color: selected ? cs.primary : m.muted),
-          title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-          subtitle: subtitle == null
-              ? null
-              : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: m.muted, fontSize: 12)),
-          trailing: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: selected
-                ? Icon(Icons.check_circle_rounded, key: const ValueKey(1), color: cs.primary)
-                : const SizedBox(key: ValueKey(0), width: 24),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: PrismTile(
+            leading: Icon(icon, color: selected ? cs.primary : m.muted),
+            title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: subtitle == null
+                ? null
+                : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: m.muted, fontSize: 12)),
+            trailing: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              child: selected
+                  ? Icon(Icons.check_circle_rounded, key: const ValueKey(1), color: cs.primary)
+                  : const SizedBox(key: ValueKey(0), width: 24),
+            ),
+            onTap: selected ? null : onTap,
           ),
-          onTap: selected ? null : onTap,
         ),
       ),
     );

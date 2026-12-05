@@ -10,10 +10,12 @@ import '../core_bridge/core_controller.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'prism_bridge.dart';
+import 'prism_menu.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'segments.dart';
 import 'widgets.dart';
-import 'prism_menu.dart';
 
 /// 设置 → VPN (Android): the per-app proxy, the quick settings tile, boot
 /// connect and the VpnService options v2rayNG / NekoBox have.
@@ -60,7 +62,7 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
     final st = s.settings;
     final icon = widget.icon;
     return SettingsGroup(title: 'VPN', children: [
-      ListTile(
+      PrismTile(
         leading: icon(Icons.apps_rounded, Mimo.violet),
         title: Text(tr('分应用代理')),
         subtitle: Text(switch (st.appMode) {
@@ -71,7 +73,7 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
         trailing: const Icon(Icons.chevron_right_rounded),
         onTap: () => push(context, const PerAppPage()),
       ),
-      ListTile(
+      PrismTile(
         leading: icon(Icons.toggle_on_outlined, Mimo.cyan),
         title: Text(tr('通知栏快捷开关')),
         subtitle: Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX')),
@@ -125,15 +127,15 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
         ),
       ),
       if ((_cardMode ?? 'native') == 'native')
-        ListTile(
+        PrismTile(
           leading: icon(Icons.tune_rounded, Mimo.cyan),
           title: Text(tr('防折叠 / 通知设置')),
           subtitle: Text(tr('若在澎湃 OS 等系统上跨夜被归入「更多通知」，长按卡片点「设为重要 / 移出更多通知」，或点此进通知设置关闭过滤即可永久置顶')),
           trailing: const Icon(Icons.open_in_new_rounded, size: 18),
           onTap: () => _core?.openNotificationSettings(),
         ),
-      SwitchListTile(
-        secondary: icon(Icons.bolt_rounded, Mimo.cyan),
+      PrismSwitchTile(
+        leading: icon(Icons.bolt_rounded, Mimo.cyan),
         title: Text(tr('后台轻量模式')),
         subtitle: Text(tr('已连接并退到后台后自动关闭界面进程，仅保留独立 VPN 内核、控制卡片与磁贴（不断网、不中断听歌，省约 100 MB 内存）')),
         value: st.androidLightweight,
@@ -168,8 +170,8 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
             ],
           ),
         ),
-      SwitchListTile(
-        secondary: icon(Icons.restart_alt_rounded),
+      PrismSwitchTile(
+        leading: icon(Icons.restart_alt_rounded),
         title: Text(tr('开机自动连接')),
         subtitle: Text(tr('手机开机后用上次的配置自动连接')),
         value: _boot ?? false,
@@ -180,28 +182,28 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
                 setState(() => _boot = v);
               },
       ),
-      SwitchListTile(
-        secondary: icon(Icons.alt_route_rounded),
+      PrismSwitchTile(
+        leading: icon(Icons.alt_route_rounded),
         title: Text(tr('允许应用绕过 VPN')),
         subtitle: Text(tr('应用可以自己选择不走 VPN（例如部分银行、游戏加速器）；默认关闭更严格')),
         value: st.vpnAllowBypass,
         onChanged: (v) => _changed(() => st.vpnAllowBypass = v),
       ),
-      SwitchListTile(
-        secondary: icon(Icons.lan_outlined),
+      PrismSwitchTile(
+        leading: icon(Icons.lan_outlined),
         title: Text(tr('绕过局域网')),
         subtitle: Text(tr('局域网地址（打印机、NAS、投屏）不进入 VPN')),
         value: st.vpnBypassLan,
         onChanged: (v) => _changed(() => st.vpnBypassLan = v),
       ),
-      SwitchListTile(
-        secondary: icon(Icons.http_rounded),
+      PrismSwitchTile(
+        leading: icon(Icons.http_rounded),
         title: Text(tr('附加 HTTP 代理')),
         subtitle: Text(tr('给 VPN 附带 127.0.0.1:{0} 的 HTTP 代理，读取系统代理的应用直接走它（Android 10+）', [st.mixedPort])),
         value: st.vpnHttpProxy,
         onChanged: (v) => _changed(() => st.vpnHttpProxy = v),
       ),
-      ListTile(
+      PrismTile(
         leading: icon(Icons.vpn_lock_outlined),
         title: Text(tr('系统 VPN 设置')),
         subtitle: Text(tr('「始终开启的 VPN」和「屏蔽未使用 VPN 的连接」在系统里设置')),
@@ -322,14 +324,19 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
     final core = ref.read(appStateProvider).core;
     final apps = _visible()
       ..sort((a, b) => (_sel.contains(b.package) ? 1 : 0) - (_sel.contains(a.package) ? 1 : 0));
-    Widget tile(InstalledApp a) => CheckboxListTile(
-          value: _sel.contains(a.package),
-          secondary: SizedBox(width: 36, height: 36, child: _AppIcon(core: core, package: a.package)),
+    Widget tile(InstalledApp a) => PrismTile(
+          leading: SizedBox(width: 36, height: 36, child: _AppIcon(core: core, package: a.package)),
           title: Text(a.label, maxLines: 1, overflow: TextOverflow.ellipsis),
           subtitle: Text(a.package, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11)),
-          onChanged: (v) => setState(() => v! ? _sel.add(a.package) : _sel.remove(a.package)),
+          trailing: prism.Checkbox(
+            value: _sel.contains(a.package),
+            onChanged: (v) => setState(() => v! ? _sel.add(a.package) : _sel.remove(a.package)),
+          ),
+          onTap: () => setState(
+            () => _sel.contains(a.package) ? _sel.remove(a.package) : _sel.add(a.package),
+          ),
         );
-    return Scaffold(
+    return PrismBridge(child: Scaffold(
       appBar: mimoBar(context, tr('分应用代理'),
         actions: [
           if (_mode != AppMode.all)
@@ -349,7 +356,7 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
                 prism.PopupMenuItem(label: tr('导出到剪贴板'), onPressed: () => _menu('export')),
               ],
             ),
-          TextButton(onPressed: _save, child: Text(tr('保存'))),
+          prism.TextButton(onPressed: _save, child: Text(tr('保存'))),
         ],
       ),
       body: Column(children: [
@@ -377,13 +384,17 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Row(children: [
               Expanded(
-                child: TextField(
-                  decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: tr('搜索应用'), isDense: true),
+                child: prism.SearchField(
+                  hintText: tr('搜索应用'),
                   onChanged: (v) => setState(() => _q = v.trim()),
                 ),
               ),
               const SizedBox(width: 8),
-              FilterChip(label: Text(tr('系统应用')), selected: _system, onSelected: (v) => setState(() => _system = v)),
+              prism.Chip(
+                label: tr('系统应用'),
+                selected: _system,
+                onPressed: () => setState(() => _system = !_system),
+              ),
             ]),
           ),
           Padding(
@@ -395,7 +406,7 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
           ),
           Expanded(
             child: _apps == null
-                ? const Center(child: CircularProgressIndicator())
+                ? const Center(child: prism.ActivityIndicator())
                 : LayoutBuilder(builder: (context, c) {
                     final cols = (c.maxWidth / 380).floor().clamp(1, 3);
                     if (cols == 1) {
@@ -411,7 +422,7 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
         ] else
           Expanded(child: Empty(Icons.apps, tr('所有应用都走代理（MimoX 自身除外）'))),
       ]),
-    );
+    ));
   }
 }
 
@@ -438,10 +449,8 @@ class _AppIcon extends StatelessWidget {
 Future<void> showTileGuide(BuildContext context, AndroidCore core) async {
   final info = await core.tileInfo();
   if (!context.mounted) return;
-  await showModalBottomSheet<void>(
+  await prism.showSheet<void>(
     context: context,
-    isScrollControlled: true,
-    constraints: const BoxConstraints(maxWidth: 560),
     builder: (_) => _TileGuide(core: core, info: info),
   );
 }
@@ -555,21 +564,17 @@ class _TileGuideState extends State<_TileGuide> {
                 ]),
               ),
               const SizedBox(width: 8),
-              Chip(
-                avatar: Icon(
-                  added ? Icons.check_circle_rounded : Icons.radio_button_unchecked_rounded,
-                  size: 16,
-                  color: added ? m.good : m.muted,
-                ),
-                label: Text(added ? tr('已添加') : tr('未添加')),
+              prism.Chip(
+                label: added ? tr('已添加') : tr('未添加'),
+                selected: added,
               ),
             ]),
             if (widget.info.sdk >= 33) ...[
               const SizedBox(height: 10),
-              FilledButton.icon(
+              prism.FilledButton.icon(
                 onPressed: asking ? null : onAdd,
                 icon: asking
-                    ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                    ? const SizedBox(width: 16, height: 16, child: prism.ActivityIndicator(size: 16))
                     : const Icon(Icons.add_rounded),
                 label: Text(buttonLabel),
               ),
@@ -579,7 +584,7 @@ class _TileGuideState extends State<_TileGuide> {
       );
     }
 
-    return SafeArea(
+    return PrismBridge(child: SafeArea(
       child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
         child: Column(
@@ -638,7 +643,7 @@ class _TileGuideState extends State<_TileGuide> {
               style: TextStyle(color: m.muted, fontSize: 13),
             ),
             const SizedBox(height: 10),
-            OutlinedButton.icon(
+            prism.OutlinedButton.icon(
               onPressed: widget.core.openAutostart,
               icon: const Icon(Icons.open_in_new_rounded),
               label: Text(_vendor ? tr('打开自启动设置') : tr('打开应用设置')),
@@ -646,6 +651,6 @@ class _TileGuideState extends State<_TileGuide> {
           ],
         ),
       ),
-    );
+    ));
   }
 }

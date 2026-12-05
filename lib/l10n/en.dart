@@ -226,6 +226,7 @@ const en = <String, String>{
   '订阅自带 DNS 时用订阅的；没有时（节点库、Base64 订阅、借用规则）用下面的':
       "Subscriptions with their own DNS keep it; others (node library, Base64, borrowed rules) use the one below",
   'dns（YAML）': 'dns (YAML)',
+  '更多': 'More',
   '恢复默认': 'Reset to default',
   '保存 DNS': 'Save DNS',
   '嗅探': 'Sniffing',

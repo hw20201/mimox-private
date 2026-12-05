@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:yaml/yaml.dart';
 
 import 'mimo_dropdown.dart';
@@ -10,6 +11,7 @@ import '../domain/generator.dart' show DnsPreset, defaultDns, dnsPresetConfig;
 import '../domain/yaml_writer.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'prism_tiles.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 
@@ -90,7 +92,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
         padding: const EdgeInsets.only(bottom: 32),
         children: [
           const SectionTitle('DNS'),
-          SwitchListTile(
+          PrismSwitchTile(
             title: Text(tr('总是使用下面的 DNS')),
             subtitle: Text(
               st.dnsForce
@@ -124,10 +126,10 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
                       (DnsPreset.cnDoh, tr('国内防劫持 DoH')),
                       (DnsPreset.overseasDoh, tr('海外 DoH')),
                     ])
-                      ChoiceChip(
-                        label: Text(entry.$2),
+                      prism.Chip(
+                        label: entry.$2,
                         selected: _matchedPreset(st.ipv6) == entry.$1,
-                        onSelected: (_) => _applyPreset(entry.$1, st.ipv6),
+                        onPressed: () => _applyPreset(entry.$1, st.ipv6),
                       ),
                   ],
                 ),
@@ -136,37 +138,49 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: TextField(
-              controller: _dns,
-              maxLines: null,
-              minLines: 10,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
-              decoration: InputDecoration(
-                border: const OutlineInputBorder(),
-                labelText: tr('dns（YAML）'),
-                alignLabelWithHint: true,
-                errorText: _dnsError,
-                errorMaxLines: 3,
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    tr('dns（YAML）'),
+                    style: prism.AppTextStyle.footnote.of(context),
+                  ),
+                ),
+                prism.TextField(
+                  controller: _dns,
+                  maxLines: null,
+                  minLines: 10,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  decoration: prism.InputDecoration(
+                    errorText: _dnsError,
+                    errorMaxLines: 3,
+                  ),
+                ),
+              ],
             ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Row(
               children: [
-                TextButton(
+                prism.TextButton(
                   onPressed: () => setState(
                     () => _dns.text = toYaml(defaultDns(ipv6: st.ipv6)),
                   ),
                   child: Text(tr('恢复默认')),
                 ),
                 const Spacer(),
-                FilledButton(onPressed: _saveDns, child: Text(tr('保存 DNS'))),
+                prism.FilledButton(
+                  onPressed: _saveDns,
+                  child: Text(tr('保存 DNS')),
+                ),
               ],
             ),
           ),
           SectionTitle(tr('嗅探')),
-          SwitchListTile(
+          PrismSwitchTile(
             title: Text(tr('域名嗅探')),
             subtitle: Text(
               tr(
@@ -180,7 +194,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
             },
           ),
           const SectionTitle('TUN'),
-          ListTile(
+          PrismTile(
             title: Text(tr('协议栈')),
             subtitle: Text(
               Platform.isAndroid
@@ -202,7 +216,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
                     },
             ),
           ),
-          ListTile(
+          PrismTile(
             title: const Text('MTU'),
             subtitle: Text(
               '${st.tunMtu}${Platform.isAndroid ? tr(' · 修改后重新连接生效') : ''}',

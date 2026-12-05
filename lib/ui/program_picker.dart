@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -14,6 +15,7 @@ import 'theme.dart';
 import 'card_panel.dart';
 import 'widgets.dart';
 import 'prism_bar.dart';
+import 'prism_bridge.dart';
 
 /// One program chosen in the picker, as a rule pattern.
 class PickedProgram {
@@ -44,10 +46,8 @@ Future<int> addProgramsFlow(BuildContext context, AppState s) async {
         )
       : await push<List<PickedProgram>>(context, ProgramPickerPage(existing: existing));
   if (picked == null || picked.isEmpty || !context.mounted) return 0;
-  final action = await showModalBottomSheet<({String action, String? group})>(
+  final action = await prism.showSheet<({String action, String? group})>(
     context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
     builder: (_) => _ActionSheet(s: s, count: picked.length),
   );
   if (action == null) return 0;
@@ -177,7 +177,7 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
       if (items == null) {
         return _error != null
             ? Center(child: Text(_error!, style: TextStyle(color: m.muted)))
-            : const Center(child: CircularProgressIndicator());
+            : const Center(child: prism.ActivityIndicator());
       }
       final shown = filter(items);
       if (shown.isEmpty) return Center(child: Text(empty ?? tr('没有找到'), style: TextStyle(color: m.muted)));
@@ -202,13 +202,13 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
       });
     }
 
-    return DefaultTabController(
+    return PrismBridge(child: DefaultTabController(
       length: 3,
       child: Scaffold(
         appBar: mimoBar(context, tr('选择程序'),
           actions: [
-            TextButton.icon(onPressed: _browseExe, icon: const Icon(Icons.description_outlined, size: 18), label: Text(tr('浏览 exe'))),
-            TextButton.icon(onPressed: _browseFolder, icon: const Icon(Icons.folder_open_rounded, size: 18), label: Text(tr('选文件夹'))),
+            prism.TextButton.icon(onPressed: _browseExe, icon: const Icon(Icons.description_outlined, size: 18), label: Text(tr('浏览 exe'))),
+            prism.TextButton.icon(onPressed: _browseFolder, icon: const Icon(Icons.folder_open_rounded, size: 18), label: Text(tr('选文件夹'))),
             const SizedBox(width: 8),
           ],
           bottom: PreferredSize(
@@ -216,8 +216,8 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
             child: Column(children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
-                child: TextField(
-                  decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: tr('搜索程序或路径'), isDense: true),
+                child: prism.SearchField(
+                  hintText: tr('搜索程序或路径'),
                   onChanged: (v) => setState(() => _q = v.trim()),
                 ),
               ),
@@ -236,9 +236,13 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Row(children: [
-                FilterChip(label: Text(tr('显示系统进程')), selected: _system, onSelected: (v) => setState(() => _system = v)),
+                prism.Chip(
+                  label: tr('显示系统进程'),
+                  selected: _system,
+                  onPressed: () => setState(() => _system = !_system),
+                ),
                 const Spacer(),
-                IconButton(tooltip: tr('刷新'), onPressed: _loadRunning, icon: const Icon(Icons.refresh_rounded)),
+                prism.IconButton(tooltip: tr('刷新'), onPressed: _loadRunning, icon: const Icon(Icons.refresh_rounded)),
               ]),
             ),
             Expanded(child: list(_running == null ? null : _runningItems())),
@@ -255,7 +259,7 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
                 ),
               ),
               const SizedBox(width: 12),
-              FilledButton(
+              prism.FilledButton(
                 onPressed: _sel.isEmpty ? null : () => Navigator.pop(context, _sel.values.toList()),
                 child: Text(tr('下一步')),
               ),
@@ -263,7 +267,7 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
           ),
         ),
       ),
-    );
+    ));
   }
 }
 
@@ -276,13 +280,12 @@ class _ProgramTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final icon = item.p.icon;
-    return Material(
-      color: selected && !added ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.10) : Colors.transparent,
-      borderRadius: BorderRadius.circular(kRadiusSmall),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(kRadiusSmall),
-        onTap: onTap,
-        child: Padding(
+    return prism.PressRegion(
+      onTap: onTap,
+      shape: prism.AppShape.all(kRadiusSmall),
+      fill: selected && !added ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.10) : null,
+      overlay: prism.PressRegion.pressOverlay,
+      child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Row(children: [
             SizedBox(
@@ -304,10 +307,9 @@ class _ProgramTile extends StatelessWidget {
                 ],
               ),
             ),
-            Checkbox(value: selected, onChanged: onTap == null ? null : (_) => onTap!()),
+            prism.Checkbox(value: selected, onChanged: onTap == null ? null : (_) => onTap!()),
           ]),
         ),
-      ),
     );
   }
 }
@@ -329,7 +331,11 @@ class _ActionSheetState extends State<_ActionSheet> {
   Widget build(BuildContext context) {
     final groups = [for (final g in widget.s.groups) g.name];
     final m = Mimo.of(context);
-    return SafeArea(
+    // The radio rows and the dropdown are Material widgets: prism's sheet
+    // does not bring a Material ancestor of its own.
+    return Material(
+      type: MaterialType.transparency,
+      child: SafeArea(
       child: Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
         child: SingleChildScrollView(
@@ -359,7 +365,7 @@ class _ActionSheetState extends State<_ActionSheet> {
               RadioListTile(value: 'reject', title: Text(tr('拒绝')), subtitle: Text(tr('这些程序不能联网'))),
               Padding(
                 padding: const EdgeInsets.fromLTRB(24, 8, 24, 12),
-                child: FilledButton(
+                child: prism.FilledButton(
                   onPressed: _action == 'force_group' && _group == null
                       ? null
                       : () => Navigator.pop(context, (action: _action, group: _group)),
@@ -370,6 +376,6 @@ class _ActionSheetState extends State<_ActionSheet> {
           ),
         ),
       ),
-    );
+    ));
   }
 }

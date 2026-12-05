@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'mimo_dropdown.dart';
 import '../app/providers.dart';
@@ -8,6 +9,7 @@ import '../data/db.dart';
 import '../domain/overrides.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'prism_tiles.dart';
 import 'tools_page.dart' show maskSecrets;
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
@@ -60,7 +62,7 @@ class _OverridesPageState extends ConsumerState<OverridesPage> {
         label: Text(tr('新建覆写')),
       ),
       body: items == null
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: prism.ActivityIndicator())
           : items.isEmpty
           ? Empty(
               Icons.layers_outlined,
@@ -75,8 +77,7 @@ class _OverridesPageState extends ConsumerState<OverridesPage> {
                     content: Text(s.lastError!),
                     actions: const [SizedBox.shrink()],
                   ),
-                ListTile(
-                  dense: true,
+                PrismTile(
                   title: Text(
                     tr(
                       '执行顺序：可视化 → YAML 合并 → JS 脚本；同类按列表顺序（可拖动）。端口、控制端点、TUN 开关等由 App 管理，覆写改不了。',
@@ -100,7 +101,7 @@ class _OverridesPageState extends ConsumerState<OverridesPage> {
                     },
                     itemBuilder: (context, i) {
                       final o = items[i];
-                      return ListTile(
+                      return PrismTile(
                         key: ValueKey(o.id),
                         leading: Icon(switch (OverrideKind.byId(o.kind)) {
                           OverrideKind.visual => Icons.tune,
@@ -111,7 +112,7 @@ class _OverridesPageState extends ConsumerState<OverridesPage> {
                         subtitle: Text(
                           '${overrideKindLabel(OverrideKind.byId(o.kind))} · ${o.profileId == null ? tr('全部配置') : tr('仅「{0}」', [names[o.profileId] ?? '?'])}',
                         ),
-                        trailing: Switch(
+                        trailing: prism.Switch(
                           value: o.enabled,
                           onChanged: (v) =>
                               _change(() => s.repo.setOverrideEnabled(o.id, v)),
@@ -323,30 +324,35 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
       appBar: mimoBar(context, widget.existing == null ? tr('新建覆写') : tr('编辑覆写'),
         actions: [
           if (widget.existing != null)
-            IconButton(
+            prism.IconButton(
               tooltip: tr('删除'),
               onPressed: _delete,
               icon: const Icon(Icons.delete_outline),
             ),
-          TextButton(onPressed: _busy ? null : _preview, child: Text(tr('预览'))),
-          TextButton(onPressed: _busy ? null : _save, child: Text(tr('保存'))),
+          prism.TextButton(
+            onPressed: _busy ? null : _preview,
+            child: Text(tr('预览')),
+          ),
+          prism.TextButton(
+            onPressed: _busy ? null : _save,
+            child: Text(tr('保存')),
+          ),
         ],
       ),
       body: AdaptiveListView(
         padding: const EdgeInsets.all(16),
         children: [
-          TextField(
+          prism.TextField(
             controller: _name,
-            decoration: InputDecoration(labelText: tr('名称')),
+            decoration: prism.InputDecoration(hintText: tr('名称')),
           ),
           const SizedBox(height: 12),
-          SegmentedButton<OverrideKind>(
+          prism.SegmentedControl<OverrideKind>(
             segments: [
-              for (final k in OverrideKind.values)
-                ButtonSegment(value: k, label: Text(overrideKindLabel(k))),
+              for (final k in OverrideKind.values) (k, overrideKindLabel(k)),
             ],
-            selected: {_kind},
-            onSelectionChanged: (v) => _setKind(v.single),
+            value: _kind,
+            onChanged: _setKind,
           ),
           const SizedBox(height: 12),
           MimoDropdownField<int?>(
@@ -363,29 +369,27 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
             onChanged: (v) => setState(() => _profileId = v),
           ),
           const SizedBox(height: 12),
-          TextField(
+          Text(
+            _kind == OverrideKind.script ? 'JavaScript' : 'YAML',
+            style: prism.AppTextStyle.footnote.of(context),
+          ),
+          const SizedBox(height: 4),
+          prism.TextField(
             controller: _content,
             maxLines: null,
             minLines: 12,
             style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-            decoration: InputDecoration(
-              labelText: _kind == OverrideKind.script ? 'JavaScript' : 'YAML',
-              alignLabelWithHint: true,
-              border: const OutlineInputBorder(),
-            ),
           ),
           if (_busy)
             const Padding(
               padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator()),
+              child: Center(child: prism.ActivityIndicator()),
             ),
           if (_error != null)
-            Card(
-              color: Theme.of(context).colorScheme.errorContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: SelectableText(_error!),
-              ),
+            prism.Card(
+              isError: true,
+              padding: const EdgeInsets.all(12),
+              child: SelectableText(_error!),
             ),
           if (_logs.isNotEmpty) ...[
             const SectionTitle('console.log'),
@@ -397,7 +401,7 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
           if (_result != null && _error == null) ...[
             SectionTitle(
               tr('预览：最终配置'),
-              trailing: IconButton(
+              trailing: prism.IconButton(
                 icon: const Icon(Icons.copy),
                 onPressed: () =>
                     copyText(context, maskSecrets(_result!), what: tr('配置文本')),
