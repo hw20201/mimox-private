@@ -6,4 +6,11 @@ import 'settings.dart';
 /// Opened in main() and injected with `overrideWith` (SPEC §8: Riverpod).
 final appStateProvider = ChangeNotifierProvider<AppState>((ref) => throw UnimplementedError('override in main'));
 
-final settingsProvider = ChangeNotifierProvider<AppSettings>((ref) => ref.watch(appStateProvider).settings);
+/// [AppSettings] is owned by [AppState] (created in main and used for the whole
+/// process), so the provider only listens to it: `disposeNotifier: false` keeps
+/// a disposed container from disposing a notifier AppState still uses, which
+/// made the next container throw "A AppSettings was used after being disposed".
+final settingsProvider = ChangeNotifierProvider<AppSettings>(
+  (ref) => ref.watch(appStateProvider).settings,
+  disposeNotifier: false,
+);
