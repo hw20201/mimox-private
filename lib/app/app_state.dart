@@ -883,6 +883,11 @@ class AppState extends ChangeNotifier {
   /// own and fetches the test URL through it. Xray nodes (they need the
   /// running plugin) and chains are left untested.
   Future<void> _testOffline(Iterable<String> names) async {
+    if (await core.isEmbedded()) {
+      lastError = tr('未连接时不能测速：当前内核不支持离线测速，连接后再测');
+      notifyListeners();
+      return;
+    }
     if (_offlineProxies.isEmpty) await loadOfflineGroups();
     final specs = <Map<String, Object?>>[];
     for (final n in names.toSet()) {

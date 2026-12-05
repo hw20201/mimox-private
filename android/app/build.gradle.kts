@@ -15,6 +15,20 @@ if (keystorePropertiesFile.exists()) {
     keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
 }
 
+// jniLibs carries a prebuilt core for every ABI we ever build for, and
+// Flutter's --target-platform does not filter them: an arm64 APK would
+// otherwise ship the x86_64 libconcord.so as well (tens of megabytes).
+// Keep only the ABIs this build targets.
+val targetPlatforms = (project.findProperty("target-platform") as String?)
+    ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+val abiByPlatform = mapOf(
+    "android-arm64" to "arm64-v8a",
+    "android-arm" to "armeabi-v7a",
+    "android-x64" to "x86_64",
+    "android-x86" to "x86",
+)
+val abis = targetPlatforms?.mapNotNull { abiByPlatform[it] }?.distinct()
+
 android {
     namespace = "io.github.seweratian.mimox"
     compileSdk = flutter.compileSdkVersion
@@ -26,6 +40,10 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            if (!abis.isNullOrEmpty()) {
+                val everyAbi = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+                excludes += everyAbi.minus(abis.toSet()).map { "lib/$it/**" }
+            }
         }
     }
 
@@ -58,6 +76,7 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
     }
 
     buildTypes {

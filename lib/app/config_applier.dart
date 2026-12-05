@@ -172,6 +172,10 @@ class ConfigApplier {
         : null;
     final gen = generateConfig(input, xrayEndpoints: xray);
     final warnings = [for (final w in gen.warnings) '$w'];
+    if (gen.xrayPlugin != null && await core.isEmbedded()) {
+      final n = (gen.xrayPlugin!['inbounds'] as List?)?.length ?? 0;
+      warnings.add(tr('有 {0} 个节点需要 Xray 插件，当前内核不支持，这些节点会连不上', ['$n']));
+    }
     if (persistOrphans) {
       if (gen.orphanedAdditionIds.isNotEmpty) {
         await (db.update(db.groupAdditions)..where((a) => a.id.isIn(gen.orphanedAdditionIds)))
@@ -194,6 +198,9 @@ class ConfigApplier {
     OverrideResult res;
     try {
       res = await applyOverrides(gen.config, items, profileName: profile.name, script: (js, cfg, name) async {
+        if (await core.isEmbedded()) {
+          return ScriptOutcome(config: null, logs: const [], error: tr('当前内核不支持 JS 覆写（script）'));
+        }
         final o = await core.runScript(js, cfg, name);
         return ScriptOutcome(config: o.config, logs: o.logs, error: o.error);
       });

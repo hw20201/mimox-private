@@ -1092,6 +1092,11 @@ const en = <String, String>{
   '更新服务': 'Update service',
   '服务已更新': 'Service updated',
   '测速失败：{0}': 'Delay test failed: {0}',
+  '有 {0} 个节点需要 Xray 插件，当前内核不支持，这些节点会连不上':
+      '{0} nodes need the Xray plugin, which this core does not have: they will not connect',
+  '当前内核不支持 JS 覆写（script）': 'This core cannot run JS overrides (script)',
+  '未连接时不能测速：当前内核不支持离线测速，连接后再测':
+      'Cannot test while disconnected: this core has no offline delay test, connect first',
   '管理配置': 'Manage profiles',
   '还没有订阅': 'No subscriptions yet',
   '进程代理：只有这些程序走 MimoX，其余程序直连。': 'Process proxy: only these programs go through MimoX; the rest connect directly.',

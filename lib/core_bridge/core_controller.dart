@@ -99,6 +99,11 @@ abstract class CoreController {
   /// Puts back a system proxy a crashed run left behind (SPEC §6.2).
   Future<void> restoreStaleSystemProxy() async {}
 
+  /// True when the core is an embedded engine instead of the Go core: it has
+  /// no Xray plugin (SPEC §6.4), no JS override sandbox (SPEC §3.11) and no
+  /// offline proxy tests (they build proxies without a running core).
+  Future<bool> isEmbedded() async => false;
+
   void dispose() {}
 }
 

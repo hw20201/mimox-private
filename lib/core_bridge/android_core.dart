@@ -96,6 +96,15 @@ class AndroidCore extends CoreController {
   }
 
   @override
+  Future<bool> isEmbedded() async {
+    try {
+      return await endpoint() is TcpEndpoint;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   bool get supportsPerApp => true;
 
   /// Invalidates cached native VPN config/options so tile/boot never start a
