@@ -102,6 +102,30 @@ object ConcordHost {
         e.message ?: e.toString()
     }
 
+    /**
+     * Engine only, no tun: the delay test works before connecting. `engine.start`
+     * opens the listeners, which a later connect reuses.
+     */
+    fun ensureEngine(home: File, config: File, secret: String): String? = try {
+        ensureInit(home)
+        call(
+            "config.apply",
+            JSONObject()
+                .put("profile", JSONObject().put("path", config.absolutePath))
+                .put("overlay", JSONObject())
+                .put("selection", JSONObject())
+                .put("options", JSONObject()),
+        )
+        call(
+            "config.patch",
+            JSONObject().put("externalController", "127.0.0.1:$CONTROLLER_PORT").put("secret", secret),
+        )
+        call("engine.start", JSONObject())
+        null
+    } catch (e: Exception) {
+        e.message ?: e.toString()
+    }
+
     /** One JSON-RPC call: the shim's `core.hello` runs first and must be accepted. */
     fun call(method: String, params: JSONObject = JSONObject()): JSONObject {
         val request = JSONObject()

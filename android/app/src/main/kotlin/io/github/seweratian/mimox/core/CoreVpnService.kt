@@ -390,7 +390,18 @@ class CoreVpnService : VpnService() {
         if (method.isEmpty()) return "rpc: method is missing"
         val params = request.optJSONObject("params") ?: org.json.JSONObject()
         val hostErr = ConcordHost.start(this)
-        if (hostErr != null) hostErr else {
+        if (hostErr != null) hostErr else if (method == "engine.ensure") {
+            // Engine only, no tun: the delay test works before connecting.
+            val err = ConcordHost.ensureEngine(
+                CoreProtocol.homeDir(this),
+                CoreProtocol.configFile(this),
+                randomSecret(),
+            )
+            if (err != null) err else {
+                java.io.File(outPath).writeText(org.json.JSONObject().put("ok", true).toString())
+                null
+            }
+        } else {
             val result = ConcordHost.call(method, params)
             java.io.File(outPath).writeText(result.toString())
             null

@@ -421,9 +421,10 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                   child: Text(tr('保存为本地配置')),
                 )
               : prism.FilledButton(
-                  onPressed: usable.isEmpty || s.busy
+                  onPressed: usable.isEmpty
                       ? null
                       : () async {
+                          if (s.busy) return;
                           final msg = await s.confirmImport(
                             _items,
                             addToLibrary: _addToLibrary,
