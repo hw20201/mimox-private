@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window behind the first Flutter frame: the app opens dark, so the launcher
+         splash must be dark too instead of the template's white. -->
+    <color name="launch_bg">#05070D</color>
+</resources>
