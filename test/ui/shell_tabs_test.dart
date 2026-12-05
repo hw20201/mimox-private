@@ -5,6 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' show NavigationDock;
 import 'package:mimox/app/app_state.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
@@ -102,12 +103,21 @@ void main() {
       await t.pump(const Duration(milliseconds: 100));
     }
 
+    // The dock is prism_ui's glass bar now: entries have no Material icons
+    // to find, so tap them by the geometry the dock lays out (edge margin
+    // 21 + bar padding 4 on both sides, five entries across).
+    Future<void> tapDock(int i) async {
+      final r = t.getRect(find.byType(NavigationDock));
+      final span = r.width - 2 * 21 - 2 * 4;
+      await t.tapAt(Offset(r.left + 21 + 4 + span * (i + 0.5) / 5, r.bottom - 21 - 31));
+    }
+
     for (var round = 0; round < 2; round++) {
-      await t.tap(find.byIcon(Icons.settings_outlined).first);
+      await tapDock(4);
       for (var i = 0; i < 10; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
-      await t.tap(find.byIcon(Icons.public_outlined).first);
+      await tapDock(0);
       for (var i = 0; i < 10; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }

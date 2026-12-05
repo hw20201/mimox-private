@@ -3,6 +3,8 @@ import 'dart:ui' show ImageFilter;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/icons/icons.dart' as prism_icons;
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/deep_links.dart';
@@ -15,6 +17,8 @@ import '../domain/deep_link.dart';
 import '../app/updater.dart' show Release;
 import 'common.dart';
 import 'compact_home.dart';
+import 'prism_bridge.dart';
+import 'prism_glyphs.dart';
 import 'desktop_frame.dart';
 import 'dns_page.dart';
 import 'import_page.dart';
@@ -434,7 +438,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           ),
           child: wide || rail
               ? const SizedBox(key: ValueKey('no-tabs'), width: double.infinity)
-              : _TabBar(key: const ValueKey('tabs'), dests: dests, index: index, onSelect: go),
+              : _TabBar(key: const ValueKey('tabs'), dests: dests, index: index, onSelect: go, earth: earth),
         ),
       ),
     );
@@ -1012,37 +1016,59 @@ class _StatusCard extends StatelessWidget {
 
 // ---------------------------------------------------------------- phone
 
-/// The bottom navigation, FlClash style: a full-width bar sitting on the
-/// bottom edge, an icon over its label for every entry, and the selected
-/// entry's icon in a tinted pill. No floating capsule, no outer corners.
+/// The bottom navigation, prism_ui's floating glass dock: a translucent
+/// capsule with the selected entry's lens inside it. The tiny window keeps
+/// the plain bar: the dock needs room for a label under every icon.
 class _TabBar extends StatelessWidget {
   const _TabBar({
     super.key,
     required this.dests,
     required this.index,
     required this.onSelect,
+    required this.earth,
   });
   final List<_Dest> dests;
   final int index;
   final ValueChanged<int> onSelect;
+  final bool earth;
+
+  prism_icons.Glyph _glyphOf(String id) => switch (id) {
+    'home' => earth ? DockGlyphs.globe : DockGlyphs.home,
+    'proxies' => DockGlyphs.proxies,
+    'profiles' => DockGlyphs.profiles,
+    'tools' => DockGlyphs.tools,
+    'settings' => DockGlyphs.settings,
+    _ => DockGlyphs.home,
+  };
 
   @override
   Widget build(BuildContext context) {
-    final m = Mimo.of(context);
-    // A tiny window (the mini Earth home): icons only, a thinner bar.
     final sz = MediaQuery.sizeOf(context);
     final tiny = sz.width < 300 || sz.height < 480;
+    if (tiny) return _miniBar(context);
+    return PrismBridge(
+      child: prism.NavigationDock(
+        destinations: [
+          for (final d in dests)
+            prism.NavigationDockDestination(glyph: _glyphOf(d.id), label: d.label),
+        ],
+        selectedIndex: index,
+        onSelected: onSelect,
+      ),
+    );
+  }
+
+  Widget _miniBar(BuildContext context) {
+    final m = Mimo.of(context);
     return DecoratedBox(
       decoration: BoxDecoration(
         color: m.panel.withValues(alpha: 0.94),
-        border: Border(
-          top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-        ),
+        border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.06))),
       ),
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: tiny ? 48 : 64,
+          height: 48,
           child: Row(
             children: [
               for (var i = 0; i < dests.length; i++)
@@ -1050,7 +1076,7 @@ class _TabBar extends StatelessWidget {
                   child: _TabItem(
                     d: dests[i],
                     selected: i == index,
-                    compact: tiny,
+                    compact: true,
                     onTap: () => onSelect(i),
                   ),
                 ),
