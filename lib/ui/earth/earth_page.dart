@@ -24,6 +24,7 @@ import '../../core_bridge/tun_service.dart';
 import '../widgets.dart';
 import 'flip.dart';
 import '../profile_picker.dart';
+import '../prism_tiles.dart';
 import 'globe.dart';
 
 /// Earth mode home (replaces the old simple mode): the nodes of the default
@@ -220,12 +221,8 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     if (r.region != null) {
       setState(() => _focus = (lat: r.region!.lat, lon: r.region!.lon));
     }
-    showModalBottomSheet<void>(
+    prism.showSheet<void>(
       context: context,
-      isScrollControlled: true,
-      // A light scrim: the globe turning to the region stays visible.
-      barrierColor: Colors.black.withValues(alpha: 0.15),
-      constraints: const BoxConstraints(maxWidth: 560),
       builder: (_) => _RegionSheet(regionId: r.id),
     );
   }
@@ -936,118 +933,86 @@ class _RegionSheet extends ConsumerWidget {
     final chain = g == null ? const <String>[] : s.chainOf(g.name);
     final leaf = chain.isEmpty ? null : chain.last;
     final h = MediaQuery.sizeOf(context).height;
-    return ConstrainedBox(
-      // Leave most of the globe visible so its turn to the region shows.
-      constraints: BoxConstraints(maxHeight: h * 0.42),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
-            child: Row(
-              children: [
-                _CodeBadge(r.region?.code ?? '?', size: 40),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        r.name,
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      Text(
-                        tr('{0} 个节点', [r.nodes.length]),
-                        style: TextStyle(color: m.muted, fontSize: 12),
-                      ),
-                    ],
-                  ),
-                ),
-                prism.TextButton.icon(
-                  onPressed: () => s.testMany(r.nodes),
-                  icon: const Icon(Icons.bolt_rounded, size: 18),
-                  label: Text(tr('测速')),
-                ),
-              ],
-            ),
-          ),
-          Flexible(
-            child: ListView.builder(
-              shrinkWrap: true,
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
-              itemCount: r.nodes.length,
-              itemBuilder: (context, i) {
-                final n = r.nodes[i];
-                final sel = n == leaf;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Panel(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    gradient: sel ? m.accentSoft : null,
-                    onTap: () async {
-                      await s.selectLeaf(n);
-                      if (context.mounted) Navigator.pop(context);
-                    },
-                    child: Row(
+    return PrismBridge(
+      child: ConstrainedBox(
+        // Leave most of the globe visible so its turn to the region shows.
+        constraints: BoxConstraints(maxHeight: h * 0.42),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+              child: Row(
+                children: [
+                  _CodeBadge(r.region?.code ?? '?', size: 40),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          sel
-                              ? Icons.radio_button_checked_rounded
-                              : Icons.radio_button_off_rounded,
-                          size: 20,
-                          color: sel
-                              ? Theme.of(context).colorScheme.primary
-                              : m.muted,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                n,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontWeight: sel
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                ),
-                              ),
-                              if (s.nodeByName[n] case final node?)
-                                Row(
-                                  children: [
-                                    Text(
-                                      node.type,
-                                      style: TextStyle(
-                                        color: m.muted,
-                                        fontSize: 11.5,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    NodeTags(node),
-                                  ],
-                                ),
-                            ],
-                          ),
-                        ),
-                        DelayPill(
-                          s.delays[n],
-                          testing: s.testing.contains(n),
-                          onTap: () => s.testOne(n),
+                        Text(r.name, style: prism.AppTextStyle.title3.of(context)),
+                        Text(
+                          tr('{0} 个节点', [r.nodes.length]),
+                          style: prism.AppTextStyle.footnote
+                              .of(context)
+                              .copyWith(color: m.muted),
                         ),
                       ],
                     ),
                   ),
-                );
-              },
+                  prism.TextButton.icon(
+                    onPressed: () => s.testMany(r.nodes),
+                    icon: const Icon(Icons.bolt_rounded, size: 18),
+                    label: Text(tr('测速')),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
+                itemCount: r.nodes.length,
+                itemBuilder: (context, i) {
+                  final n = r.nodes[i];
+                  final sel = n == leaf;
+                  final node = s.nodeByName[n];
+                  return PrismTile(
+                    selected: sel,
+                    leading: Icon(
+                      sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                      size: 20,
+                      color: sel ? Theme.of(context).colorScheme.primary : m.muted,
+                    ),
+                    title: Text(n, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    subtitle: node == null
+                        ? null
+                        : Row(
+                            children: [
+                              Text(
+                                node.type,
+                                style: TextStyle(color: m.muted, fontSize: 11.5),
+                              ),
+                              const SizedBox(width: 6),
+                              NodeTags(node),
+                            ],
+                          ),
+                    trailing: DelayPill(
+                      s.delays[n],
+                      testing: s.testing.contains(n),
+                      onTap: () => s.testOne(n),
+                    ),
+                    onTap: () async {
+                      await s.selectLeaf(n);
+                      if (context.mounted) Navigator.pop(context);
+                    },
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
