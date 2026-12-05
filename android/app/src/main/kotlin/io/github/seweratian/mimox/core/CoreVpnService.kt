@@ -50,7 +50,8 @@ class CoreVpnService : VpnService() {
         when (msg.what) {
             CoreProtocol.MSG_REGISTER -> msg.replyTo?.let { clients += it; pushState(it) }
             CoreProtocol.MSG_UNREGISTER -> msg.replyTo?.let { clients -= it }
-            CoreProtocol.MSG_VALIDATE, CoreProtocol.MSG_RELOAD, CoreProtocol.MSG_CALL -> handleRequest(msg)
+            CoreProtocol.MSG_VALIDATE, CoreProtocol.MSG_RELOAD, CoreProtocol.MSG_CALL,
+            CoreProtocol.MSG_RPC -> handleRequest(msg)
         }
         true
     })
@@ -389,16 +390,29 @@ class CoreVpnService : VpnService() {
         val method = request.optString("method")
         if (method.isEmpty()) return "rpc: method is missing"
         val params = request.optJSONObject("params") ?: org.json.JSONObject()
+        Log.i("MimoXConcord", "rpcCall: $method")
         val hostErr = ConcordHost.start(this)
         if (hostErr != null) hostErr else if (method == "engine.ensure") {
             // Engine only, no tun: the delay test works before connecting.
+            // The UI hands over the active profile's config; the REST
+            // controller answers with the secret in out.json.
+            val configText = params.optString("config")
+            if (configText.isNotEmpty()) CoreProtocol.configFile(this).writeText(configText)
+            val residentSecret = randomSecret()
             val err = ConcordHost.ensureEngine(
                 CoreProtocol.homeDir(this),
                 CoreProtocol.configFile(this),
-                randomSecret(),
+                residentSecret,
             )
             if (err != null) err else {
-                java.io.File(outPath).writeText(org.json.JSONObject().put("ok", true).toString())
+                java.io.File(outPath).writeText(
+                    org.json.JSONObject()
+                        .put("ok", true)
+                        .put("host", "127.0.0.1")
+                        .put("port", CoreProtocol.CONCORD_CONTROLLER_PORT)
+                        .put("secret", residentSecret)
+                        .toString(),
+                )
                 null
             }
         } else {

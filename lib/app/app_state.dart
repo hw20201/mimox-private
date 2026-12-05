@@ -879,23 +879,40 @@ class AppState extends ChangeNotifier {
   /// disconnected (from the config built for the offline groups).
   Map<String, Map<String, Object?>> _offlineProxies = const {};
 
-  /// Tests proxies without connecting: the core builds each one on its
-  /// own and fetches the test URL through it. Xray nodes (they need the
-  /// running plugin) and chains are left untested.
+  /// Tests proxies without connecting. On Android the embedded core keeps its
+  /// engine resident (no tun needed) and every node is timed through its REST
+  /// controller; on desktop the core's offline delay tool does the work. Xray
+  /// nodes (they need the running plugin) and chains are left untested.
   Future<void> _testOffline(Iterable<String> names) async {
-    if (await core.isEmbedded()) {
-      // No tun needed: the core can run its engine on its own for a delay test.
-      // A stuck core must not hang the tap.
-      final r = await core
-          .rpc('engine.ensure')
-          .timeout(const Duration(seconds: 6), onTimeout: () => {'error': 'timeout'});
-      if (r['error'] != null) {
-        lastError = tr('未连接时不能测速：当前内核不支持离线测速，连接后再测');
-        notifyListeners();
-        return;
-      }
-    }
     if (_offlineProxies.isEmpty) await loadOfflineGroups();
+    final resident = await _residentApi();
+    if (resident != null) {
+      final ids = [for (final n in names.toSet()) if (_offlineProxies[n] != null) n];
+      if (ids.isEmpty) return;
+      testing.addAll(ids);
+      notifyListeners();
+      try {
+        final k = settings.testConcurrency.clamp(1, 64);
+        for (var i = 0; i < ids.length; i += k) {
+          await Future.wait([
+            for (final n in ids.skip(i).take(k))
+              resident
+                  .delay(n, url: settings.testUrl, timeoutMs: settings.testTimeoutMs)
+                  .then((d) => delays[n] = d ?? -1, onError: (_) => delays[n] = -1),
+          ]);
+          notifyListeners();
+        }
+      } finally {
+        testing.removeAll(ids);
+        notifyListeners();
+      }
+      return;
+    }
+    if (core is AndroidCore) {
+      lastError = tr('未连接时不能测速：当前内核不支持离线测速，连接后再测');
+      notifyListeners();
+      return;
+    }
     final specs = <Map<String, Object?>>[];
     for (final n in names.toSet()) {
       final p = _offlineProxies[n];
@@ -930,6 +947,22 @@ class AppState extends ChangeNotifier {
       testing.removeAll(ids);
       notifyListeners();
     }
+  }
+
+  /// The REST controller of the engine kept resident while disconnected, or
+  /// null when this platform/core has none. The UI hands over the active
+  /// profile's config so the engine loads the same nodes the lists show.
+  Future<MihomoApi?> _residentApi() async {
+    if (core is! AndroidCore) return null;
+    // A stuck core must not hang the tap.
+    final r = await core
+        .rpc('engine.ensure', {'config': gen?.yaml ?? ''})
+        .timeout(const Duration(seconds: 6), onTimeout: () => {'error': 'timeout'});
+    final secret = r['secret'];
+    if (secret is! String || secret.isEmpty) return null;
+    final host = '${r['host'] ?? '127.0.0.1'}';
+    final port = (r['port'] as num?)?.toInt() ?? 9095;
+    return MihomoApi(TcpEndpoint(host, port, secret));
   }
 
   /// F-PRX-3: tests a group (all members at once) or a single proxy.

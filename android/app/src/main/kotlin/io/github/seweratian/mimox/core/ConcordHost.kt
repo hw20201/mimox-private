@@ -121,8 +121,10 @@ object ConcordHost {
             JSONObject().put("externalController", "127.0.0.1:$CONTROLLER_PORT").put("secret", secret),
         )
         call("engine.start", JSONObject())
+        Log.i("MimoXConcord", "ensureEngine: engine started")
         null
     } catch (e: Exception) {
+        Log.w("MimoXConcord", "ensureEngine failed: ${e.message}")
         e.message ?: e.toString()
     }
 
