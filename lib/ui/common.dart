@@ -1,7 +1,9 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../l10n/l10n.dart';
+import 'prism_bridge.dart';
 
 String fmtRate(int bps) => '${fmtBytes(bps)}/s';
 
@@ -53,26 +55,24 @@ Future<bool> confirm(
   bool danger = false,
 }) async {
   ok ??= tr('确定');
-  final r = await showDialog<bool>(
+  final r = await prism.showFloatingDialog<bool>(
     context: context,
-    builder: (c) => AlertDialog(
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(c, false),
-          child: Text(tr('取消')),
-        ),
-        FilledButton(
-          style: danger
-              ? FilledButton.styleFrom(
-                  backgroundColor: Theme.of(c).colorScheme.error,
-                )
-              : null,
-          onPressed: () => Navigator.pop(c, true),
-          child: Text(ok!),
-        ),
-      ],
+    child: Builder(
+      builder: (c) => prism.AlertDialog(
+        title: title,
+        destructive: danger,
+        actions: [
+          prism.TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: Text(tr('取消')),
+          ),
+          prism.FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: Text(ok!),
+          ),
+        ],
+        child: Text(body),
+      ),
     ),
   );
   return r ?? false;
@@ -89,23 +89,29 @@ Future<String?> promptText(
   ok ??= tr('保存');
   final ctl = TextEditingController(text: initial);
   try {
-    return await showDialog<String>(
+    return await prism.showFloatingDialog<String>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: ctl,
-          autofocus: true,
-          obscureText: obscure,
-          decoration: InputDecoration(hintText: hint),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, ctl.text),
-            child: Text(ok!),
+      child: Builder(
+        builder: (c) => prism.AlertDialog(
+          title: title,
+          hasFields: true,
+          actions: [
+            prism.TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text(tr('取消')),
+            ),
+            prism.FilledButton(
+              onPressed: () => Navigator.pop(c, ctl.text),
+              child: Text(ok!),
+            ),
+          ],
+          child: prism.TextField(
+            controller: ctl,
+            autofocus: true,
+            obscureText: obscure,
+            decoration: prism.InputDecoration(hintText: hint),
           ),
-        ],
+        ),
       ),
     );
   } finally {
@@ -175,19 +181,22 @@ class SectionTitle extends StatelessWidget {
   final String text;
   final Widget? trailing;
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(16, 16, 8, 4),
-    child: Row(
-      children: [
-        Expanded(
-          child: Text(
-            text,
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(color: Theme.of(context).colorScheme.primary),
+  Widget build(BuildContext context) => PrismBridge(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 8, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              text,
+              style: prism.AppTextStyle.headline.of(context).copyWith(
+                color: context.colorScheme.primary,
+              ),
+            ),
           ),
-        ),
-        ?trailing,
-      ],
+          ?trailing,
+        ],
+      ),
     ),
   );
 }
@@ -199,21 +208,25 @@ class Empty extends StatelessWidget {
   final String text;
   final Widget? action;
   @override
-  Widget build(BuildContext context) => Center(
-    child: Padding(
-      padding: const EdgeInsets.all(32),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 48, color: Theme.of(context).colorScheme.outline),
-          const SizedBox(height: 12),
-          Text(
-            text,
-            textAlign: TextAlign.center,
-            style: TextStyle(color: Theme.of(context).colorScheme.outline),
-          ),
-          if (action != null) ...[const SizedBox(height: 16), action!],
-        ],
+  Widget build(BuildContext context) => PrismBridge(
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 48, color: context.colorScheme.outline),
+            const SizedBox(height: 12),
+            Text(
+              text,
+              textAlign: TextAlign.center,
+              style: prism.AppTextStyle.body.of(context).copyWith(
+                color: context.colorScheme.outline,
+              ),
+            ),
+            if (action != null) ...[const SizedBox(height: 16), action!],
+          ],
+        ),
       ),
     ),
   );

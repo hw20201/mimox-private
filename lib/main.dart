@@ -20,6 +20,7 @@ import 'ui/compact_home.dart';
 import 'ui/desktop_frame.dart';
 import 'ui/shell.dart';
 import 'ui/palettes.dart';
+import 'ui/prism_bridge.dart';
 import 'ui/prism_l10n.dart';
 import 'ui/theme.dart';
 
@@ -116,9 +117,13 @@ class MimoXApp extends ConsumerWidget {
           darkTheme: buildMimoTheme(Brightness.dark, accent: dynamic ? dark?.primary : null, palette: palette, space: earth),
           // Windows: MimoX's own title bar over the pages.
           // Small windows: the compact panel over every page.
-          builder: (context, child) => RepaintBoundary(
-            key: demoBoundary,
-            child: DesktopFrame(child: CompactSwitch(child: child ?? const SizedBox.shrink())),
+          // The prism theme sits above the navigator, so prism components and
+          // dialogs work on every route, not just inside a page's own bridge.
+          builder: (context, child) => PrismBridge(
+            child: RepaintBoundary(
+              key: demoBoundary,
+              child: DesktopFrame(child: CompactSwitch(child: child ?? const SizedBox.shrink())),
+            ),
           ),
           navigatorKey: demoNavigator,
           home: const HomeShell(),

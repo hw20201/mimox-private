@@ -484,37 +484,20 @@ class SettingsGroup extends StatelessWidget {
       if (i > 0) items.add(Divider(height: 1, indent: 56, color: m.border));
       items.add(children[i]);
     }
-    return Padding(
-      padding: margin,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (title != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
-              child: Text(
-                title!.toUpperCase(),
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.6,
-                  color: m.muted,
-                ),
-              ),
-            ),
-          Container(
-            decoration: BoxDecoration(
-              color: m.panel,
-              borderRadius: BorderRadius.circular(kRadius),
-              border: Border.all(color: m.border),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Material(
-              type: MaterialType.transparency,
+    // An iOS grouped list: a small header over one rounded card.
+    return PrismBridge(
+      child: Padding(
+        padding: margin,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (title != null) prism.ListHeader(title: title!),
+            prism.Card(
+              padding: EdgeInsets.zero,
               child: Column(children: items),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
