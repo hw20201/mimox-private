@@ -58,6 +58,11 @@ class Globe extends StatefulWidget {
 
   @override
   State<Globe> createState() => _GlobeState();
+
+  /// Decodes the shader and its textures ahead of the first globe, so the
+  /// earth page opens on the real earth instead of the dot globe. Safe to
+  /// call more than once; costs nothing after the first load.
+  static Future<void> preload() => _loadGpu();
 }
 
 /// The shader and its land texture, loaded once. Null when the GPU path is
@@ -76,6 +81,10 @@ Future<ui.Image> _asset(String path) async {
 
 Future<_Gpu?>? _gpuLoad;
 
+/// The loaded shader, once [loadGpu] finished: a globe that mounts later takes
+/// it straight away instead of painting the dot globe for a frame or two.
+_Gpu? _gpuReady;
+
 Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
   try {
     final program = await ui.FragmentProgram.fromAsset('shaders/earth.frag');
@@ -86,7 +95,7 @@ Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
       _asset('assets/earth/night.jpg'),
       _asset('assets/earth/clouds.jpg'),
     ]);
-    return _Gpu(program.fragmentShader(), imgs[0], imgs[1], imgs[2]);
+    return _gpuReady = _Gpu(program.fragmentShader(), imgs[0], imgs[1], imgs[2]);
   } catch (e) {
     debugPrint('earth shader unavailable: $e');
     return null;
@@ -136,12 +145,24 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
       _v.lat = f.lat.clamp(-50.0, 50.0) * 0.6;
     }
     _ticker = createTicker(_onTick)..start();
-    _loadGpu().then((g) {
-      if (mounted && g != null) setState(() => _gpu = g);
-    });
+    // Already decoded by an earlier globe or by `Globe.preload`: no dot globe.
+    _gpu = _gpuReady;
+    if (_gpu == null) {
+      _loadGpu().then((g) {
+        if (!mounted) return;
+        setState(() {
+          _gpu = g;
+          _gpuLoading = false;
+        });
+      });
+    }
   }
 
   _Gpu? _gpu;
+
+  /// True until the shader load settled; the dot globe is a fallback, not a
+  /// step on the way to the real earth.
+  bool _gpuLoading = _gpuReady == null;
 
   @override
   void didUpdateWidget(covariant Globe old) {
@@ -267,6 +288,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
               m,
               _gpu,
               widget.overlayOpacity,
+              loading: _gpuLoading,
             ),
           ),
         );
@@ -315,10 +337,12 @@ class _GlobePainter extends CustomPainter {
     this.showArc,
     this.m,
     this.gpu,
-    this.overlay,
-  ) : super(repaint: overlay == null ? v : Listenable.merge([v, overlay]));
+    this.overlay, {
+    required this.loading,
+  }) : super(repaint: overlay == null ? v : Listenable.merge([v, overlay]));
   final ValueListenable<double>? overlay;
   final _Gpu? gpu;
+  final bool loading;
   final _View v;
   final List<GlobePin> pins;
   final ({double lat, double lon})? home;
@@ -356,10 +380,42 @@ class _GlobePainter extends CustomPainter {
         Rect.fromCircle(center: c, radius: r * 1.12),
         Paint()..shader = g.shader,
       );
+    } else if (loading) {
+      // Loading: the sphere alone. A dot globe for a few frames and then the
+      // real earth reads as a flash of the wrong globe.
+      _sphere(canvas, c, r);
     } else {
       _dotGlobe(canvas, c, r, lon0, lat0);
     }
     _overlays(canvas, c, r, lon0, lat0);
+  }
+
+  /// The globe's body without its land: the shader is still loading, or the
+  /// device has no GPU path at all.
+  void _sphere(Canvas canvas, Offset c, double r) {
+    canvas.drawCircle(
+      c,
+      r * 1.22,
+      Paint()
+        ..shader = RadialGradient(
+          colors: [
+            Mimo.indigo.withValues(alpha: 0.35),
+            Mimo.violet.withValues(alpha: 0.10),
+            Colors.transparent,
+          ],
+          stops: const [0.78, 0.88, 1],
+        ).createShader(Rect.fromCircle(center: c, radius: r * 1.22)),
+    );
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..shader = RadialGradient(
+          center: const Alignment(-0.35, -0.4),
+          radius: 1.1,
+          colors: const [_ocean1, _ocean2],
+        ).createShader(Rect.fromCircle(center: c, radius: r)),
+    );
   }
 
   /// Fallback without the shader: dot-matrix land on a gradient sphere.

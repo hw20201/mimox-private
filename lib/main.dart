@@ -16,6 +16,7 @@ import 'app/desktop_shell.dart';
 import 'app/providers.dart';
 import 'app/settings.dart';
 import 'l10n/l10n.dart';
+import 'ui/earth/globe.dart';
 import 'ui/compact_home.dart';
 import 'ui/desktop_frame.dart';
 import 'ui/shell.dart';
@@ -71,6 +72,9 @@ Future<void> main(List<String> args) async {
     overrides: [appStateProvider.overrideWith((ref) => state)],
     child: const MimoXApp(),
   ));
+  // The earth page then opens on the real earth: the shader and its textures
+  // are decoded while the user is still on the first screen.
+  unawaited(Globe.preload());
   final tour = args.indexOf('--tour');
   if (demoMode && tour >= 0 && tour + 1 < args.length) unawaited(runTour(state, args[tour + 1]));
 }
