@@ -6,6 +6,7 @@ import 'backup_seal.dart';
 import 'android_core.dart';
 import 'desktop_core.dart';
 import 'mihomo_api.dart';
+import 'script_bridge.dart';
 
 enum CoreState { idle, starting, running, stopping, error }
 
@@ -111,6 +112,10 @@ abstract class CoreController {
 extension CoreScripts on CoreController {
   Future<({Map<String, Object?>? config, List<String> logs, String? error})> runScript(
       String js, Map<String, Object?> config, String profileName) async {
+    // The script sandbox ships next to the app (rust/mimox_script), so it works
+    // with any core; the core's own engine is the fallback for builds without it.
+    final bridge = ScriptBridge.instance;
+    if (bridge != null) return ScriptBridge.run(js, config, profileName);
     final r = await call({'method': 'script', 'script': js, 'config': config, 'profileName': profileName});
     final cfg = r['config'];
     return (
