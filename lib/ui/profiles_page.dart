@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'mimo_dropdown.dart';
 import '../app/app_state.dart';
@@ -19,6 +20,7 @@ import 'node_page.dart';
 import 'nodes_page.dart';
 import 'patch_review.dart';
 import 'pick_nodes_page.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
@@ -104,7 +106,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                   _Section(
                     tr('自建节点'),
                     hint: tr('单独导入的节点，点一下就只用这一个节点'),
-                    action: TextButton.icon(
+                    action: prism.TextButton.icon(
                       onPressed: s.busy
                           ? null
                           : () => push(context, const ImportPage()),
@@ -306,7 +308,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                 children: [
                   _Stat(tr('自建节点'), '${ownCount ?? '…'}'),
                   _Stat(tr('从订阅挑选'), '${subCount ?? '…'}'),
-                  TextButton.icon(
+                  prism.TextButton.icon(
                     onPressed: () => setState(
                       () => open ? _open.remove('lib') : _open.add('lib'),
                     ),
@@ -690,7 +692,7 @@ class _NodeList extends StatelessWidget {
                 color: m.panelHigh,
                 child: SizedBox(
                   width: 300,
-                  child: ListTile(
+                  child: PrismTile(
                     leading: const IconBadge(
                       Icons.drag_indicator_rounded,
                       size: 30,
@@ -736,8 +738,7 @@ class _NodeList extends StatelessWidget {
       color: active
           ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.12)
           : Colors.transparent,
-      child: ListTile(
-        dense: true,
+      child: PrismTile(
         leading: IconBadge(
           active ? Icons.radio_button_checked_rounded : Icons.dns_rounded,
           size: 30,
@@ -1147,7 +1148,7 @@ class _SubscriptionCard extends StatelessWidget {
                 ),
                 if (p.isActive) Tag(tr('当前')),
                 if (!local)
-                  IconButton(
+                  prism.IconButton(
                     tooltip: tr('更新'),
                     onPressed: s.busy ? null : () => _update(context),
                     icon: Icon(Icons.refresh_rounded, color: m.muted, size: 20),
@@ -1249,7 +1250,7 @@ class _SubscriptionCard extends StatelessWidget {
             Row(
               children: [
                 if (local)
-                  TextButton.icon(
+                  prism.TextButton.icon(
                     onPressed: s.busy
                         ? null
                         : () => push(context, LocalProfilePage(profile: p)),
@@ -1257,7 +1258,7 @@ class _SubscriptionCard extends StatelessWidget {
                     label: Text(tr('编辑')),
                   ),
                 const Spacer(),
-                TextButton.icon(
+                prism.TextButton.icon(
                   onPressed: onToggle,
                   icon: Icon(
                     open
@@ -1379,14 +1380,14 @@ Future<void> showSubscriptionSettings(
             children: [
               Text(tr('订阅设置'), style: Theme.of(c).textTheme.titleLarge),
               const SizedBox(height: 12),
-              TextField(
+              prism.TextField(
                 controller: name,
-                decoration: InputDecoration(labelText: tr('名称')),
+                decoration: prism.InputDecoration(hintText: tr('名称')),
               ),
               const SizedBox(height: 8),
-              TextField(
+              prism.TextField(
                 controller: url,
-                decoration: InputDecoration(labelText: tr('订阅地址')),
+                decoration: prism.InputDecoration(hintText: tr('订阅地址')),
               ),
               const SizedBox(height: 12),
               MimoDropdownField<String>(
@@ -1406,19 +1407,18 @@ Future<void> showSubscriptionSettings(
                 onChanged: (v) => set(() => ua = v!),
               ),
               if (ua == 'custom')
-                TextField(
+                prism.TextField(
                   controller: customUa,
-                  decoration: InputDecoration(labelText: tr('自定义 UA')),
+                  decoration: prism.InputDecoration(hintText: tr('自定义 UA')),
                 ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
+              PrismSwitchTile(
                 title: Text(tr('自动更新')),
                 subtitle: Text(tr('每 {0} 小时（App 打开时检查）', [hours])),
                 value: auto,
                 onChanged: (v) => set(() => auto = v),
               ),
               if (auto)
-                Slider(
+                prism.Slider(
                   value: hours.toDouble().clamp(1, 72),
                   min: 1,
                   max: 72,
@@ -1426,15 +1426,14 @@ Future<void> showSubscriptionSettings(
                   label: tr('{0} 小时', [hours]),
                   onChanged: (v) => set(() => hours = v.round()),
                 ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
+              PrismSwitchTile(
                 title: Text(tr('连接时通过代理更新')),
                 subtitle: Text(tr('订阅地址被墙时打开')),
                 value: viaProxy,
                 onChanged: (v) => set(() => viaProxy = v),
               ),
               const SizedBox(height: 8),
-              FilledButton(
+              prism.FilledButton(
                 onPressed: () => Navigator.pop(c, true),
                 child: Text(tr('保存')),
               ),
@@ -1469,56 +1468,59 @@ Future<void> showUpdateReport(
   int profileId,
   UpdateReport r,
 ) {
-  return showDialog<void>(
+  return prism.showFloatingDialog<void>(
     context: context,
-    builder: (c) => AlertDialog(
-      title: Text(tr('更新完成')),
-      content: SizedBox(
-        width: 400,
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            _row(tr('沿用（含改名、换序）'), r.matched),
-            _row(tr('新增'), r.inserted),
-            _row(tr('删除'), r.deleted),
-            _row(tr('已移除但保留（有你的数据）'), r.stale),
-            _row(tr('待确认'), r.needsReview),
-            if (r.duplicates > 0) _row(tr('完全重复，已合并'), r.duplicates),
-            for (final l in r.borrowerChanges)
-              ListTile(
-                dense: true,
-                leading: const Icon(Icons.call_split, size: 18),
-                title: Text(l),
-              ),
-            if (r.warnings.isNotEmpty) ...[
-              const Divider(),
-              for (final w in r.warnings)
-                ListTile(
-                  dense: true,
-                  leading: const Icon(Icons.info_outline, size: 18),
-                  title: Text(w),
+    child: Builder(
+      builder: (c) => prism.AlertDialog(
+        title: tr('更新完成'),
+        actions: [
+          if (r.needsReview > 0 || r.stale > 0)
+            prism.TextButton(
+              onPressed: () {
+                Navigator.pop(c);
+                push(context, NodesPage(profileId: profileId));
+              },
+              child: Text(tr('查看节点')),
+            ),
+          prism.FilledButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(tr('好')),
+          ),
+        ],
+        child: SizedBox(
+          width: 400,
+          // The alert already scrolls its child.
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _row(tr('沿用（含改名、换序）'), r.matched),
+              _row(tr('新增'), r.inserted),
+              _row(tr('删除'), r.deleted),
+              _row(tr('已移除但保留（有你的数据）'), r.stale),
+              _row(tr('待确认'), r.needsReview),
+              if (r.duplicates > 0) _row(tr('完全重复，已合并'), r.duplicates),
+              for (final l in r.borrowerChanges)
+                PrismTile(
+                  leading: const Icon(Icons.call_split, size: 18),
+                  title: Text(l),
                 ),
+              if (r.warnings.isNotEmpty) ...[
+                const prism.Divider(),
+                for (final w in r.warnings)
+                  PrismTile(
+                    leading: const Icon(Icons.info_outline, size: 18),
+                    title: Text(w),
+                  ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
-      actions: [
-        if (r.needsReview > 0 || r.stale > 0)
-          TextButton(
-            onPressed: () {
-              Navigator.pop(c);
-              push(context, NodesPage(profileId: profileId));
-            },
-            child: Text(tr('查看节点')),
-          ),
-        FilledButton(onPressed: () => Navigator.pop(c), child: Text(tr('好'))),
-      ],
     ),
   );
 }
 
-Widget _row(String label, int n) => ListTile(
-  dense: true,
+Widget _row(String label, int n) => PrismTile(
   title: Text(label),
   trailing: Text('$n', style: const TextStyle(fontWeight: FontWeight.w600)),
 );

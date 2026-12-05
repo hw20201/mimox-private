@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/updater.dart';
@@ -8,13 +9,15 @@ import '../app/version.dart';
 import '../l10n/l10n.dart';
 import '../main.dart' show desktopShell;
 import 'common.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 
 /// "A newer version is out": notes, then 稍后 / 跳过此版本 / 立即更新.
-Future<void> showUpdateDialog(BuildContext context, AppState s, Release r) => showDialog<void>(
+Future<void> showUpdateDialog(BuildContext context, AppState s, Release r) =>
+    prism.showFloatingDialog<void>(
       context: context,
-      barrierDismissible: false,
-      builder: (c) => _UpdateDialog(s: s, r: r),
+      dismissible: false,
+      child: _UpdateDialog(s: s, r: r),
     );
 
 class _UpdateDialog extends StatelessWidget {
@@ -51,40 +54,46 @@ class _UpdateDialog extends StatelessWidget {
         final p = s.updates.progress;
         return PopScope(
           canPop: p == null,
-          child: AlertDialog(
-          title: Text(tr('有新版本 {0}', [r.version])),
-          content: SizedBox(
-            width: 420,
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(tr('当前版本 {0}', [appVersion]), style: TextStyle(color: m.muted, fontSize: 13)),
-              const SizedBox(height: 10),
-              if (r.notes.trim().isNotEmpty)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 260),
-                  child: SingleChildScrollView(child: SelectableText(r.notes.trim(), style: const TextStyle(fontSize: 13))),
-                ),
-              if (p != null) ...[
-                const SizedBox(height: 14),
-                LinearProgressIndicator(value: p > 0 ? p : null),
-                const SizedBox(height: 6),
-                Text(tr('正在下载… {0}%', [(p * 100).round()]), style: TextStyle(color: m.muted, fontSize: 12)),
-              ],
-            ]),
-          ),
-          actions: p != null
-              ? const []
-              : [
-                  TextButton(
-                    onPressed: () async {
-                      await s.updates.skip(r.version);
-                      if (context.mounted) Navigator.pop(context);
-                    },
-                    child: Text(tr('跳过此版本')),
+          child: prism.AlertDialog(
+            title: tr('有新版本 {0}', [r.version]),
+            actions: p != null
+                ? const []
+                : [
+                    prism.TextButton(
+                      onPressed: () async {
+                        await s.updates.skip(r.version);
+                        if (context.mounted) Navigator.pop(context);
+                      },
+                      child: Text(tr('跳过此版本')),
+                    ),
+                    prism.TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: Text(tr('稍后')),
+                    ),
+                    prism.FilledButton(
+                      onPressed: () => _install(context),
+                      child: Text(tr('立即更新')),
+                    ),
+                  ],
+            child: SizedBox(
+              width: 420,
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(tr('当前版本 {0}', [appVersion]), style: TextStyle(color: m.muted, fontSize: 13)),
+                const SizedBox(height: 10),
+                if (r.notes.trim().isNotEmpty)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 260),
+                    child: SingleChildScrollView(child: prism.SelectableText(r.notes.trim(), style: const TextStyle(fontSize: 13))),
                   ),
-                  TextButton(onPressed: () => Navigator.pop(context), child: Text(tr('稍后'))),
-                  FilledButton(onPressed: () => _install(context), child: Text(tr('立即更新'))),
+                if (p != null) ...[
+                  const SizedBox(height: 14),
+                  prism.LinearProgressIndicator(value: p > 0 ? p : null),
+                  const SizedBox(height: 6),
+                  Text(tr('正在下载… {0}%', [(p * 100).round()]), style: TextStyle(color: m.muted, fontSize: 12)),
                 ],
-        ),
+              ]),
+            ),
+          ),
         );
       },
     );
@@ -103,7 +112,7 @@ class UpdateTiles extends StatelessWidget {
     return ListenableBuilder(
       listenable: u,
       builder: (context, _) => Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(
+        PrismTile(
           leading: icon(Icons.system_update_alt_rounded),
           title: Text(tr('检查更新')),
           subtitle: Text(
@@ -117,7 +126,7 @@ class UpdateTiles extends StatelessWidget {
                             ? tr('已是最新版本 {0}', [appVersion])
                             : tr('当前版本 {0}', [appVersion]),
           ),
-          trailing: u.checking ? const SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2)) : null,
+          trailing: u.checking ? const SizedBox.square(dimension: 18, child: prism.ActivityIndicator(size: 18)) : null,
           onTap: u.checking
               ? null
               : () async {
@@ -130,8 +139,8 @@ class UpdateTiles extends StatelessWidget {
                   }
                 },
         ),
-        SwitchListTile(
-          secondary: icon(Icons.update_rounded),
+        PrismSwitchTile(
+          leading: icon(Icons.update_rounded),
           title: Text(tr('连接时检查更新')),
           subtitle: Text(tr('连接后通过代理检查 GitHub，有新版本时提醒')),
           value: u.checkOnConnect,

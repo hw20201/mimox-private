@@ -855,7 +855,7 @@ class _SidePanel extends StatelessWidget {
               ),
               const Spacer(),
               if (regions.isNotEmpty)
-                TextButton.icon(
+                prism.TextButton.icon(
                   onPressed: () =>
                       s.testMany([for (final r in regions) ...r.nodes]),
                   icon: const Icon(Icons.bolt_rounded, size: 16),
@@ -964,7 +964,7 @@ class _RegionSheet extends ConsumerWidget {
                     ],
                   ),
                 ),
-                TextButton.icon(
+                prism.TextButton.icon(
                   onPressed: () => s.testMany(r.nodes),
                   icon: const Icon(Icons.bolt_rounded, size: 18),
                   label: Text(tr('测速')),

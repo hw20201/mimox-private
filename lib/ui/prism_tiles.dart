@@ -15,11 +15,17 @@ class PrismTile extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.onTap,
+    this.onLongPress,
+    this.selected = false,
   });
 
   final Widget? leading, subtitle, trailing;
   final Widget title;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+
+  /// Marks the row as the current choice, as a list does on iOS.
+  final bool selected;
 
   @override
   Widget build(BuildContext context) {
@@ -29,7 +35,21 @@ class PrismTile extends StatelessWidget {
       subtitle: subtitle,
       trailing: trailing,
     );
-    return onTap == null ? row : prism.PressRegion(onTap: onTap, child: row);
+    final marked = selected
+        ? ColoredBox(
+            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.10),
+            child: row,
+          )
+        : row;
+    var row2 = onTap == null
+        ? marked
+        : prism.PressRegion(onTap: onTap, child: marked);
+    // prism's press region has no long press; the gesture arena lets the
+    // long press win over the tap once it fires.
+    if (onLongPress != null) {
+      row2 = GestureDetector(onLongPress: onLongPress, child: row2);
+    }
+    return row2;
   }
 }
 

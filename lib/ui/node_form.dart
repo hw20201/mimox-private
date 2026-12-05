@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'mimo_dropdown.dart';
 import '../app/providers.dart';
@@ -11,6 +12,7 @@ import '../domain/share_link.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_tiles.dart';
 
 /// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
 /// TLS and advanced are folded. "YAML" edits the node map directly.
@@ -726,41 +728,34 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
     if (!mounted) return;
     setState(() => _chainTargets = targets);
     final cur = '${_m['dialer-proxy'] ?? ''}'.trim();
-    final chosen = await showModalBottomSheet<String>(
+    final chosen = await prism.showSheet<String>(
       context: context,
-      showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: ListView(
           shrinkWrap: true,
           children: [
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.close),
               title: Text(tr('不使用链式代理')),
               onTap: () => Navigator.pop(ctx, ''),
             ),
             if (_chainTargets.groups.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(tr('策略组'), style: Theme.of(ctx).textTheme.labelMedium),
-              ),
+              _sheetHeader(ctx, tr('策略组')),
               for (final g in _chainTargets.groups)
-                ListTile(
+                PrismTile(
                   leading: const Icon(Icons.layers_outlined),
                   title: Text(g),
-                  selected: cur == g,
+                  trailing: cur == g ? const Icon(Icons.check) : null,
                   onTap: () => Navigator.pop(ctx, g),
                 ),
             ],
             if (_chainTargets.nodes.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(tr('已有节点'), style: Theme.of(ctx).textTheme.labelMedium),
-              ),
+              _sheetHeader(ctx, tr('已有节点')),
               for (final n in _chainTargets.nodes)
-                ListTile(
+                PrismTile(
                   leading: const Icon(Icons.dns_outlined),
                   title: Text(n),
-                  selected: cur == n,
+                  trailing: cur == n ? const Icon(Icons.check) : null,
                   onTap: () => Navigator.pop(ctx, n),
                 ),
             ],
@@ -776,6 +771,18 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       });
     }
   }
+
+  /// Section caption inside a prism sheet.
+  Widget _sheetHeader(BuildContext ctx, String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+    child: Text(
+      text,
+      style: prism.AppTextStyle.footnote.of(
+        ctx,
+        emphasized: true,
+      ).copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+    ),
+  );
 
   void _toggleYaml(bool on) {
     if (on) {
@@ -875,7 +882,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         });
     switch (f.kind) {
       case _K.bool:
-        return SwitchListTile(
+        return PrismSwitchTile(
           title: Text(f.label),
           value: v == true,
           onChanged: (x) => set(x ? true : null),
@@ -904,56 +911,74 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
             (_chainTargets.groups.isNotEmpty || _chainTargets.nodes.isNotEmpty);
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-          child: TextField(
-            // One controller per field, so the text survives rebuilds (e.g. an error banner).
-            controller: _ctls.putIfAbsent(
-              ctlKey,
-              () => TextEditingController(
-                text: v == null ? '' : (v is List ? v.join(',') : '$v'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // prism's InputDecoration has no floating label, so the label
+              // (and its required mark) stays visible above the field.
+              Padding(
+                padding: const EdgeInsets.only(left: 4, bottom: 4),
+                child: Text(
+                  f.label + (f.required ? ' *' : ''),
+                  style: prism.AppTextStyle.footnote.of(context).copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ),
-            ),
-            obscureText: f.kind == _K.secret,
-            keyboardType: f.kind == _K.int
-                ? TextInputType.number
-                : (f.kind == _K.multiline ? TextInputType.multiline : null),
-            minLines: f.kind == _K.multiline ? 3 : 1,
-            maxLines: f.kind == _K.multiline ? 6 : 1,
-            style: f.kind == _K.multiline
-                ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
-                : null,
-            decoration: InputDecoration(
-              labelText: f.label + (f.required ? ' *' : ''),
-              suffixIcon: canPickChain
-                  ? IconButton(
-                      tooltip: tr('选择前置节点或策略组'),
-                      icon: const Icon(Icons.account_tree_outlined),
-                      onPressed: () => _pickChainTarget(ctlKey),
-                    )
-                  : null,
-            ),
-            onChanged: (x) {
-              final next = switch (f.kind) {
-                _K.int => int.tryParse(x.trim()),
-                _K.list => [
-                  for (final p in x.split(','))
-                    if (p.trim().isNotEmpty) p.trim(),
-                ],
-                _K.intList => [
-                  for (final p in x.split(','))
-                    if (int.tryParse(p.trim()) != null) int.parse(p.trim()),
-                ],
-                _ => x.trim(),
-              };
-              if (f.path == 'reality-opts.public-key' ||
-                  f.path == 'dialer-proxy' ||
-                  f.path == 'tls-auth' ||
-                  f.path == 'tls-crypt' ||
-                  f.path == 'tls-crypt-v2') {
-                set(next);
-              } else {
-                _set(_m, f.path, next);
-              }
-            },
+              prism.TextField(
+                // One controller per field, so the text survives rebuilds (e.g. an error banner).
+                controller: _ctls.putIfAbsent(
+                  ctlKey,
+                  () => TextEditingController(
+                    text: v == null ? '' : (v is List ? v.join(',') : '$v'),
+                  ),
+                ),
+                obscureText: f.kind == _K.secret,
+                keyboardType: f.kind == _K.int
+                    ? TextInputType.number
+                    : (f.kind == _K.multiline
+                          ? TextInputType.multiline
+                          : null),
+                minLines: f.kind == _K.multiline ? 3 : 1,
+                maxLines: f.kind == _K.multiline ? 6 : 1,
+                style: f.kind == _K.multiline
+                    ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
+                    : null,
+                decoration: prism.InputDecoration(
+                  suffixIcon: canPickChain
+                      ? prism.IconButton(
+                          tooltip: tr('选择前置节点或策略组'),
+                          icon: const Icon(Icons.account_tree_outlined),
+                          onPressed: () => _pickChainTarget(ctlKey),
+                        )
+                      : null,
+                ),
+                onChanged: (x) {
+                  final next = switch (f.kind) {
+                    _K.int => int.tryParse(x.trim()),
+                    _K.list => [
+                      for (final p in x.split(','))
+                        if (p.trim().isNotEmpty) p.trim(),
+                    ],
+                    _K.intList => [
+                      for (final p in x.split(','))
+                        if (int.tryParse(p.trim()) != null)
+                          int.parse(p.trim()),
+                    ],
+                    _ => x.trim(),
+                  };
+                  if (f.path == 'reality-opts.public-key' ||
+                      f.path == 'dialer-proxy' ||
+                      f.path == 'tls-auth' ||
+                      f.path == 'tls-crypt' ||
+                      f.path == 'tls-crypt-v2') {
+                    set(next);
+                  } else {
+                    _set(_m, f.path, next);
+                  }
+                },
+              ),
+            ],
           ),
         );
     }
@@ -964,7 +989,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
     if (!_loaded) {
       return Scaffold(
         appBar: AppBar(),
-        body: const Center(child: CircularProgressIndicator()),
+        body: const Center(child: prism.ActivityIndicator()),
       );
     }
     final type = _m['type'] as String? ?? '';
@@ -985,14 +1010,17 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 8),
-            child: SegmentedButton<bool>(
-              showSelectedIcon: false,
-              segments: [
-                ButtonSegment(value: false, label: Text(tr('表单'))),
-                ButtonSegment(value: true, label: Text('YAML')),
-              ],
-              selected: {_yaml || !known},
-              onSelectionChanged: known ? (v) => _toggleYaml(v.single) : null,
+            child: SizedBox(
+              width: 150,
+              child: prism.SegmentedControl<bool>(
+                segments: [(false, tr('表单')), (true, 'YAML')],
+                value: _yaml || !known,
+                // The control has no disabled state: with an unknown protocol
+                // the form is unavailable, so tapping does nothing.
+                onChanged: (v) {
+                  if (known) _toggleYaml(v);
+                },
+              ),
             ),
           ),
         ],
@@ -1001,10 +1029,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         padding: const EdgeInsets.only(bottom: 96),
         children: [
           if (_error != null)
-            Card(
-              margin: const EdgeInsets.all(12),
-              color: Theme.of(context).colorScheme.errorContainer,
-              child: Padding(
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: prism.Card(
+                isError: true,
                 padding: const EdgeInsets.all(12),
                 child: Text(_error!),
               ),
@@ -1012,12 +1040,12 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
           if (_yaml || !known)
             Padding(
               padding: const EdgeInsets.all(16),
-              child: TextField(
+              child: prism.TextField(
                 controller: _yamlCtl,
                 maxLines: null,
                 minLines: 12,
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-                decoration: const InputDecoration(border: OutlineInputBorder()),
+                decoration: const prism.InputDecoration(),
               ),
             )
           else ...[
@@ -1054,12 +1082,14 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
               if (e.key == tr('基础'))
                 ...e.value.map(_field)
               else
+                // Kept Material: prism's collapsible section is sliver-based
+                // and not a drop-in for ExpansionTile inside this list.
                 ExpansionTile(
                   title: Text(e.key),
                   children: e.value.map(_field).toList(),
                 ),
             if (widget.nodeId == null)
-              SwitchListTile(
+              PrismSwitchTile(
                 value: _addToLibrary,
                 title: Text(tr('同时加入节点库')),
                 subtitle: Text(tr('不开就只保存为自建节点')),
@@ -1071,13 +1101,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: FilledButton(
+          child: prism.FilledButton(
             onPressed: _saving ? null : _save,
             child: _saving
-                ? const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
+                ? const prism.ActivityIndicator(size: 18)
                 : Text(tr('检查并保存')),
           ),
         ),

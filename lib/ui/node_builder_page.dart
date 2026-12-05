@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../domain/node_builder.dart';
@@ -10,6 +11,7 @@ import '../domain/openvpn.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'mimo_dropdown.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'adaptive.dart';
@@ -58,41 +60,38 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         .availableDialerTargets(requireUdp: d.requiresUdpFront);
     if (!mounted) return;
     setState(() => _chainTargets = targets);
-    final chosen = await showModalBottomSheet<String>(
+    final chosen = await prism.showSheet<String>(
       context: context,
-      showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: ListView(
           shrinkWrap: true,
           children: [
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.close),
               title: Text(tr('不使用链式代理')),
               onTap: () => Navigator.pop(ctx, ''),
             ),
             if (_chainTargets.groups.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(tr('策略组'), style: Theme.of(ctx).textTheme.labelMedium),
-              ),
+              _sheetHeader(ctx, tr('策略组')),
               for (final g in _chainTargets.groups)
-                ListTile(
+                PrismTile(
                   leading: const Icon(Icons.layers_outlined),
                   title: Text(g),
-                  selected: d.dialerProxy.trim() == g,
+                  trailing: d.dialerProxy.trim() == g
+                      ? const Icon(Icons.check)
+                      : null,
                   onTap: () => Navigator.pop(ctx, g),
                 ),
             ],
             if (_chainTargets.nodes.isNotEmpty) ...[
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                child: Text(tr('已有节点'), style: Theme.of(ctx).textTheme.labelMedium),
-              ),
+              _sheetHeader(ctx, tr('已有节点')),
               for (final n in _chainTargets.nodes)
-                ListTile(
+                PrismTile(
                   leading: const Icon(Icons.dns_outlined),
                   title: Text(n),
-                  selected: d.dialerProxy.trim() == n,
+                  trailing: d.dialerProxy.trim() == n
+                      ? const Icon(Icons.check)
+                      : null,
                   onTap: () => Navigator.pop(ctx, n),
                 ),
             ],
@@ -107,6 +106,18 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       });
     }
   }
+
+  /// Section caption inside a prism sheet.
+  Widget _sheetHeader(BuildContext ctx, String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+    child: Text(
+      text,
+      style: prism.AppTextStyle.footnote.of(
+        ctx,
+        emphasized: true,
+      ).copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+    ),
+  );
 
   void _set(void Function() f) => setState(() {
     f();
@@ -173,9 +184,11 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   }) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: TextFormField(
+      child: _LabeledTextField(
         key: ValueKey('${key ?? label}-${d.proto.name}-$_gen'),
+        label: label,
         initialValue: value,
+        hint: hint,
         obscureText: secret,
         keyboardType: number
             ? TextInputType.number
@@ -186,11 +199,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
             ? const TextStyle(fontFamily: 'monospace', fontSize: 12)
             : null,
         autocorrect: false,
-        decoration: InputDecoration(
-          labelText: label,
-          hintText: hint,
-          suffixIcon: suffix,
-        ),
+        suffixIcon: suffix,
         onChanged: (v) => _set(() => on(v)),
       ),
     );
@@ -224,7 +233,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     bool value,
     ValueChanged<bool> on, {
     String? subtitle,
-  }) => SwitchListTile(
+  }) => PrismSwitchTile(
     value: value,
     title: Text(title),
     subtitle: subtitle == null ? null : Text(subtitle),
@@ -241,7 +250,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     ],
   );
 
-  Widget _gen4(VoidCallback f) => IconButton(
+  Widget _gen4(VoidCallback f) => prism.IconButton(
     tooltip: tr('随机生成'),
     icon: const Icon(Icons.casino_outlined),
     onPressed: () => setState(() {
@@ -356,23 +365,17 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       if (!builtin && secs.length > 1)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-          child: SegmentedButton<NodeSec>(
+          child: prism.SegmentedControl<NodeSec>(
             segments: [
               for (final s in secs)
-                ButtonSegment(
-                  value: s,
-                  label: Text(s == NodeSec.none ? tr('无') : s.label),
-                ),
+                (s, s == NodeSec.none ? tr('无') : s.label),
             ],
-            selected: {d.sec},
-            onSelectionChanged: (v) => _set(() => d.sec = v.first),
+            value: d.sec,
+            onChanged: (v) => _set(() => d.sec = v),
           ),
         ),
       if (!builtin && secs.length == 1)
-        ListTile(
-          dense: true,
-          title: Text(tr('{0} 节点固定使用 TLS', [d.proto.label])),
-        ),
+        PrismTile(title: Text(tr('{0} 节点固定使用 TLS', [d.proto.label]))),
       if (d.usesTls || d.usesReality) ...[
         _text(
           d.usesReality ? tr('SNI（伪装的网站域名）') : 'SNI',
@@ -531,6 +534,8 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       number: true,
       hint: '25',
     ),
+    // Kept Material: prism's collapsible section is sliver-based and not a
+    // drop-in for ExpansionTile inside this column.
     ExpansionTile(
       title: Text(tr('AmneziaWG 混淆参数（可选，仅 mihomo）')),
       children: [
@@ -642,7 +647,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       (v) => d.dialerProxy = v,
       hint: tr('点右侧图标选择已有加密节点或策略组'),
       suffix: (_chainTargets.groups.isNotEmpty || _chainTargets.nodes.isNotEmpty)
-          ? IconButton(
+          ? prism.IconButton(
               tooltip: tr('选择前置节点或策略组'),
               icon: const Icon(Icons.account_tree_outlined),
               onPressed: _pickChainTarget,
@@ -683,6 +688,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         : rec == 'mihomo' && d.xrayOk
         ? tr('两个内核都能运行，mihomo 更省电')
         : null;
+    // Kept Material: prism_ui has no radio button/group.
     return RadioGroup<String>(
       groupValue: now,
       onChanged: (v) => setState(() => _engine = v),
@@ -766,6 +772,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
             ),
           if (d.mihomoOk) _group(tr('链式代理'), _chain()),
           _engines(),
+          // Kept Material: prism_ui has no radio button/group.
           RadioGroup<bool>(
             groupValue: _addToLibrary,
             onChanged: (v) => setState(() => _addToLibrary = v ?? false),
@@ -803,7 +810,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
                 ),
               SizedBox(
                 width: double.infinity,
-                child: FilledButton(
+                child: prism.FilledButton(
                   onPressed: _saving ? null : _save,
                   child: Text(tr('添加节点')),
                 ),
@@ -812,6 +819,85 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// A prism text field with its label kept above it: prism's [InputDecoration]
+/// has no floating label, and this form is dense enough that a label which
+/// disappears once the field has text would lose the field's meaning.
+class _LabeledTextField extends StatefulWidget {
+  const _LabeledTextField({
+    super.key,
+    required this.label,
+    required this.initialValue,
+    this.hint,
+    this.obscureText = false,
+    this.keyboardType,
+    this.minLines = 1,
+    this.maxLines = 1,
+    this.style,
+    this.autocorrect = true,
+    this.suffixIcon,
+    this.onChanged,
+  });
+
+  final String label;
+  final String initialValue;
+  final String? hint;
+  final bool obscureText;
+  final TextInputType? keyboardType;
+  final int minLines;
+  final int maxLines;
+  final TextStyle? style;
+  final bool autocorrect;
+  final Widget? suffixIcon;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  State<_LabeledTextField> createState() => _LabeledTextFieldState();
+}
+
+class _LabeledTextFieldState extends State<_LabeledTextField> {
+  // One controller per field; the parent keys this widget by protocol and
+  // generation, so a changed key rebuilds it with the new initial value.
+  late final _ctl = TextEditingController(text: widget.initialValue);
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(left: 4, bottom: 4),
+          child: Text(
+            widget.label,
+            style: prism.AppTextStyle.footnote.of(context).copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        prism.TextField(
+          controller: _ctl,
+          obscureText: widget.obscureText,
+          keyboardType: widget.keyboardType,
+          minLines: widget.minLines,
+          maxLines: widget.maxLines,
+          style: widget.style,
+          autocorrect: widget.autocorrect,
+          decoration: prism.InputDecoration(
+            hintText: widget.hint,
+            suffixIcon: widget.suffixIcon,
+          ),
+          onChanged: widget.onChanged,
+        ),
+      ],
     );
   }
 }

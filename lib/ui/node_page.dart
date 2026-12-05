@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app/app_state.dart';
@@ -14,6 +15,7 @@ import '../domain/xray.dart';
 import '../domain/yaml_writer.dart';
 import 'common.dart';
 import 'node_form.dart';
+import 'prism_tiles.dart';
 import 'widgets.dart' show EngineTag;
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
@@ -56,7 +58,7 @@ class _NodePageState extends ConsumerState<NodePage> {
         appBar: AppBar(),
         body: _loaded
             ? Empty(Icons.error_outline, tr('节点已不存在'))
-            : const Center(child: CircularProgressIndicator()),
+            : const Center(child: prism.ActivityIndicator()),
       );
     }
     final spec = s.repo.effectiveSpec(n);
@@ -80,7 +82,7 @@ class _NodePageState extends ConsumerState<NodePage> {
       appBar: AppBar(
         title: Text(n.remark ?? n.upstreamName),
         actions: [
-          IconButton(
+          prism.IconButton(
             tooltip: n.hidden ? tr('在代理页显示') : tr('在代理页隐藏'),
             icon: Icon(n.hidden ? Icons.visibility_off_rounded : Icons.visibility_rounded),
             onPressed: () async {
@@ -89,7 +91,7 @@ class _NodePageState extends ConsumerState<NodePage> {
               await s.reloadNodeIndex();
             },
           ),
-          IconButton(
+          prism.IconButton(
             tooltip: n.favorite ? tr('取消收藏') : tr('收藏'),
             icon: Icon(n.favorite ? Icons.star : Icons.star_border),
             onPressed: () async {
@@ -103,7 +105,7 @@ class _NodePageState extends ConsumerState<NodePage> {
       body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.dns_outlined),
             title: Text('${spec['type']}  ${spec['server']}:${spec['port']}'),
             subtitle: Text(
@@ -116,7 +118,7 @@ class _NodePageState extends ConsumerState<NodePage> {
             ),
             trailing: liveName == null
                 ? null
-                : TextButton(
+                : prism.TextButton(
                     onPressed: () => s.testOne(liveName),
                     child:
                         s.delays[liveName] == null &&
@@ -128,7 +130,7 @@ class _NodePageState extends ConsumerState<NodePage> {
                           ),
                   ),
           ),
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.edit_note),
             title: Text(tr('备注')),
             subtitle: Text(n.remark ?? tr('未设置（显示原名「{0}」）', [n.upstreamName])),
@@ -147,7 +149,7 @@ class _NodePageState extends ConsumerState<NodePage> {
           ..._engine(context, s, n, xray, xrayOnly, isLib),
           SectionTitle(tr('导出')),
           if (export.link != null) ...[
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.link),
               title: Text(
                 export.link!,
@@ -155,7 +157,7 @@ class _NodePageState extends ConsumerState<NodePage> {
                 overflow: TextOverflow.ellipsis,
                 style: t.textTheme.bodySmall,
               ),
-              trailing: IconButton(
+              trailing: prism.IconButton(
                 icon: const Icon(Icons.copy),
                 onPressed: () =>
                     copyText(context, export.link!, what: tr('链接')),
@@ -171,41 +173,44 @@ class _NodePageState extends ConsumerState<NodePage> {
                   style: TextStyle(color: t.colorScheme.tertiary, fontSize: 12),
                 ),
               ),
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.qr_code_2),
               title: Text(tr('二维码')),
-              onTap: () => showDialog<void>(
+              onTap: () => prism.showFloatingDialog<void>(
                 context: context,
-                builder: (c) => AlertDialog(
-                  content: SizedBox(
-                    width: 280,
-                    height: 280,
-                    child: QrImageView(
-                      data: export.link!,
-                      backgroundColor: Colors.white,
+                child: Builder(
+                  builder: (c) => prism.AlertDialog(
+                    title: tr('二维码'),
+                    child: SizedBox(
+                      width: 280,
+                      height: 280,
+                      child: QrImageView(
+                        data: export.link!,
+                        backgroundColor: Colors.white,
+                      ),
                     ),
                   ),
                 ),
               ),
             ),
           ] else if (xrayOnly)
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.link_off),
               title: Text(tr('这个 Xray 出站放不进分享链接，可以复制它的 JSON')),
             )
           else
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.link_off),
               title: Text(tr('这种节点没有通用的分享链接格式，可以导出 YAML')),
             ),
           if (!xrayOnly)
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.data_object),
               title: Text(tr('复制为 YAML')),
               onTap: () => copyText(context, yaml, what: 'YAML'),
             ),
           if (xray != null)
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.data_object),
               title: Text(tr('复制 Xray 出站 JSON')),
               onTap: () => copyText(
@@ -216,7 +221,7 @@ class _NodePageState extends ConsumerState<NodePage> {
             ),
           SectionTitle(tr('编辑')),
           if (!xrayOnly)
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.tune),
               title: Text(tr('编辑参数')),
               subtitle: Text(isLib ? tr('直接修改节点') : tr('修改会单独保存，订阅更新后依然生效')),
@@ -226,7 +231,7 @@ class _NodePageState extends ConsumerState<NodePage> {
               },
             ),
           if (xray != null && isLib)
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.code),
               title: Text(tr('编辑 Xray 出站')),
               subtitle: Text(
@@ -245,7 +250,7 @@ class _NodePageState extends ConsumerState<NodePage> {
               },
             ),
           if (!isLib && n.userPatch != null)
-            ListTile(
+            PrismTile(
               leading: const Icon(Icons.restore),
               title: Text(tr('还原为订阅原始值')),
               onTap: () async {
@@ -254,7 +259,7 @@ class _NodePageState extends ConsumerState<NodePage> {
               },
             ),
           if (isLib || n.stale)
-            ListTile(
+            PrismTile(
               leading: Icon(Icons.delete_outline, color: t.colorScheme.error),
               title: Text(
                 tr('删除'),
@@ -296,7 +301,7 @@ class _NodePageState extends ConsumerState<NodePage> {
     if (xrayOnly) {
       return [
         SectionTitle(tr('运行引擎')),
-        ListTile(
+        PrismTile(
           leading: const Icon(Icons.extension_outlined),
           title: Text(tr('Xray 插件')),
           subtitle: Text(tr('mihomo 不能运行这个节点，只能由 Xray 插件运行')),
@@ -311,7 +316,7 @@ class _NodePageState extends ConsumerState<NodePage> {
       if (generated == null) return const [];
       return [
         SectionTitle(tr('运行引擎')),
-        ListTile(
+        PrismTile(
           leading: const Icon(Icons.extension_outlined),
           title: Text(tr('也让 Xray 能运行它')),
           subtitle: Text(tr('按节点参数生成一份 Xray 出站，之后可以切换引擎')),
@@ -335,34 +340,22 @@ class _NodePageState extends ConsumerState<NodePage> {
         : tr('自动：由 mihomo 运行（更省电）。测速或连接时 mihomo 连不上，会自动试 Xray。');
     return [
       SectionTitle(tr('运行引擎')),
-      ListTile(
+      PrismTile(
         leading: const Icon(Icons.memory_rounded),
         title: Text(tr('当前由 {0} 运行', [onXray ? 'Xray' : 'mihomo'])),
         trailing: EngineTag(xray: onXray),
       ),
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
-        child: SegmentedButton<String>(
+        child: prism.SegmentedControl<String>(
           segments: [
-            ButtonSegment(
-              value: engineAuto,
-              label: Text(tr('自动')),
-              icon: const Icon(Icons.auto_mode_rounded),
-            ),
-            ButtonSegment(
-              value: 'mihomo',
-              label: const Text('mihomo'),
-              icon: const Icon(Icons.bolt_outlined),
-            ),
-            ButtonSegment(
-              value: 'xray',
-              label: const Text('Xray'),
-              icon: const Icon(Icons.extension_outlined),
-            ),
+            (engineAuto, tr('自动')),
+            ('mihomo', 'mihomo'),
+            ('xray', 'Xray'),
           ],
-          selected: {auto ? engineAuto : n.engine},
-          onSelectionChanged: (v) async {
-            await s.setNodeEngine(n.id, v.first);
+          value: auto ? engineAuto : n.engine,
+          onChanged: (v) async {
+            await s.setNodeEngine(n.id, v);
             await _load();
           },
         ),
@@ -435,13 +428,15 @@ class _XrayOutboundEditorState extends State<XrayOutboundEditor> {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(12),
-              child: TextField(
+              child: prism.TextField(
                 controller: _ctl,
                 maxLines: null,
                 expands: true,
                 textAlignVertical: TextAlignVertical.top,
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-                decoration: const InputDecoration(border: OutlineInputBorder()),
+                // prism only ships NoInputBorder (not exported), so the
+                // Material outline box has no prism counterpart.
+                decoration: const prism.InputDecoration(),
               ),
             ),
           ),

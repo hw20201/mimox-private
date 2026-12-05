@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/backup.dart';
@@ -11,6 +12,7 @@ import '../app/webdav.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_tiles.dart';
 
 /// F-SET-8: encrypted backup and restore onto a fresh install (local + WebDAV).
 class BackupPage extends ConsumerStatefulWidget {
@@ -83,57 +85,18 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     var encrypt = true;
     String? err;
     try {
-      return await showDialog<String>(
+      return await prism.showFloatingDialog<String>(
         context: context,
-        builder: (c) => StatefulBuilder(
-          builder: (c, set) => AlertDialog(
-            title: Text(title ?? tr('备份')),
-            content: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    requireEncryption
-                        ? tr('云端同步始终使用 AES-256-GCM 加密（Argon2id 派生口令），不会上传明文；请牢记口令。')
-                        : tr('备份里有订阅地址、节点密码和私钥，请妥善保管。'),
-                  ),
-                  if (!requireEncryption)
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(tr('加密（推荐）')),
-                      subtitle: Text(tr('AES-256-GCM，口令经 Argon2id 派生；忘记口令就无法恢复')),
-                      value: encrypt,
-                      onChanged: (v) => set(() => encrypt = v),
-                    ),
-                  if (encrypt || requireEncryption) ...[
-                    TextField(
-                      controller: a,
-                      obscureText: true,
-                      decoration: InputDecoration(labelText: tr('口令')),
-                    ),
-                    TextField(
-                      controller: b,
-                      obscureText: true,
-                      decoration: InputDecoration(
-                        labelText: tr('再输一次'),
-                        errorText: err,
-                      ),
-                    ),
-                  ] else
-                    Text(
-                      tr('不加密的备份任何人拿到都能读取全部节点和订阅。'),
-                      style: TextStyle(color: Theme.of(c).colorScheme.error),
-                    ),
-                ],
-              ),
-            ),
+        child: StatefulBuilder(
+          builder: (c, set) => prism.AlertDialog(
+            title: title ?? tr('备份'),
+            hasFields: true,
             actions: [
-              TextButton(
+              prism.TextButton(
                 onPressed: () => Navigator.pop(c),
                 child: Text(tr('取消')),
               ),
-              FilledButton(
+              prism.FilledButton(
                 onPressed: () {
                   if (!requireEncryption && !encrypt) return Navigator.pop(c, '');
                   if (a.text.length < 6) {
@@ -147,6 +110,45 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                 child: Text(okLabel ?? tr('导出')),
               ),
             ],
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    requireEncryption
+                        ? tr('云端同步始终使用 AES-256-GCM 加密（Argon2id 派生口令），不会上传明文；请牢记口令。')
+                        : tr('备份里有订阅地址、节点密码和私钥，请妥善保管。'),
+                  ),
+                  if (!requireEncryption)
+                    PrismSwitchTile(
+                      title: Text(tr('加密（推荐）')),
+                      subtitle: Text(tr('AES-256-GCM，口令经 Argon2id 派生；忘记口令就无法恢复')),
+                      value: encrypt,
+                      onChanged: (v) => set(() => encrypt = v),
+                    ),
+                  if (encrypt || requireEncryption) ...[
+                    prism.TextField(
+                      controller: a,
+                      obscureText: true,
+                      decoration: prism.InputDecoration(hintText: tr('口令')),
+                    ),
+                    prism.TextField(
+                      controller: b,
+                      obscureText: true,
+                      decoration: prism.InputDecoration(
+                        hintText: tr('再输一次'),
+                        errorText: err,
+                      ),
+                    ),
+                  ] else
+                    Text(
+                      tr('不加密的备份任何人拿到都能读取全部节点和订阅。'),
+                      style: TextStyle(color: Theme.of(c).colorScheme.error),
+                    ),
+                ],
+              ),
+            ),
           ),
         ),
       );
@@ -283,33 +285,66 @@ class _BackupPageState extends ConsumerState<BackupPage> {
         );
 
     try {
-      final saved = await showDialog<bool>(
+      final saved = await prism.showFloatingDialog<bool>(
         context: context,
-        builder: (c) => StatefulBuilder(
-          builder: (c, set) => AlertDialog(
-            title: Text(tr('配置 WebDAV')),
-            content: SingleChildScrollView(
+        child: StatefulBuilder(
+          builder: (c, set) => prism.AlertDialog(
+            title: tr('配置 WebDAV'),
+            hasFields: true,
+            actions: [
+              prism.TextButton(
+                onPressed: () => Navigator.pop(c, false),
+                child: Text(tr('取消')),
+              ),
+              prism.FilledButton(
+                onPressed: () {
+                  final cfg = draft();
+                  if (cfg.url.isNotEmpty) {
+                    try {
+                      resolveWebDavBase(
+                        cfg.url,
+                        allowInsecureHttp: cfg.allowInsecureHttp,
+                      );
+                      normalizeRemoteSegments(cfg.effectivePath);
+                    } catch (e) {
+                      set(() {
+                        statusOk = false;
+                        statusMsg = '$e';
+                      });
+                      return;
+                    }
+                  }
+                  s.settings.webdavUrl = cfg.url;
+                  s.settings.webdavUser = cfg.username;
+                  s.settings.webdavPass = cfg.password;
+                  s.settings.webdavPath = cfg.effectivePath;
+                  s.settings.webdavAllowHttp = cfg.allowInsecureHttp;
+                  Navigator.pop(c, true);
+                },
+                child: Text(tr('保存')),
+              ),
+            ],
+            child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  TextField(
+                  prism.TextField(
                     controller: urlCtl,
                     keyboardType: TextInputType.url,
-                    decoration: InputDecoration(
-                      labelText: tr('服务器地址'),
+                    decoration: prism.InputDecoration(
                       hintText: 'https://dav.jianguoyun.com/dav/',
                     ),
                   ),
-                  TextField(
+                  prism.TextField(
                     controller: userCtl,
-                    decoration: InputDecoration(labelText: tr('用户名')),
+                    decoration: prism.InputDecoration(hintText: tr('用户名')),
                   ),
-                  TextField(
+                  prism.TextField(
                     controller: passCtl,
                     obscureText: obscure,
-                    decoration: InputDecoration(
-                      labelText: tr('密码 / 应用密码'),
+                    decoration: prism.InputDecoration(
+                      hintText: tr('密码 / 应用密码'),
                       suffixIcon: IconButton(
                         tooltip: obscure ? tr('显示') : tr('隐藏'),
                         icon: Icon(
@@ -319,15 +354,13 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                       ),
                     ),
                   ),
-                  TextField(
+                  prism.TextField(
                     controller: pathCtl,
-                    decoration: InputDecoration(
-                      labelText: tr('远程路径'),
-                      hintText: defaultWebDavPath,
+                    decoration: prism.InputDecoration(
+                      hintText: tr('远程路径'),
                     ),
                   ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
+                  PrismSwitchTile(
                     title: Text(tr('允许不安全的 HTTP')),
                     subtitle: Text(tr('仅建议内网自建 NAS / Alist；公网请始终使用 HTTPS')),
                     value: allowHttp,
@@ -336,7 +369,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   const SizedBox(height: 8),
                   Row(
                     children: [
-                      OutlinedButton.icon(
+                      prism.OutlinedButton.icon(
                         onPressed: testing
                             ? null
                             : () async {
@@ -370,7 +403,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                         icon: testing
                             ? const SizedBox.square(
                                 dimension: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
+                                child: prism.ActivityIndicator(size: 14),
                               )
                             : const Icon(Icons.wifi_tethering, size: 18),
                         label: Text(tr('测试连接')),
@@ -392,39 +425,6 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                 ],
               ),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(c, false),
-                child: Text(tr('取消')),
-              ),
-              FilledButton(
-                onPressed: () {
-                  final cfg = draft();
-                  if (cfg.url.isNotEmpty) {
-                    try {
-                      resolveWebDavBase(
-                        cfg.url,
-                        allowInsecureHttp: cfg.allowInsecureHttp,
-                      );
-                      normalizeRemoteSegments(cfg.effectivePath);
-                    } catch (e) {
-                      set(() {
-                        statusOk = false;
-                        statusMsg = '$e';
-                      });
-                      return;
-                    }
-                  }
-                  s.settings.webdavUrl = cfg.url;
-                  s.settings.webdavUser = cfg.username;
-                  s.settings.webdavPass = cfg.password;
-                  s.settings.webdavPath = cfg.effectivePath;
-                  s.settings.webdavAllowHttp = cfg.allowInsecureHttp;
-                  Navigator.pop(c, true);
-                },
-                child: Text(tr('保存')),
-              ),
-            ],
           ),
         ),
       );
@@ -555,22 +555,20 @@ class _BackupPageState extends ConsumerState<BackupPage> {
             leading: const Icon(Icons.upload_file),
             title: Text(tr('导出备份')),
             subtitle: Text(tr('配置、节点、覆写、规则、订阅原文、规则集缓存和设置')),
-            enabled: !_busy,
-            onTap: _export,
+            onTap: _busy ? null : _export,
           ),
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.settings_backup_restore),
             title: Text(tr('从备份恢复')),
             subtitle: Text(tr('支持加密（.mimoxbak）和未加密（.zip）的备份；可以在全新安装上恢复')),
-            enabled: !_busy,
-            onTap: _import,
+            onTap: _busy ? null : _import,
           ),
           const Divider(height: 24),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
             child: Text(tr('WebDAV 加密云同步'), style: tt.titleSmall),
           ),
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.cloud_outlined),
             title: Text(tr('WebDAV 服务器')),
             subtitle: Text(
@@ -579,10 +577,9 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   : tr('未配置（支持坚果云、Nextcloud、Alist 等）'),
             ),
             trailing: const Icon(Icons.edit_outlined),
-            enabled: !_busy,
-            onTap: () => _configureWebDav(s),
+            onTap: _busy ? null : () => _configureWebDav(s),
           ),
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.cloud_upload_outlined),
             title: Text(tr('加密上传到云端')),
             subtitle: Text(
@@ -590,15 +587,13 @@ class _BackupPageState extends ConsumerState<BackupPage> {
                   ? tr('上次同步：{0} · 始终以 .mimoxbak 加密上传', [fmtTime(lastSync)])
                   : tr('始终使用 AES-256-GCM 加密上传，不上传明文'),
             ),
-            enabled: !_busy,
-            onTap: _webdavUpload,
+            onTap: _busy ? null : _webdavUpload,
           ),
-          ListTile(
+          PrismTile(
             leading: const Icon(Icons.cloud_download_outlined),
             title: Text(tr('从云端下载恢复')),
             subtitle: Text(tr('下载云端 .mimoxbak 并用口令解密恢复')),
-            enabled: !_busy,
-            onTap: _webdavDownload,
+            onTap: _busy ? null : _webdavDownload,
           ),
         ],
       ),

@@ -2,11 +2,13 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../app/settings.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
+import 'prism_tiles.dart';
 import 'dns_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -422,7 +424,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
       appBar: AppBar(
         title: Text(tr('高级设置')),
         actions: [
-          TextButton(
+          prism.TextButton(
             onPressed: () async {
               if (await confirm(
                 context,
@@ -452,7 +454,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
           SettingsGroup(
             title: tr('网络'),
             children: [
-              ListTile(
+              PrismTile(
                 leading: icon(Icons.lan_rounded, Mimo.indigo),
                 title: Text(tr('本地端口（HTTP + SOCKS）')),
                 subtitle: Text('${st.mixedPort}'),
@@ -468,8 +470,8 @@ class AdvancedSettingsPage extends ConsumerWidget {
                   await applied();
                 },
               ),
-              SwitchListTile(
-                secondary: icon(Icons.six_k_rounded, Mimo.indigo),
+              PrismSwitchTile(
+                leading: icon(Icons.six_k_rounded, Mimo.indigo),
                 title: const Text('IPv6'),
                 subtitle: Text(tr('允许通过 IPv6 连接')),
                 value: st.ipv6,
@@ -478,8 +480,8 @@ class AdvancedSettingsPage extends ConsumerWidget {
                   await applied(vpnRestart: Platform.isAndroid);
                 },
               ),
-              SwitchListTile(
-                secondary: icon(Icons.wifi_tethering_rounded, Mimo.indigo),
+              PrismSwitchTile(
+                leading: icon(Icons.wifi_tethering_rounded, Mimo.indigo),
                 title: Text(tr('允许局域网连接')),
                 subtitle: Text(
                   st.allowLan
@@ -502,7 +504,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
                   await applied();
                 },
               ),
-              ListTile(
+              PrismTile(
                 leading: icon(Icons.dns_rounded, Mimo.indigo),
                 title: Text(tr('DNS 与 TUN')),
                 subtitle: Text(tr('整段 DNS 配置、域名嗅探模板、TUN 协议栈和 MTU')),
@@ -521,7 +523,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
           SettingsGroup(
             title: tr('测速'),
             children: [
-              ListTile(
+              PrismTile(
                 leading: icon(Icons.speed_rounded, Mimo.cyan),
                 title: Text(tr('同时测速的节点数')),
                 subtitle: Text(tr('地区和全部测速时同时进行的数量')),
@@ -577,20 +579,15 @@ class AdvancedSettingsPage extends ConsumerWidget {
             _ => null,
           });
         case _K.choice:
-          final pick = await showModalBottomSheet<String>(
+          final pick = await prism.showSheet<String>(
             context: context,
             builder: (c) => SafeArea(
               child: ListView(
                 shrinkWrap: true,
                 children: [
-                  ListTile(
-                    title: Text(
-                      it.label,
-                      style: Theme.of(c).textTheme.titleMedium,
-                    ),
-                    subtitle: Text(it.hint),
-                  ),
-                  ListTile(
+                  prism.ListHeader(title: it.label, caption: it.hint),
+                  PrismTile(
+                    selected: v == null,
                     leading: Icon(
                       v == null
                           ? Icons.radio_button_checked
@@ -600,7 +597,8 @@ class AdvancedSettingsPage extends ConsumerWidget {
                     onTap: () => Navigator.pop(c, '\u0000'),
                   ),
                   for (final ch in it.choices)
-                    ListTile(
+                    PrismTile(
+                      selected: v == ch,
                       leading: Icon(
                         v == ch
                             ? Icons.radio_button_checked
@@ -649,7 +647,7 @@ class AdvancedSettingsPage extends ConsumerWidget {
       }
     }
 
-    return ListTile(
+    return PrismTile(
       leading: IconBadge(
         ic,
         size: 32,
@@ -682,35 +680,41 @@ class AdvancedSettingsPage extends ConsumerWidget {
   ) {
     final u = TextEditingController(text: user);
     final p = TextEditingController();
-    return showDialog<(String, String)>(
+    return prism.showFloatingDialog<(String, String)>(
       context: context,
-      builder: (c) => AlertDialog(
-        title: Text(tr('局域网认证')),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: u,
-              decoration: InputDecoration(labelText: tr('用户名')),
+      child: Builder(
+        builder: (c) => prism.AlertDialog(
+          title: tr('局域网认证'),
+          hasFields: true,
+          actions: [
+            prism.TextButton(
+              onPressed: () => Navigator.pop(c),
+              child: Text(tr('取消')),
             ),
-            const SizedBox(height: 8),
-            TextField(
-              controller: p,
-              obscureText: true,
-              decoration: InputDecoration(labelText: tr('密码')),
+            prism.FilledButton(
+              onPressed: () {
+                if (u.text.trim().isEmpty || p.text.isEmpty) return;
+                Navigator.pop(c, (u.text.trim(), p.text));
+              },
+              child: Text(tr('开启')),
             ),
           ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
-          FilledButton(
-            onPressed: () {
-              if (u.text.trim().isEmpty || p.text.isEmpty) return;
-              Navigator.pop(c, (u.text.trim(), p.text));
-            },
-            child: Text(tr('开启')),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              prism.TextField(
+                controller: u,
+                decoration: prism.InputDecoration(hintText: tr('用户名')),
+              ),
+              const SizedBox(height: 8),
+              prism.TextField(
+                controller: p,
+                obscureText: true,
+                decoration: prism.InputDecoration(hintText: tr('密码')),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

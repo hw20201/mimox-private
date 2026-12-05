@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -8,6 +9,7 @@ import '../data/db.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_tiles.dart';
 
 /// F-PRO-9 + SPEC §3.4: nodes added to this profile's groups from the node
 /// library or from other subscriptions. Same reference mechanism; the node
@@ -74,17 +76,31 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
     }
   }
 
-  Future<String?> _pickGroup(String title) => showDialog<String>(
+  Future<String?> _pickGroup(String title) => prism.showFloatingDialog<String>(
     context: context,
-    builder: (c) => SimpleDialog(
-      title: Text(title),
-      children: [
-        for (final g in _groups)
-          SimpleDialogOption(
-            onPressed: () => Navigator.pop(c, g),
-            child: Text(g),
+    child: Builder(
+      builder: (c) => prism.AlertDialog(
+        title: title,
+        actions: [
+          prism.TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(tr('取消')),
           ),
-      ],
+        ],
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final g in _groups)
+                prism.TextButton(
+                  onPressed: () => Navigator.pop(c, g),
+                  child: Text(g, overflow: TextOverflow.ellipsis),
+                ),
+            ],
+          ),
+        ),
+      ),
     ),
   );
 
@@ -94,13 +110,14 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
     final rows = _rows;
     return Scaffold(
       appBar: AppBar(title: Text(tr('「{0}」的加入节点', [widget.profile.name]))),
+      // Kept Material: prism_ui has no floating action button.
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _groups.isEmpty ? null : _add,
         icon: const Icon(Icons.add),
         label: Text(tr('从其他来源加入')),
       ),
       body: rows == null
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: prism.ActivityIndicator())
           : rows.isEmpty
           ? Empty(
               Icons.call_merge,
@@ -110,7 +127,7 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
               padding: const EdgeInsets.only(bottom: 88),
               children: [
                 for (final (a, n) in rows)
-                  ListTile(
+                  PrismTile(
                     leading: Icon(
                       a.orphaned ? Icons.link_off : Icons.call_merge,
                       color: a.orphaned
@@ -131,6 +148,9 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
                         if (n?.stale ?? false) tr('已从来源移除'),
                       ].join(' · '),
                     ),
+                    // Kept Material: prism has no popup-menu equivalent that
+                    // is a drop-in for PopupMenuButton (its popup route also
+                    // sits above PrismBridge).
                     trailing: PopupMenuButton<String>(
                       onSelected: (v) async {
                         if (v == 'move') {
@@ -182,7 +202,7 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
       appBar: AppBar(
         title: Text(tr('选择节点')),
         actions: [
-          TextButton(
+          prism.TextButton(
             onPressed: _sel.isEmpty
                 ? null
                 : () => Navigator.pop(context, _sel.toList()),
@@ -191,17 +211,13 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
         ],
       ),
       body: sources == null
-          ? const Center(child: CircularProgressIndicator())
+          ? const Center(child: prism.ActivityIndicator())
           : Column(
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-                  child: TextField(
-                    decoration: InputDecoration(
-                      prefixIcon: Icon(Icons.search),
-                      hintText: tr('搜索节点'),
-                      isDense: true,
-                    ),
+                  child: prism.SearchField(
+                    hintText: tr('搜索节点'),
                     onChanged: (v) => setState(() => _q = v.trim()),
                   ),
                 ),
@@ -218,13 +234,19 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
                                 (n.remark ?? n.upstreamName)
                                     .toLowerCase()
                                     .contains(q))
-                              CheckboxListTile(
-                                dense: true,
-                                value: _sel.contains(n.id),
+                              PrismTile(
+                                leading: prism.Checkbox(
+                                  value: _sel.contains(n.id),
+                                  onChanged: (v) => setState(
+                                    () => v! ? _sel.add(n.id) : _sel.remove(n.id),
+                                  ),
+                                ),
                                 title: Text(n.remark ?? n.upstreamName),
                                 subtitle: Text(n.type),
-                                onChanged: (v) => setState(
-                                  () => v! ? _sel.add(n.id) : _sel.remove(n.id),
+                                onTap: () => setState(
+                                  () => _sel.contains(n.id)
+                                      ? _sel.remove(n.id)
+                                      : _sel.add(n.id),
                                 ),
                               ),
                         ],

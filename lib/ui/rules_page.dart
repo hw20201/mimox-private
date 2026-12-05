@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'mimo_dropdown.dart';
 import '../app/app_state.dart';
@@ -15,6 +16,7 @@ import '../domain/member_ref.dart';
 import 'common.dart';
 import 'earth/earth_page.dart' show reloadGeoIpFromFile;
 import '../l10n/l10n.dart';
+import 'prism_tiles.dart';
 
 /// SPEC §2.5: effective rules (F-RUL-1), user rules (F-RUL-3), unreachable
 /// rules (F-RUL-5), rule providers (F-RUL-6).
@@ -165,7 +167,9 @@ class _RulesPageState extends ConsumerState<RulesPage> {
 
   Widget _mineTab(AppState s) {
     final mine = _mine;
-    if (mine == null) return const Center(child: CircularProgressIndicator());
+    if (mine == null) {
+      return const Center(child: prism.ActivityIndicator());
+    }
     if (mine.isEmpty) {
       return Empty(
         Icons.rule,
@@ -184,7 +188,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
       },
       itemBuilder: (context, i) {
         final r = mine[i];
-        return ListTile(
+        return PrismTile(
           key: ValueKey(r.id),
           title: Text(
             r.raw,
@@ -199,12 +203,12 @@ class _RulesPageState extends ConsumerState<RulesPage> {
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Switch(
+              prism.Switch(
                 value: r.enabled,
                 onChanged: (v) =>
                     _change(() => s.repo.updateUserRule(r.id, enabled: v)),
               ),
-              IconButton(
+              prism.IconButton(
                 tooltip: tr('删除'),
                 icon: const Icon(Icons.delete_outline),
                 onPressed: () => _change(() => s.repo.deleteUserRule(r.id)),
@@ -236,24 +240,21 @@ class _RulesPageState extends ConsumerState<RulesPage> {
     return Column(
       children: [
         if (_error != null)
+          // Kept Material: prism has no inline page banner (its Banner is a
+          // transient overlay host).
           MaterialBanner(
             content: Text(_error!),
             actions: const [SizedBox.shrink()],
           ),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: TextField(
-            decoration: InputDecoration(
-              prefixIcon: const Icon(Icons.search),
-              hintText: tr('搜索 {0} 条规则', [eff.length]),
-              isDense: true,
-            ),
+          child: prism.SearchField(
+            hintText: tr('搜索 {0} 条规则', [eff.length]),
             onChanged: (v) => setState(() => _q = v.trim()),
           ),
         ),
         if (terminal >= 0 && terminal < eff.length - 1)
-          ListTile(
-            dense: true,
+          PrismTile(
             leading: Icon(Icons.warning_amber, color: cs.tertiary),
             title: Text(
               tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [eff.length - terminal - 1]),
@@ -265,20 +266,24 @@ class _RulesPageState extends ConsumerState<RulesPage> {
             itemBuilder: (context, k) {
               final (i, r) = shown[k];
               final dead = terminal >= 0 && i > terminal;
-              return ListTile(
-                dense: true,
-                tileColor: dead
+              return Container(
+                color: dead
                     ? cs.tertiaryContainer.withValues(alpha: 0.5)
                     : null,
-                leading: Text(
-                  '${i + 1}',
-                  style: TextStyle(color: cs.outline, fontSize: 11),
+                child: PrismTile(
+                  leading: Text(
+                    '${i + 1}',
+                    style: TextStyle(color: cs.outline, fontSize: 11),
+                  ),
+                  title: Text(
+                    r,
+                    style: const TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 12,
+                    ),
+                  ),
+                  subtitle: dead ? Text(tr('不可达')) : null,
                 ),
-                title: Text(
-                  r,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-                ),
-                subtitle: dead ? Text(tr('不可达')) : null,
               );
             },
           ),
@@ -312,13 +317,10 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                 ),
               ),
               const SizedBox(width: 8),
-              FilledButton.tonalIcon(
+              prism.FilledButton.icon(
                 onPressed: _updatingGeodata ? null : () => _updateGeodata(s),
                 icon: _updatingGeodata
-                    ? const SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
+                    ? const prism.ActivityIndicator(size: 16)
                     : const Icon(Icons.download_outlined, size: 18),
                 label: Text(_updatingGeodata ? tr('更新中') : tr('一键更新')),
               ),
@@ -328,11 +330,10 @@ class _RulesPageState extends ConsumerState<RulesPage> {
         if (_updatingGeodata)
           const Padding(
             padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: LinearProgressIndicator(),
+            child: prism.LinearProgressIndicator(),
           ),
         for (final g in geo)
-          ListTile(
-            dense: true,
+          PrismTile(
             leading: const Icon(Icons.public_outlined),
             title: Text(g.name),
             subtitle: Text(
@@ -344,7 +345,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                   : tr('尚未安装'),
             ),
           ),
-        const Divider(height: 24),
+        const prism.Divider(height: 24),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
           child: Text(tr('在线规则集'), style: tt.titleSmall),
@@ -371,7 +372,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
           )
         else
           for (final p in list)
-            ListTile(
+            PrismTile(
               title: Text(p.name),
               subtitle: Text(
                 tr('{0} · {1} · {2} 条 · {3}', [
@@ -384,11 +385,8 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                 ]),
               ),
               trailing: _updating.contains(p.name)
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : IconButton(
+                  ? const prism.ActivityIndicator(size: 20)
+                  : prism.IconButton(
                       tooltip: tr('更新'),
                       icon: const Icon(Icons.refresh),
                       onPressed: p.vehicle.toLowerCase() == 'inline'
@@ -467,77 +465,18 @@ Future<String?> showRuleDialog(
   if (!targets.contains(target)) targets.insert(0, target);
   if (!context.mounted) return null;
   final payloadCtl = TextEditingController(text: p);
-  final result = await showDialog<String>(
+  final result = await prism.showFloatingDialog<String>(
     context: context,
-    builder: (c) => StatefulBuilder(
-      builder: (c, set) => AlertDialog(
-        title: Text(existing == null ? tr('添加规则') : tr('编辑规则')),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              MimoDropdownField<String>(
-                initialValue: ruleTypes.contains(t) ? t : null,
-                decoration: InputDecoration(labelText: tr('类型')),
-                items: [
-                  for (final x in ruleTypes)
-                    DropdownMenuItem(value: x, child: Text(x)),
-                ],
-                onChanged: (v) => set(() => t = v!),
-              ),
-              TextField(
-                controller: payloadCtl,
-                decoration: InputDecoration(
-                  labelText: tr('内容'),
-                  hintText: tr('例如 example.com'),
-                ),
-              ),
-              MimoDropdownField<String>(
-                initialValue: target,
-                decoration: InputDecoration(labelText: tr('走哪个策略组')),
-                items: [
-                  for (final x in targets)
-                    DropdownMenuItem(
-                      value: x,
-                      child: Text(x, overflow: TextOverflow.ellipsis),
-                    ),
-                ],
-                onChanged: (v) => set(() => target = v!),
-              ),
-              if (_ipTypes.contains(t))
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(tr('no-resolve（不为匹配而解析域名）')),
-                  value: noResolve,
-                  onChanged: (v) => set(() => noResolve = v!),
-                ),
-              MimoDropdownField<String>(
-                initialValue: position,
-                decoration: InputDecoration(labelText: tr('位置')),
-                items: [
-                  DropdownMenuItem(
-                    value: 'append',
-                    child: Text(tr('最后一条 MATCH 之前')),
-                  ),
-                  DropdownMenuItem(
-                    value: 'prepend',
-                    child: Text(tr('所有订阅规则之前')),
-                  ),
-                ],
-                onChanged: (v) => set(() => position = v!),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(tr('用于全部配置')),
-                value: global,
-                onChanged: (v) => set(() => global = v),
-              ),
-            ],
-          ),
-        ),
+    child: StatefulBuilder(
+      builder: (c, set) => prism.AlertDialog(
+        title: existing == null ? tr('添加规则') : tr('编辑规则'),
+        hasFields: true,
         actions: [
-          TextButton(onPressed: () => Navigator.pop(c), child: Text(tr('取消'))),
-          FilledButton(
+          prism.TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: Text(tr('取消')),
+          ),
+          prism.FilledButton(
             onPressed: () {
               final v = payloadCtl.text.trim();
               if (v.isEmpty || v.contains(',')) return;
@@ -554,6 +493,75 @@ Future<String?> showRuleDialog(
             child: Text(tr('保存')),
           ),
         ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            MimoDropdownField<String>(
+              initialValue: ruleTypes.contains(t) ? t : null,
+              decoration: InputDecoration(labelText: tr('类型')),
+              items: [
+                for (final x in ruleTypes)
+                  DropdownMenuItem(value: x, child: Text(x)),
+              ],
+              onChanged: (v) => set(() => t = v!),
+            ),
+            // prism's InputDecoration has no floating label: the label sits
+            // above the field, the example stays as its hint.
+            Padding(
+              padding: const EdgeInsets.only(top: 12, bottom: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(tr('内容'), style: prism.AppTextStyle.footnote.of(c)),
+              ),
+            ),
+            prism.TextField(
+              controller: payloadCtl,
+              decoration: prism.InputDecoration(hintText: tr('例如 example.com')),
+            ),
+            const SizedBox(height: 12),
+            MimoDropdownField<String>(
+              initialValue: target,
+              decoration: InputDecoration(labelText: tr('走哪个策略组')),
+              items: [
+                for (final x in targets)
+                  DropdownMenuItem(
+                    value: x,
+                    child: Text(x, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: (v) => set(() => target = v!),
+            ),
+            if (_ipTypes.contains(t))
+              PrismTile(
+                leading: prism.Checkbox(
+                  value: noResolve,
+                  onChanged: (v) => set(() => noResolve = v!),
+                ),
+                title: Text(tr('no-resolve（不为匹配而解析域名）')),
+                onTap: () => set(() => noResolve = !noResolve),
+              ),
+            MimoDropdownField<String>(
+              initialValue: position,
+              decoration: InputDecoration(labelText: tr('位置')),
+              items: [
+                DropdownMenuItem(
+                  value: 'append',
+                  child: Text(tr('最后一条 MATCH 之前')),
+                ),
+                DropdownMenuItem(
+                  value: 'prepend',
+                  child: Text(tr('所有订阅规则之前')),
+                ),
+              ],
+              onChanged: (v) => set(() => position = v!),
+            ),
+            PrismSwitchTile(
+              title: Text(tr('用于全部配置')),
+              value: global,
+              onChanged: (v) => set(() => global = v),
+            ),
+          ],
+        ),
       ),
     ),
   );

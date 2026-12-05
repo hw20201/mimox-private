@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -10,6 +11,7 @@ import '../domain/member_ref.dart';
 import 'common.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
+import 'prism_tiles.dart';
 
 /// SPEC §3.8.2: where a pure-node source (the library, a Base64
 /// subscription) gets its rules, and how each borrowed group is filled.
@@ -124,39 +126,49 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
           if (d == null) {
             return snap.hasError
                 ? Center(child: Text('${snap.error}'))
-                : const Center(child: CircularProgressIndicator());
+                : const Center(child: prism.ActivityIndicator());
           }
           return AdaptiveListView(
             padding: const EdgeInsets.only(bottom: 32),
             children: [
-              RadioGroup<String>(
-                groupValue: p.ruleSource ?? 'template:bypass_cn',
-                onChanged: (v) {
-                  if (v != null && !s.busy) {
-                    _run(() => s.setRuleSource(p.id, v));
-                  }
-                },
-                child: Column(
+              Builder(
+                builder: (context) {
+                  final cur = p.ruleSource ?? 'template:bypass_cn';
+                  Widget choice(String value, Widget title, Widget? subtitle) =>
+                      PrismTile(
+                        selected: cur == value,
+                        leading: Icon(
+                          cur == value
+                              ? Icons.radio_button_checked_rounded
+                              : Icons.radio_button_off_rounded,
+                        ),
+                        title: title,
+                        subtitle: subtitle,
+                        onTap: s.busy
+                            ? null
+                            : () => _run(() => s.setRuleSource(p.id, value)),
+                      );
+                  return Column(
                   children: [
                     SectionTitle(tr('内置模板')),
-                    RadioListTile(
-                      value: 'template:bypass_cn',
-                      title: Text(tr('绕过大陆')),
-                      subtitle: Text(tr('内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店')),
+                    choice(
+                      'template:bypass_cn',
+                      Text(tr('绕过大陆')),
+                      Text(tr('内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店')),
                     ),
-                    RadioListTile(
-                      value: 'template:fine',
-                      title: Text(tr('精细分流（DustinWin）')),
-                      subtitle: Text(tr('每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连')),
+                    choice(
+                      'template:fine',
+                      Text(tr('精细分流（DustinWin）')),
+                      Text(tr('每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连')),
                     ),
-                    RadioListTile(
-                      value: 'template:global',
-                      title: Text(tr('全局代理')),
-                      subtitle: Text(tr('全部走「节点选择」')),
+                    choice(
+                      'template:global',
+                      Text(tr('全局代理')),
+                      Text(tr('全部走「节点选择」')),
                     ),
                     SectionTitle(tr('套用机场规则')),
                     if (!d.lenders.any((l) => l.kind != 'local_yaml'))
-                      ListTile(
+                      PrismTile(
                         leading: Icon(Icons.info_outline),
                         title: Text(tr('还没有可借用的订阅')),
                         subtitle: Text(
@@ -165,29 +177,30 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                       ),
                     for (final l in d.lenders)
                       if (l.kind != 'local_yaml')
-                        RadioListTile(
-                          value: 'borrow:${l.id}',
-                          title: Text(tr('借用：{0}', [l.name])),
-                          subtitle: Text(tr('用它的规则和策略组结构，里面只放你自己的节点')),
+                        choice(
+                          'borrow:${l.id}',
+                          Text(tr('借用：{0}', [l.name])),
+                          Text(tr('用它的规则和策略组结构，里面只放你自己的节点')),
                         ),
                     SectionTitle(tr('我自己的规则')),
                     for (final l in d.lenders)
                       if (l.kind == 'local_yaml')
-                        RadioListTile(
-                          value: 'borrow:${l.id}',
-                          title: Text(l.name),
-                          subtitle: Text(tr('本地配置里的规则和策略组')),
+                        choice(
+                          'borrow:${l.id}',
+                          Text(l.name),
+                          Text(tr('本地配置里的规则和策略组')),
                         ),
-                    ListTile(
+                    PrismTile(
                       leading: const Icon(Icons.lightbulb_outline),
-                      subtitle: Text(
+                      title: Text(
                         tr(
                           '把你自己写的规则（整篇 Clash YAML）在「导入」里保存为本地配置，它就会出现在这里。「工具 → 规则 → 我的规则」在任何规则来源上都会叠加生效。',
                         ),
                       ),
                     ),
                   ],
-                ),
+                  );
+                },
               ),
               if (d.skel != null) ..._mapSection(context, s, p, d),
             ],
@@ -266,7 +279,7 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                   ?.let((n) => n.remark ?? n.upstreamName),
           ].whereType<String>()
         : const <String>[];
-    return ListTile(
+    return PrismTile(
       title: Row(
         children: [
           Flexible(child: Text(name, overflow: TextOverflow.ellipsis)),
@@ -316,39 +329,43 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
     List<int> initial,
   ) {
     final sel = {...initial};
-    return showDialog<List<int>>(
+    return prism.showFloatingDialog<List<int>>(
       context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => AlertDialog(
-          title: Text(tr('选择节点')),
-          content: SizedBox(
-            width: 360,
-            child: ListView(
-              shrinkWrap: true,
-              children: [
-                for (final n in nodes)
-                  CheckboxListTile(
-                    value: sel.contains(n.id),
-                    title: Text(n.remark ?? n.upstreamName),
-                    subtitle: n.stale ? Text(tr('已移除')) : null,
-                    onChanged: (v) =>
-                        set(() => v! ? sel.add(n.id) : sel.remove(n.id)),
-                  ),
-              ],
-            ),
-          ),
+      child: StatefulBuilder(
+        builder: (c, set) => prism.AlertDialog(
+          title: tr('选择节点'),
           actions: [
-            TextButton(
+            prism.TextButton(
               onPressed: () => Navigator.pop(c),
               child: Text(tr('取消')),
             ),
-            FilledButton(
+            prism.FilledButton(
               onPressed: sel.isEmpty
                   ? null
                   : () => Navigator.pop(c, sel.toList()),
               child: Text(tr('确定')),
             ),
           ],
+          child: SizedBox(
+            width: 360,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final n in nodes)
+                  PrismTile(
+                    leading: prism.Checkbox(
+                      value: sel.contains(n.id),
+                      onChanged: (v) =>
+                          set(() => v! ? sel.add(n.id) : sel.remove(n.id)),
+                    ),
+                    title: Text(n.remark ?? n.upstreamName),
+                    subtitle: n.stale ? Text(tr('已移除')) : null,
+                    onTap: () =>
+                        set(() => sel.contains(n.id) ? sel.remove(n.id) : sel.add(n.id)),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );

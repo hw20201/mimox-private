@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
 import '../app/providers.dart';
@@ -7,6 +8,7 @@ import '../data/db.dart';
 import 'common.dart';
 import 'node_builder_page.dart';
 import 'node_page.dart';
+import 'prism_tiles.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
@@ -58,7 +60,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
             title: Text(isLib ? tr('节点库') : tr('{0} 的节点', [p?.name ?? ''])),
             actions: [
               if (stale.isNotEmpty)
-                TextButton(
+                prism.TextButton(
                   onPressed: () async {
                     if (await confirm(
                       context,
@@ -94,9 +96,9 @@ class _NodesPageState extends ConsumerState<NodesPage> {
             children: [
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                child: TextField(
-                  decoration: InputDecoration(
-                    prefixIcon: Icon(Icons.search),
+                child: prism.TextField(
+                  decoration: prism.InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
                     hintText: tr('搜索名称或协议'),
                     isDense: true,
                   ),
@@ -129,7 +131,7 @@ class _NodesPageState extends ConsumerState<NodesPage> {
               if (snap.connectionState == ConnectionState.done && all.isEmpty)
                 Empty(Icons.inbox_outlined, tr('还没有节点')),
               for (final n in shown)
-                ListTile(
+                PrismTile(
                   leading: Icon(
                     n.favorite ? Icons.star : Icons.dns_outlined,
                     color: n.favorite
@@ -191,9 +193,10 @@ class _ReviewTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Card(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Padding(
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: prism.Card(
+        inert: true,
         padding: const EdgeInsets.fromLTRB(16, 8, 8, 4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,7 +212,7 @@ class _ReviewTile extends StatelessWidget {
             OverflowBar(
               alignment: MainAxisAlignment.end,
               children: [
-                TextButton(
+                prism.TextButton(
                   onPressed: () async {
                     final to = await showDialog<Node>(
                       context: context,
@@ -232,14 +235,14 @@ class _ReviewTile extends StatelessWidget {
                   },
                   child: Text(tr('转移到…')),
                 ),
-                TextButton(
+                prism.TextButton(
                   onPressed: () async {
                     await s.repo.keepNode(n.id);
                     onDone();
                   },
                   child: Text(tr('保留')),
                 ),
-                TextButton(
+                prism.TextButton(
                   onPressed: () async {
                     await s.editNodes(() => s.repo.deleteNodes([n.id]));
                     onDone();

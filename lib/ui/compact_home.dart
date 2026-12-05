@@ -6,6 +6,7 @@ import 'dart:io' show Platform;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:window_manager/legacy.dart';
 
 import '../app/app_state.dart';
@@ -16,6 +17,7 @@ import '../l10n/l10n.dart';
 import 'common.dart';
 import 'segments.dart';
 import 'takeover.dart';
+import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -450,7 +452,7 @@ Future<void> _pickNode(BuildContext context, AppState s) => showDialog<void>(
                   Expanded(
                     child: Text(g.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleMedium),
                   ),
-                  TextButton.icon(
+                  prism.TextButton.icon(
                     onPressed: () => s.testMany(leaves),
                     icon: const Icon(Icons.bolt_rounded, size: 16),
                     label: Text(tr('测速')),
@@ -465,11 +467,9 @@ Future<void> _pickNode(BuildContext context, AppState s) => showDialog<void>(
                   itemBuilder: (context, i) {
                     final n = leaves[i];
                     final sel = n == cur;
-                    return ListTile(
-                      dense: true,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    return PrismTile(
                       selected: sel,
-                      leading: Icon(sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, size: 18, color: sel ? null : m.muted),
+                      leading: Icon(sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded, size: 18, color: sel ? Theme.of(context).colorScheme.primary : m.muted),
                       title: Text(n, maxLines: 1, overflow: TextOverflow.ellipsis),
                       trailing: DelayPill(s.delays[n], testing: s.testing.contains(n), onTap: () => s.testOne(n)),
                       onTap: () async {

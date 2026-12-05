@@ -165,21 +165,23 @@ class _HomeShellState extends ConsumerState<HomeShell> {
               '检测到当前网络可直连海外 DoH，但与你自定义 DNS 对 {0} 的解析结果不一致。\n\n建议在「DNS 与 TUN」中切回「跟随系统 / 路由器（默认）」或「海外 DoH」。',
               [adv.host],
             );
-      final action = await showDialog<bool>(
+      final action = await prism.showFloatingDialog<bool>(
         context: context,
-        builder: (c) => AlertDialog(
-          title: Text(title),
-          content: Text(body),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(c).pop(false),
-              child: Text(tr('暂不处理')),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(c).pop(true),
-              child: Text(isChain ? tr('配置链式代理') : tr('打开 DNS 设置')),
-            ),
-          ],
+        child: Builder(
+          builder: (c) => prism.AlertDialog(
+            title: title,
+            actions: [
+              prism.TextButton(
+                onPressed: () => Navigator.of(c).pop(false),
+                child: Text(tr('暂不处理')),
+              ),
+              prism.FilledButton(
+                onPressed: () => Navigator.of(c).pop(true),
+                child: Text(isChain ? tr('配置链式代理') : tr('打开 DNS 设置')),
+              ),
+            ],
+            child: Text(body),
+          ),
         ),
       );
       if (action == true && mounted) {

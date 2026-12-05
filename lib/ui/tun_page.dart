@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/providers.dart';
 import '../data/db.dart';
@@ -11,6 +12,7 @@ import 'takeover.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'adaptive.dart';
+import 'prism_tiles.dart';
 
 /// 设置 → TUN 与按程序分流 (M5, SPEC §6.5.6 / §6.5.7): the desktop TUN through
 /// the restricted service, and the per-program policy groups it applies.
@@ -70,34 +72,37 @@ class _TunPageState extends ConsumerState<TunPage> {
       appBar: AppBar(title: Text(tr('进程代理与 TUN'))),
       body: AdaptiveListView(padding: const EdgeInsets.only(top: 8, bottom: 24), children: [
         SettingsGroup(title: tr('系统代理'), children: [
-          SwitchListTile(
-            secondary: const IconBadge(Icons.settings_ethernet_rounded),
+          PrismSwitchTile(
+            leading: const IconBadge(Icons.settings_ethernet_rounded),
             title: Text(tr('系统代理')),
             subtitle: Text(tr('浏览器等遵循 Windows 代理设置的程序走 MimoX；断开或退出时恢复')),
             value: s.settings.systemProxy,
             onChanged: s.busy ? null : (_) => toggleTakeover(context, s, 'sys'),
           ),
         ]),
-        RadioGroup<String>(
-          groupValue: capture,
-          onChanged: (v) {
-            if (v == null || v == capture || s.busy) return;
-            v == 'off' ? s.setDesktopCapture('off') : toggleTakeover(context, s, v);
-          },
-          child: SettingsGroup(title: tr('进程代理或 TUN（二选一）'), children: [
-            RadioListTile(value: 'off', title: Text(tr('都不用')), subtitle: Text(tr('只有系统代理和本地端口'))),
-            RadioListTile(
-              value: 'proc',
-              title: Text(tr('进程代理')),
-              subtitle: Text(tr('只有下面选中的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连')),
+        SettingsGroup(title: tr('进程代理或 TUN（二选一）'), children: [
+          for (final (value, title, subtitle) in [
+            ('off', tr('都不用'), tr('只有系统代理和本地端口')),
+            ('proc', tr('进程代理'),
+                tr('只有下面选中的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连')),
+            ('tun', 'TUN', tr('所有程序都经过 MimoX（虚拟网卡）；下面的程序按指定的方式走')),
+          ])
+            PrismTile(
+              selected: capture == value,
+              leading: Icon(
+                capture == value
+                    ? Icons.radio_button_checked_rounded
+                    : Icons.radio_button_off_rounded,
+              ),
+              title: Text(title),
+              subtitle: Text(subtitle),
+              onTap: s.busy || capture == value
+                  ? null
+                  : () => value == 'off'
+                      ? s.setDesktopCapture('off')
+                      : toggleTakeover(context, s, value),
             ),
-            RadioListTile(
-              value: 'tun',
-              title: const Text('TUN'),
-              subtitle: Text(tr('所有程序都经过 MimoX（虚拟网卡）；下面的程序按指定的方式走')),
-            ),
-          ]),
-        ),
+        ]),
         Padding(
           padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
           child: note(tr('两者都在网络层抓包，同时只能运行一个。系统代理可以和任意一个一起用。')),
@@ -114,7 +119,7 @@ class _TunPageState extends ConsumerState<TunPage> {
           child: note(tr('MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。指定的策略组属于当前配置，切换配置后如果没有同名组，规则会标红。')),
         ),
         SettingsGroup(title: tr('服务'), children: [
-          ListTile(
+          PrismTile(
             leading: IconBadge(Icons.shield_outlined, color: st.running || st.proxify ? m.good : (st.installed ? null : m.muted)),
             title: Text(statusText),
             subtitle: Text(
@@ -124,41 +129,37 @@ class _TunPageState extends ConsumerState<TunPage> {
             ),
           ),
           if (st.outdated)
-            ListTile(
+            PrismTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.system_update_alt_rounded)),
               title: Text(tr('更新服务')),
               subtitle: Text(tr('已安装的服务是旧版本；需要一次管理员授权')),
-              enabled: !_busy,
-              onTap: () => _run(s.tunService.install, tr('服务已更新'), reapplyOnSuccess: true),
+              onTap: _busy ? null : () => _run(s.tunService.install, tr('服务已更新'), reapplyOnSuccess: true),
             ),
           if (!st.installed)
-            ListTile(
+            PrismTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.download_rounded)),
               title: Text(tr('安装服务')),
               subtitle: Text(tr('需要一次管理员授权：Windows 会弹出确认窗口')),
-              enabled: !_busy,
-              onTap: () => _run(s.tunService.install, tr('服务已安装'), reapplyOnSuccess: true),
+              onTap: _busy ? null : () => _run(s.tunService.install, tr('服务已安装'), reapplyOnSuccess: true),
             )
           else ...[
-            ListTile(
+            PrismTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.memory_rounded)),
               title: Text(tr('进程代理驱动（Windows Packet Filter）')),
               subtitle: Text(st.ndis ? tr('已安装，进程代理可以使用') : tr('没有安装或没有运行：点这里下载并安装')),
               trailing: st.ndis ? null : const Icon(Icons.download_rounded),
-              enabled: !s.busy && !st.ndis,
-              onTap: () async {
+              onTap: s.busy || st.ndis ? null : () async {
                 final ok = await ensureNdis(context, s);
                 if (ok && s.running) await s.reapply();
                 if (ok && mounted) setState(() {});
               },
             ),
             if (st.ndis)
-              ListTile(
+              PrismTile(
                 leading: const SizedBox(width: 36, child: Icon(Icons.delete_outline_rounded)),
                 title: Text(tr('卸载 Windows Packet Filter')),
                 subtitle: Text(tr('进程代理会停用；需要管理员授权，网络会断开一两秒')),
-                enabled: !_busy,
-                onTap: () async {
+                onTap: _busy ? null : () async {
                   if (!await confirm(
                     context,
                     tr('卸载 Windows Packet Filter？'),
@@ -171,11 +172,10 @@ class _TunPageState extends ConsumerState<TunPage> {
                   await _run(s.tunService.uninstallNdis, tr('Windows Packet Filter 已卸载'));
                 },
               ),
-            ListTile(
+            PrismTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.delete_outline_rounded)),
               title: Text(tr('卸载服务')),
-              enabled: !_busy,
-              onTap: () async {
+              onTap: _busy ? null : () async {
                 if (!await confirm(context, tr('卸载 TUN 服务？'), tr('TUN 会停止，需要管理员授权。'), danger: true)) return;
                 await s.setDesktopCapture('off');
                 await _run(s.tunService.uninstall, tr('服务已卸载'));
@@ -183,13 +183,13 @@ class _TunPageState extends ConsumerState<TunPage> {
             ),
           ],
           if (st.proxify)
-            ListTile(
+            PrismTile(
               leading: const SizedBox(width: 36, child: Icon(Icons.query_stats_rounded)),
               title: Text(tr('进程代理计数')),
               subtitle: Text([for (final e in st.stats.entries) '${e.key} ${e.value}'].join(' · ')),
-              trailing: IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: s.refreshTunStatus),
+              trailing: prism.IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: s.refreshTunStatus),
             ),
-          ListTile(
+          PrismTile(
             leading: const SizedBox(width: 36, child: Icon(Icons.layers_outlined)),
             title: Text(tr('TUN 协议栈')),
             trailing: SizedBox(
@@ -302,7 +302,7 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
         title: Text(widget.rule == null ? tr('添加程序规则') : tr('编辑程序规则')),
         actions: [
           if (widget.rule != null)
-            IconButton(
+            prism.IconButton(
               tooltip: tr('删除'),
               icon: const Icon(Icons.delete_outline_rounded),
               onPressed: () async {
@@ -314,12 +314,12 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
       ),
       body: AdaptiveListView(padding: const EdgeInsets.only(top: 8, bottom: 16), children: [
         SettingsGroup(title: tr('程序'), children: [
-          ListTile(
+          PrismTile(
             leading: const SizedBox(width: 36, child: Icon(Icons.list_alt_rounded)),
             title: Text(tr('从运行中的程序选择')),
             onTap: _pickRunning,
           ),
-          ListTile(
+          PrismTile(
             leading: const SizedBox(width: 36, child: Icon(Icons.folder_open_rounded)),
             title: Text(tr('浏览 exe 文件')),
             onTap: _browse,
@@ -336,25 +336,47 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
-            child: TextField(
-              controller: _pattern,
-              decoration: InputDecoration(
-                labelText: _kind == 'exe_name' || _kind == 'name_glob' ? tr('程序名') : tr('完整路径'),
-                hintText: switch (_kind) {
-                  'exe_path' => r'C:\Games\Game\Game.exe',
-                  'name_glob' => 'Game*.exe',
-                  'path_glob' => r'C:\Games\*\*.exe',
-                  _ => 'Game.exe',
-                },
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _kind == 'exe_name' || _kind == 'name_glob' ? tr('程序名') : tr('完整路径'),
+                  style: TextStyle(color: m.muted, fontSize: 12.5),
+                ),
+                const SizedBox(height: 4),
+                prism.TextField(
+                  controller: _pattern,
+                  decoration: prism.InputDecoration(
+                    hintText: switch (_kind) {
+                      'exe_path' => r'C:\Games\Game\Game.exe',
+                      'name_glob' => 'Game*.exe',
+                      'path_glob' => r'C:\Games\*\*.exe',
+                      _ => 'Game.exe',
+                    },
+                  ),
+                ),
+              ],
             ),
           ),
         ]),
-        RadioGroup<String>(
-          groupValue: _action,
-          onChanged: (v) => setState(() => _action = v ?? _action),
-          child: SettingsGroup(title: tr('这个程序的流量'), children: [
-            RadioListTile(value: 'force_group', title: Text(tr('走指定的策略组'))),
+        SettingsGroup(title: tr('这个程序的流量'), children: [
+            for (final (value, title, subtitle) in [
+              ('force_group', tr('走指定的策略组'), null),
+              ('follow_rules', tr('按配置规则'), tr('和没有程序规则时一样')),
+              ('direct', tr('直连'), null),
+              ('reject', tr('拒绝'), tr('这个程序不能联网')),
+            ])
+              PrismTile(
+                selected: _action == value,
+                leading: Icon(
+                  _action == value
+                      ? Icons.radio_button_checked_rounded
+                      : Icons.radio_button_off_rounded,
+                ),
+                title: Text(title),
+                subtitle: subtitle == null ? null : Text(subtitle),
+                onTap: () => setState(() => _action = value),
+              ),
             if (_action == 'force_group')
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -368,11 +390,7 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
                         onChanged: (v) => setState(() => _group = v),
                       ),
               ),
-            RadioListTile(value: 'follow_rules', title: Text(tr('按配置规则')), subtitle: Text(tr('和没有程序规则时一样'))),
-            RadioListTile(value: 'direct', title: Text(tr('直连'))),
-            RadioListTile(value: 'reject', title: Text(tr('拒绝')), subtitle: Text(tr('这个程序不能联网'))),
-          ]),
-        ),
+        ]),
         Padding(
           padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
           child: Text(
@@ -384,7 +402,7 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: FilledButton(onPressed: _save, child: Text(tr('保存'))),
+          child: prism.FilledButton(onPressed: _save, child: Text(tr('保存'))),
         ),
       ),
     );
@@ -413,17 +431,16 @@ class _ProcessPickerState extends State<_ProcessPicker> {
       child: Column(children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-          child: TextField(
+          child: prism.SearchField(
             autofocus: true,
-            decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: tr('搜索程序')),
+            hintText: tr('搜索程序'),
             onChanged: (v) => setState(() => _q = v),
           ),
         ),
         Expanded(
           child: ListView.builder(
             itemCount: items.length,
-            itemBuilder: (c, i) => ListTile(
-              dense: true,
+            itemBuilder: (c, i) => PrismTile(
               title: Text(items[i].name),
               subtitle: Text(items[i].path ?? tr('（没有权限读取路径）'),
                   maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: m.muted, fontSize: 12)),
