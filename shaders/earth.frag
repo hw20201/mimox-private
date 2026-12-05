@@ -11,6 +11,7 @@ uniform vec2 uView;   // lon0, lat0 (radians): the point facing the viewer
 uniform vec3 uSun;    // unit vector towards the sun, world space
 uniform float uTime;
 uniform vec2 uTexel;  // 1 / day texture size
+uniform float uReveal; // 0..1 arrival: the land and air grow out of the ocean
 uniform sampler2D uDay;    // Blue Marble (flat navy ocean)
 uniform sampler2D uNight;  // city lights, grey
 uniform sampler2D uClouds; // cloud cover, grey
@@ -67,7 +68,7 @@ void main() {
     vec2 dir = p / r;
     float lit = clamp(dot(dir, sunV.xy) * 0.7 + 0.5, 0.12, 1.0);
     vec3 c = vec3(0.36, 0.62, 1.0) * lit;
-    float a = h * h * h * 0.85 * lit;
+    float a = h * h * h * 0.85 * lit * mix(0.45, 1.0, uReveal);
     fragColor = vec4(c * a, a);
     return;
   }
@@ -98,12 +99,24 @@ void main() {
   ocean = mix(ocean, shelf, nearLand);
 
   vec3 land = pow(day, vec3(0.92)) * 1.12;
-  vec3 surface = mix(land, ocean, w);
+  // ---- arrival: the land surfaces patch by patch out of the water
+  float grow = 1.0;
+  if (uReveal < 1.0) {
+    float field = noise(n * 4.0) * 0.55 + noise(n * 11.0) * 0.30 + noise(n * 26.0) * 0.15;
+    // Threshold at the field's own quantile (fitted), so the patches appear at
+    // an even pace instead of all at once where the noise clusters:
+    // 0.97 (nothing) at uReveal = 0 down to 0.18 (everything) at 1.
+    float x = 0.5 - uReveal;
+    float th = 0.4727 + x * (0.4068 + x * (0.004 + x * (-1.1943 + x * (0.429 + x * 8.522))));
+    th += 0.14 * pow(1.0 - uReveal, 3.0);
+    grow = smoothstep(th - 0.10, th + 0.10, field);
+  }
+  vec3 surface = mix(ocean, mix(land, ocean, w), grow);
 
   // ---- clouds drift eastward slowly
   vec2 cuv = vec2(fract(uv.x + uTime * 0.0006), uv.y);
   float cloud = texture(uClouds, cuv).r;
-  cloud = smoothstep(0.12, 0.85, cloud);
+  cloud = smoothstep(0.12, 0.85, cloud) * grow;
 
   // ---- lighting
   float ndl = dot(n, uSun);
@@ -126,7 +139,7 @@ void main() {
 
   // ---- atmosphere rim
   float fres = pow(1.0 - nV.z, 2.8);
-  col += vec3(0.32, 0.58, 1.0) * fres * (0.10 + 0.9 * smoothstep(-0.25, 0.6, ndl)) * 0.85;
+  col += vec3(0.32, 0.58, 1.0) * fres * (0.10 + 0.9 * smoothstep(-0.25, 0.6, ndl)) * 0.85 * mix(0.55, 1.0, uReveal);
 
   col = col / (1.0 + col * 0.15);
 

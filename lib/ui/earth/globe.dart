@@ -197,7 +197,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
     _v.t += dt;
-    if (_v.reveal < 1) _v.reveal = math.min(1.0, _v.reveal + dt / 1.1);
+    if (_v.reveal < 1) _v.reveal = math.min(1.0, _v.reveal + dt / 1.2);
     final a = _anim;
     if (a != null) {
       final p = math.min(1.0, a.p + dt / 0.9);
@@ -376,8 +376,9 @@ class _GlobePainter extends CustomPainter {
     _overlays(canvas, c, r, lon0, lat0);
   }
 
-  /// The earth arriving: the ocean ball first, then the land and clouds
-  /// inside it, then the atmosphere around it.
+  /// The earth arriving: the shader paints the ocean first and surfaces the
+  /// land and the air out of it (see `uReveal` in earth.frag), so there is one
+  /// continuous image instead of layers cross-fading.
   void _earth(
     Canvas canvas,
     Offset c,
@@ -387,31 +388,15 @@ class _GlobePainter extends CustomPainter {
     double lat0,
     double t,
   ) {
-    if (t >= 1) {
-      _shaderEarth(canvas, c, r, g, lon0, lat0);
-      return;
-    }
-    _ocean(canvas, c, r);
-    final land = Curves.easeOutCubic.transform(((t - 0.08) / 0.52).clamp(0.0, 1.0));
-    final air = Curves.easeInOutCubic.transform(((t - 0.55) / 0.45).clamp(0.0, 1.0));
-    if (land > 0) {
-      canvas.save();
-      canvas.clipPath(Path()..addOval(Rect.fromCircle(center: c, radius: r)));
-      _fade(canvas, c, r, land, () => _shaderEarth(canvas, c, r, g, lon0, lat0));
-      canvas.restore();
-    }
-    if (air > 0) {
-      _fade(canvas, c, r, air, () => _shaderEarth(canvas, c, r, g, lon0, lat0));
-    }
-  }
-
-  void _fade(Canvas canvas, Offset c, double r, double a, VoidCallback draw) {
-    canvas.saveLayer(
-      Rect.fromCircle(center: c, radius: r * 1.2),
-      Paint()..color = Color.fromRGBO(0, 0, 0, a),
+    _shaderEarth(
+      canvas,
+      c,
+      r,
+      g,
+      lon0,
+      lat0,
+      Curves.easeInOutCubic.transform(t),
     );
-    draw();
-    canvas.restore();
   }
 
   void _shaderEarth(
@@ -420,8 +405,9 @@ class _GlobePainter extends CustomPainter {
     double r,
     _Gpu g,
     double lon0,
-    double lat0,
-  ) {
+    double lat0, [
+    double reveal = 1,
+  ]) {
     final sun = sunVector(DateTime.now());
     g.shader
       ..setFloat(0, c.dx)
@@ -435,6 +421,7 @@ class _GlobePainter extends CustomPainter {
       ..setFloat(8, v.t)
       ..setFloat(9, 1 / g.day.width)
       ..setFloat(10, 1 / g.day.height)
+      ..setFloat(11, reveal)
       ..setImageSampler(0, g.day, filterQuality: FilterQuality.medium)
       ..setImageSampler(1, g.night, filterQuality: FilterQuality.medium)
       ..setImageSampler(2, g.clouds, filterQuality: FilterQuality.medium);
