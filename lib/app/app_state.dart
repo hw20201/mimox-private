@@ -643,8 +643,10 @@ class AppState extends ChangeNotifier {
     // while connecting.
     traffic = const Traffic(0, 0);
     trafficHistory.clear();
-    // Back to the offline view of the nodes.
-    unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
+    // Back to the offline view of the nodes (not on the way out: the
+    // database is closed right after dispose, and the callback would both
+    // outlive the state and touch it after it was disposed).
+    if (!_disposed) unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
   }
 
   /// A display setting changed (no reload needed): redraw the pages.
@@ -796,7 +798,7 @@ class AppState extends ChangeNotifier {
   /// lists can show and switch nodes offline. The live core replaces them
   /// once connected.
   Future<void> loadOfflineGroups() async {
-    if (api != null) return;
+    if (_disposed || api != null) return;
     final p = active;
     if (p == null) {
       groups = const [];
@@ -1818,8 +1820,11 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
