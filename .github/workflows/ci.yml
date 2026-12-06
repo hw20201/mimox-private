@@ -40,6 +40,12 @@ jobs:
         with:
           channel: stable
           cache: true
+      # The tests build native assets for the host. cnativeapi's build hook
+      # asks pkg-config for GTK 3, X11 and Xi, which ubuntu-latest lacks.
+      - name: Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libx11-dev libxi-dev
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
@@ -59,6 +65,10 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      # The gradle wrapper and local.properties are gitignored: the Flutter
+      # tool writes them, and --config-only does exactly that without building.
+      - name: Generate Android build files
+        run: flutter build apk --debug --config-only
       - name: Compile Android Kotlin
         working-directory: android
         run: ./gradlew :app:compileDebugKotlin --no-daemon
