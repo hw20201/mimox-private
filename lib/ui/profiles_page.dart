@@ -15,6 +15,7 @@ import 'local_profile_page.dart';
 import 'common.dart';
 import 'glass.dart';
 import 'prism_bar.dart';
+import 'profile_import_button.dart';
 import 'import_page.dart';
 import 'node_builder_page.dart';
 import 'node_form.dart';
@@ -177,15 +178,15 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 10),
                         child: _SubscriptionCard(
-                        s: s,
-                        p: p,
-                        nodes: info?.byProfile[p.id],
-                        open: _open.contains('sub:${p.id}'),
-                        onToggle: () => setState(
-                          () => _open.contains('sub:${p.id}')
-                              ? _open.remove('sub:${p.id}')
-                              : _open.add('sub:${p.id}'),
-                        ),
+                          s: s,
+                          p: p,
+                          nodes: info?.byProfile[p.id],
+                          open: _open.contains('sub:${p.id}'),
+                          onToggle: () => setState(
+                            () => _open.contains('sub:${p.id}')
+                                ? _open.remove('sub:${p.id}')
+                                : _open.add('sub:${p.id}'),
+                          ),
                           onDrag: (d) => setState(() => _dragging = d),
                           inLibrary: info?.pickIds,
                         ),
@@ -307,69 +308,21 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
     );
   }
 
-  /// The import entry: a round glass button that unfolds into the menu of
-  /// sources. It is a [prism.PopupAnchor], so the menu grows out of the
-  /// button and returns into it on close, like every other prism menu.
+  /// Keep navigation on the page; the button owns only its glass and menu.
   Widget _importButton(BuildContext context, AppState s) {
-    final m = Mimo.of(context);
-    final cs = Theme.of(context).colorScheme;
-    void pick(ImportStart src) => push(
-      context,
-      src == ImportStart.form ? const NodeBuilderPage() : ImportPage(start: src),
-    );
-    return PrismBridge(
-      child: prism.PopupAnchor(
-        targetBuilder: (open) => Tooltip(
-          message: tr('导入'),
-          child: GestureDetector(
-            onTap: s.busy ? null : open,
-            child: GlassSurface(
-              radius: 999,
-              onDark: m.dark,
-              blur: 20,
-              glow: cs.primary.withValues(alpha: 0.25),
-              padding: const EdgeInsets.all(16),
-              child: Icon(Icons.add_rounded, color: cs.primary, size: 24),
-            ),
-          ),
-        ),
-        popupBuilder: (context) => prism.PopupMenu(
-          items: [
-            if (canScanCamera)
-              prism.PopupMenuItem(
-                label: tr('扫描二维码'),
-                subtitle: tr('用相机扫订阅或节点的二维码'),
-                onPressed: () => pick(ImportStart.camera),
-              ),
-            if (canScanCamera)
-              prism.PopupMenuItem(
-                label: tr('识别图片二维码'),
-                subtitle: tr('从相册里的二维码图片识别'),
-                onPressed: () => pick(ImportStart.image),
-              ),
-            prism.PopupMenuItem(
-              label: tr('从剪贴板导入'),
-              subtitle: tr('订阅地址、分享链接或整篇 Clash 配置'),
-              onPressed: () => pick(ImportStart.clipboard),
-            ),
-            prism.PopupMenuItem(
-              label: tr('从文件导入'),
-              subtitle: tr('选择本地 YAML 或文本配置'),
-              onPressed: () => pick(ImportStart.file),
-            ),
-            prism.PopupMenuItem(
-              label: tr('手动输入'),
-              subtitle: tr('粘贴一大段配置文本'),
-              onPressed: () => pick(ImportStart.manual),
-            ),
-            prism.PopupMenuItem(
-              label: tr('填写节点参数'),
-              subtitle: tr('一项一项填节点信息'),
-              onPressed: () => pick(ImportStart.form),
-            ),
-          ],
-        ),
-      ),
+    return ProfileImportButton(
+      enabled: !s.busy,
+      supportsCamera: canScanCamera,
+      onSelected: (src) {
+        // The menu runs its action after returning into the button.
+        if (!context.mounted || s.busy) return;
+        push(
+          context,
+          src == ImportStart.form
+              ? const NodeBuilderPage()
+              : ImportPage(start: src),
+        );
+      },
     );
   }
 
@@ -926,10 +879,7 @@ class _Stat extends StatelessWidget {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 14.5,
-              fontWeight: FontWeight.w700,
-            ),
+            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
           ),
         ],
       ),
