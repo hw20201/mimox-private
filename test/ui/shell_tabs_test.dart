@@ -105,15 +105,15 @@ void main() {
 
     // The dock is prism_ui's glass bar now: entries have no Material icons
     // to find, so tap them by the geometry the dock lays out (edge margin
-    // 21 + bar padding 4 on both sides, five entries across).
+    // 21 + bar padding 4 on both sides, three entries across in Earth mode).
     Future<void> tapDock(int i) async {
       final r = t.getRect(find.byType(NavigationDock));
       final span = r.width - 2 * 21 - 2 * 4;
-      await t.tapAt(Offset(r.left + 21 + 4 + span * (i + 0.5) / 5, r.bottom - 21 - 31));
+      await t.tapAt(Offset(r.left + 21 + 4 + span * (i + 0.5) / 3, r.bottom - 21 - 31));
     }
 
     for (var round = 0; round < 2; round++) {
-      await tapDock(4);
+      await tapDock(2);
       for (var i = 0; i < 10; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }

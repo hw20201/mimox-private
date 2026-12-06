@@ -31,7 +31,6 @@ import 'dashboard_page.dart';
 import 'earth/earth_page.dart';
 import 'logs_page.dart';
 import 'profiles_page.dart';
-import 'proxies_page.dart';
 import 'rules_page.dart';
 import 'settings_page.dart';
 import 'theme.dart';
@@ -237,13 +236,8 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           () => const DashboardPage(),
           header: false,
         ),
-      _Dest(
-        'proxies',
-        tr('代理'),
-        Icons.hub_outlined,
-        Icons.hub,
-        () => const ProxiesPage(),
-      ),
+      // 代理页暂时不出现在底栏：地球页已经能选主出口组的节点，代理页保留
+      // 作为代码与路由（proxies_page.dart），要恢复只需把这条 _Dest 加回来。
       _Dest(
         'profiles',
         tr('配置'),
@@ -1036,7 +1030,6 @@ class _TabBar extends StatelessWidget {
 
   prism_icons.Glyph _glyphOf(String id) => switch (id) {
     'home' => earth ? DockGlyphs.globe : DockGlyphs.home,
-    'proxies' => DockGlyphs.proxies,
     'profiles' => DockGlyphs.profiles,
     'tools' => DockGlyphs.tools,
     'settings' => DockGlyphs.settings,

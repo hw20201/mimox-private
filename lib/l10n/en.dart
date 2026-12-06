@@ -411,7 +411,6 @@ const en = <String, String>{
   '编辑原文': 'Edit source',
   '订阅设置': 'Subscription settings',
   '复制订阅地址': 'Copy subscription URL',
-  '更新于': 'Updated',
   '上次更新失败（仍在用旧数据）：{0}': 'Last update failed (still using the old data): {0}',
   '更新': 'Update',
   '更新失败，仍在使用旧数据': 'Update failed; still using the old data',
@@ -502,7 +501,6 @@ const en = <String, String>{
 
   // ---- shell
   '首页': 'Home',
-  '代理': 'Proxies',
   '工具': 'Tools',
   '设置': 'Settings',
 
@@ -608,10 +606,6 @@ const en = <String, String>{
   '还没有自建节点。点「添加」粘贴 vless:// ss:// 等分享链接，或扫码导入。': 'No own nodes yet. Tap Add to paste vless:// ss:// share links or scan a QR code.',
   '已过期': 'Expired',
   '剩 {0} 天': '{0} days left',
-  '剩余流量': 'Data left',
-  '共 {0}': 'of {0}',
-  '每 {0} 小时自动': 'Auto every {0} h',
-  '手动更新': 'Manual updates',
   '修改于 {0}': 'Edited {0}',
   '配色': 'Colour palette',
   '更新时我的节点修改': 'My node edits on update',
@@ -1401,4 +1395,18 @@ const en = <String, String>{
   '语言、主题与配色': 'Language, theme and palette',
   '跟随壁纸': 'Wallpaper',
   '跟随壁纸（动态取色）': 'Wallpaper (Material You)',
+  // ---- profiles page: import panel, current profile bar, node lists
+  '还没有选择配置': 'No profile selected yet',
+  '在下面选一个订阅、本地配置或节点库': 'Pick a subscription, local profile, or the node library below',
+  '用相机扫订阅或节点的二维码': 'Scan a subscription or node QR code with the camera',
+  '从相册里的二维码图片识别': 'Read a QR code from a picture in the gallery',
+  '订阅地址、分享链接或整篇 Clash 配置': 'A subscription URL, share link, or a whole Clash config',
+  '选择本地 YAML 或文本配置': 'Pick a local YAML or text config',
+  '粘贴一大段配置文本': 'Paste a long piece of config text',
+  '一项一项填节点信息': 'Fill in one node field by field',
+  '显示全部 {0} 个节点': 'Show all {0} nodes',
+  '剩余 {0}': '{0} left',
+  '到期 {0}': 'Expires {0}',
+  '更新于 {0}': 'Updated {0}',
+  ' · 自动更新': ' · auto-updates',
 };

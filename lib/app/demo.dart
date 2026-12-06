@@ -117,7 +117,7 @@ Future<void> runTour(AppState s, String out) async {
   await _wait(6000); // core up, globe loaded
   String p(String name) => '${dir.path}${Platform.pathSeparator}$name.png';
   await _shot(p('earth'));
-  for (final tab in ['proxies', 'profiles', 'settings']) {
+  for (final tab in ['profiles', 'settings']) {
     demoTab.value = tab;
     await _wait(1500);
     await _shot(p(tab));

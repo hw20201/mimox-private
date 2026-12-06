@@ -60,7 +60,6 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
   Future<_Info>? _info;
   int _rev = -1;
   final _open = <String>{};
-  bool _dial = false;
   _Drag? _dragging;
 
   Future<_Info> _load(AppState s) async {
@@ -107,6 +106,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                   110 + MediaQuery.paddingOf(context).bottom,
                 ),
                 children: [
+                  _currentBar(context, s, lib, subs, info),
                   _Section(
                     tr('节点库'),
                     icon: Icons.inventory_2_rounded,
@@ -170,10 +170,13 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                         ),
                       ),
                     ),
-                  for (final p in subs)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _SubscriptionCard(
+                  for (final (i, p) in subs.indexed)
+                    _RiseIn(
+                      key: ValueKey('rise-${p.id}'),
+                      index: i,
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: _SubscriptionCard(
                         s: s,
                         p: p,
                         nodes: info?.byProfile[p.id],
@@ -183,8 +186,9 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                               ? _open.remove('sub:${p.id}')
                               : _open.add('sub:${p.id}'),
                         ),
-                        onDrag: (d) => setState(() => _dragging = d),
-                        inLibrary: info?.pickIds,
+                          onDrag: (d) => setState(() => _dragging = d),
+                          inLibrary: info?.pickIds,
+                        ),
                       ),
                     ),
                 ],
@@ -228,19 +232,142 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
       // The dock floats over the page, so the button keeps its distance.
       floatingActionButton: Padding(
         padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
-        child: _ImportDial(
-          open: _dial,
-          busy: s.busy,
-          onToggle: () => setState(() => _dial = !_dial),
-          onPick: (src) {
-            setState(() => _dial = false);
-            push(
-              context,
-              src == ImportStart.form
-                  ? const NodeBuilderPage()
-                  : ImportPage(start: src),
-            );
-          },
+        child: _importButton(context, s),
+      ),
+    );
+  }
+
+  /// What is in use right now, always in reach above the lists.
+  Widget _currentBar(
+    BuildContext context,
+    AppState s,
+    Profile? lib,
+    List<Profile> subs,
+    _Info? info,
+  ) {
+    final m = Mimo.of(context);
+    final active = s.active;
+    final nodes = active == null ? null : info?.byProfile[active.id]?.length;
+    return PrismBridge(
+      child: prism.Card(
+        padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
+        child: Row(
+          children: [
+            IconBadge(
+              active == null
+                  ? Icons.power_settings_new_rounded
+                  : Icons.check_circle_rounded,
+              size: 34,
+              filled: active != null,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    active?.name ?? tr('还没有选择配置'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  Text(
+                    active == null
+                        ? tr('在下面选一个订阅、本地配置或节点库')
+                        : [
+                            if (nodes != null) tr('{0} 个节点', [nodes]),
+                            active.ruleSource == null
+                                ? tr('应用内置规则')
+                                : ruleSourceLabel(s, active.ruleSource),
+                          ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: m.muted),
+                  ),
+                ],
+              ),
+            ),
+            PrismMenuButton(
+              tooltip: tr('切换配置'),
+              icon: Icon(Icons.swap_horiz_rounded, color: m.muted),
+              items: () => [
+                for (final p in [?lib, ...subs])
+                  prism.PopupMenuItem(
+                    label: p.name,
+                    onPressed: () => s.setActive(p.id),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The import entry: a round glass button that unfolds into the menu of
+  /// sources. It is a [prism.PopupAnchor], so the menu grows out of the
+  /// button and returns into it on close, like every other prism menu.
+  Widget _importButton(BuildContext context, AppState s) {
+    final m = Mimo.of(context);
+    final cs = Theme.of(context).colorScheme;
+    void pick(ImportStart src) => push(
+      context,
+      src == ImportStart.form ? const NodeBuilderPage() : ImportPage(start: src),
+    );
+    return PrismBridge(
+      child: prism.PopupAnchor(
+        targetBuilder: (open) => Tooltip(
+          message: tr('导入'),
+          child: GestureDetector(
+            onTap: s.busy ? null : open,
+            child: GlassSurface(
+              radius: 999,
+              onDark: m.dark,
+              blur: 20,
+              glow: cs.primary.withValues(alpha: 0.25),
+              padding: const EdgeInsets.all(16),
+              child: Icon(Icons.add_rounded, color: cs.primary, size: 24),
+            ),
+          ),
+        ),
+        popupBuilder: (context) => prism.PopupMenu(
+          items: [
+            if (canScanCamera)
+              prism.PopupMenuItem(
+                label: tr('扫描二维码'),
+                subtitle: tr('用相机扫订阅或节点的二维码'),
+                onPressed: () => pick(ImportStart.camera),
+              ),
+            if (canScanCamera)
+              prism.PopupMenuItem(
+                label: tr('识别图片二维码'),
+                subtitle: tr('从相册里的二维码图片识别'),
+                onPressed: () => pick(ImportStart.image),
+              ),
+            prism.PopupMenuItem(
+              label: tr('从剪贴板导入'),
+              subtitle: tr('订阅地址、分享链接或整篇 Clash 配置'),
+              onPressed: () => pick(ImportStart.clipboard),
+            ),
+            prism.PopupMenuItem(
+              label: tr('从文件导入'),
+              subtitle: tr('选择本地 YAML 或文本配置'),
+              onPressed: () => pick(ImportStart.file),
+            ),
+            prism.PopupMenuItem(
+              label: tr('手动输入'),
+              subtitle: tr('粘贴一大段配置文本'),
+              onPressed: () => pick(ImportStart.manual),
+            ),
+            prism.PopupMenuItem(
+              label: tr('填写节点参数'),
+              subtitle: tr('一项一项填节点信息'),
+              onPressed: () => pick(ImportStart.form),
+            ),
+          ],
         ),
       ),
     );
@@ -380,10 +507,6 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
   }
 }
 
-/// Floating import button that unfolds into the import sources.
-/// The import button and its menu. Opening, the entries rise out of the
-/// button one after another (nearest first), growing and fading in;
-/// closing plays it backwards.
 /// Where [_TwoPane] splits its children.
 class _PaneBreak extends StatelessWidget {
   const _PaneBreak();
@@ -397,6 +520,7 @@ class _TwoPane extends StatelessWidget {
   const _TwoPane({required this.padding, required this.children});
   final EdgeInsets padding;
   final List<Widget> children;
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -409,310 +533,23 @@ class _TwoPane extends StatelessWidget {
   }
 
   Widget _layout(bool two, int at, BoxConstraints c) {
-    {
-      if (!two) {
-        return ListView(padding: padding, children: children);
-      }
-      final extra = ((c.maxWidth - 1400) / 2).clamp(0.0, double.infinity);
-      Widget col(List<Widget> w) =>
-          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: w);
-      return SingleChildScrollView(
-        padding: padding.copyWith(
-          left: padding.left + extra,
-          right: padding.right + extra,
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(child: col(children.sublist(0, at))),
-            const SizedBox(width: 20),
-            Expanded(child: col(children.sublist(at + 1))),
-          ],
-        ),
-      );
+    if (!two) {
+      return ListView(padding: padding, children: children);
     }
-  }
-}
-
-class _ImportDial extends StatefulWidget {
-  const _ImportDial({
-    required this.open,
-    required this.busy,
-    required this.onToggle,
-    required this.onPick,
-  });
-  final bool open, busy;
-  final VoidCallback onToggle;
-  final ValueChanged<ImportStart> onPick;
-  @override
-  State<_ImportDial> createState() => _ImportDialState();
-}
-
-class _ImportDialState extends State<_ImportDial>
-    with SingleTickerProviderStateMixin {
-  late final _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 380),
-    reverseDuration: const Duration(milliseconds: 220),
-    value: widget.open ? 1 : 0,
-  );
-
-  /// Open, the menu and its scrim are drawn in the window's overlay, so the
-  /// whole window dims (header and navigation too), with the button and
-  /// its entries above the scrim.
-  final _portal = OverlayPortalController();
-  final _anchor = GlobalKey();
-
-  @override
-  void initState() {
-    super.initState();
-    _c.addStatusListener((st) {
-      if (st == AnimationStatus.dismissed && _portal.isShowing && mounted) {
-        setState(_portal.hide);
-      }
-    });
-    if (widget.open) {
-      WidgetsBinding.instance.addPostFrameCallback(
-        (_) => mounted ? setState(_portal.show) : null,
-      );
-    }
-  }
-
-  @override
-  void didUpdateWidget(_ImportDial old) {
-    super.didUpdateWidget(old);
-    if (widget.open != old.open) {
-      if (widget.open) {
-        _portal.show();
-        _c.forward();
-      } else {
-        _c.reverse();
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  /// One entry's own 0..1 progress: entry [j] counted from the button.
-  double _t(int j, int n) {
-    const span = 0.55;
-    final start = n <= 1 ? 0.0 : j * (1 - span) / (n - 1);
-    final v = ((_c.value - start) / span).clamp(0.0, 1.0);
-    return (_c.status == AnimationStatus.reverse
-            ? Curves.easeInCubic
-            : Curves.easeOutBack)
-        .transform(v);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final m = Mimo.of(context);
-    final items = [
-      if (canScanCamera)
-        (ImportStart.camera, Icons.qr_code_scanner_rounded, tr('扫描二维码')),
-      if (canScanCamera)
-        (ImportStart.image, Icons.image_search_rounded, tr('识别图片二维码')),
-      (ImportStart.clipboard, Icons.content_paste_rounded, tr('从剪贴板导入')),
-      (ImportStart.file, Icons.file_open_rounded, tr('从文件导入')),
-      (ImportStart.manual, Icons.edit_note_rounded, tr('手动输入')),
-      (ImportStart.form, Icons.tune_rounded, tr('填写节点参数')),
-    ];
-    return LayoutBuilder(
-      builder: (context, c) => OverlayPortal(
-        controller: _portal,
-        overlayChildBuilder: (_) => _overlay(context, m, items, c.maxHeight),
-        child: Opacity(
-          opacity: _portal.isShowing ? 0 : 1,
-          child: KeyedSubtree(key: _anchor, child: _button(context)),
-        ),
+    final extra = ((c.maxWidth - 1400) / 2).clamp(0.0, double.infinity);
+    Widget col(List<Widget> w) =>
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: w);
+    return SingleChildScrollView(
+      padding: padding.copyWith(
+        left: padding.left + extra,
+        right: padding.right + extra,
       ),
-    );
-  }
-
-  Widget _button(BuildContext context) {
-    final m = Mimo.of(context);
-    final cs = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (context, _) => GestureDetector(
-        onTap: widget.busy ? null : widget.onToggle,
-        child: GlassSurface(
-          radius: 20,
-          onDark: m.dark,
-          blur: 20,
-          glow: cs.primary.withValues(alpha: 0.25),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Transform.rotate(
-                angle: Curves.easeOutCubic.transform(_c.value) * 0.785398,
-                child: Icon(Icons.add, color: cs.primary, size: 22),
-              ),
-              const SizedBox(width: 8),
-              AnimatedSwitcher(
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                duration: const Duration(milliseconds: 180),
-                child: Text(
-                  widget.open ? tr('关闭') : tr('导入'),
-                  key: ValueKey(widget.open),
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                    color: m.dark ? Colors.white : Colors.black,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _overlay(
-    BuildContext context,
-    Mimo m,
-    List<(ImportStart, IconData, String)> items,
-    double height,
-  ) {
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (_, _) {
-        final box = _anchor.currentContext?.findRenderObject() as RenderBox?;
-        final ov = Overlay.of(context).context.findRenderObject() as RenderBox?;
-        if (box == null || ov == null || !box.attached || !box.hasSize) {
-          return const SizedBox.shrink();
-        }
-        final br = box.localToGlobal(
-          box.size.bottomRight(Offset.zero),
-          ancestor: ov,
-        );
-        return Stack(
-          children: [
-            Positioned.fill(
-              child: GestureDetector(
-                onTap: widget.open ? widget.onToggle : null,
-                child: ColoredBox(
-                  color: Colors.black.withValues(
-                    alpha: 0.4 * Curves.easeOut.transform(_c.value),
-                  ),
-                ),
-              ),
-            ),
-            Positioned(
-              right: ov.size.width - br.dx,
-              bottom: ov.size.height - br.dy,
-              child: _build(context, m, items, height),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _build(
-    BuildContext context,
-    Mimo m,
-    List<(ImportStart, IconData, String)> items,
-    double height,
-  ) {
-    const step = 50.0; // one entry's height with its gap
-    // A short page (a phone on its side) has no room for six entries above
-    // the button: they then form columns side by side, each rising from the
-    // button. Measured in the space the page gives the button — the screen
-    // height let the column outgrow the page and push the button out of
-    // sight.
-    final room = height - 56 - 24;
-    final perColumn = (room / step).floor().clamp(1, items.length);
-    final fromButton = items.reversed.toList(); // nearest first
-    final columns = <List<(int, int, (ImportStart, IconData, String))>>[];
-    for (final (j, it) in fromButton.indexed) {
-      final c = j ~/ perColumn;
-      if (columns.length <= c) columns.add([]);
-      columns[c].add((j, j % perColumn, it));
-    }
-
-    Widget entry(int j, int row, (ImportStart, IconData, String) it) {
-      final (src, icon, label) = it;
-      final t = _t(j, items.length);
-      return IgnorePointer(
-        ignoring: !widget.open,
-        child: Opacity(
-          opacity: t.clamp(0.0, 1.0),
-          child: Transform.translate(
-            // Starts inside the import button and rises to its place.
-            offset: Offset(0, (1 - t) * step * (row + 1)),
-            child: Transform.scale(
-              scale: 0.5 + 0.5 * t,
-              alignment: Alignment.centerRight,
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 10, left: 12),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    GlassSurface(
-                      radius: 12,
-                      onDark: m.dark,
-                      blur: 14,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      child: Text(
-                        label,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 13,
-                          color: m.dark ? Colors.white : Colors.black,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    GlassIconButton(
-                      icon: icon,
-                      onTap: () => widget.onPick(src),
-                      size: 40,
-                      onDark: m.dark,
-                      accent: Theme.of(context).colorScheme.primary,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    return AnimatedBuilder(
-      animation: _c,
-      builder: (context, _) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_c.value > 0)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (final col in columns.reversed)
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      for (final (j, row, it) in col.reversed)
-                        entry(j, row, it),
-                    ],
-                  ),
-              ],
-            ),
-          _button(context),
+          Expanded(child: col(children.sublist(0, at))),
+          const SizedBox(width: 20),
+          Expanded(child: col(children.sublist(at + 1))),
         ],
       ),
     );
@@ -721,7 +558,7 @@ class _ImportDialState extends State<_ImportDial>
 
 /// Nodes of one list. Long-press lifts a row: drop it on another row of the
 /// same list to move it there, or on the library to add it.
-class _NodeList extends StatelessWidget {
+class _NodeList extends StatefulWidget {
   const _NodeList({
     required this.s,
     required this.list,
@@ -748,11 +585,22 @@ class _NodeList extends StatelessWidget {
   final Set<int>? inLibrary;
 
   @override
+  State<_NodeList> createState() => _NodeListState();
+}
+
+class _NodeListState extends State<_NodeList> {
+  /// Long lists stay cheap: only this many rows are built until "全部".
+  static const _cap = 40;
+  bool _all = false;
+
+  @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
+    final nodes = widget.nodes;
+    final shown = _all ? nodes : nodes.take(_cap).toList();
     return Column(
       children: [
-        for (final (i, n) in nodes.indexed) ...[
+        for (final (i, n) in shown.indexed) ...[
           if (i > 0)
             const Padding(
               padding: EdgeInsets.only(left: 60),
@@ -760,19 +608,19 @@ class _NodeList extends StatelessWidget {
             ),
           DragTarget<_Drag>(
             onWillAcceptWithDetails: (d) =>
-                d.data.list == list && d.data.node.id != n.id,
+                d.data.list == widget.list && d.data.node.id != n.id,
             onAcceptWithDetails: (d) {
               final ids = [
                 for (final x in nodes)
                   if (x.id != d.data.node.id) x.id,
               ];
               ids.insert(ids.indexOf(n.id), d.data.node.id);
-              onReorder(ids);
+              widget.onReorder(ids);
             },
             builder: (context, cand, _) => LongPressDraggable<_Drag>(
-              data: _Drag(n, list),
-              onDragStarted: () => onDrag(_Drag(n, list)),
-              onDragEnd: (_) => onDrag(null),
+              data: _Drag(n, widget.list),
+              onDragStarted: () => widget.onDrag(_Drag(n, widget.list)),
+              onDragEnd: (_) => widget.onDrag(null),
               feedback: prism.Surface(
                 elevation: 10,
                 shape: prism.AppShape.all(kRadiusSmall),
@@ -813,15 +661,30 @@ class _NodeList extends StatelessWidget {
             ),
           ),
         ],
+        if (!_all && nodes.length > _cap)
+          InkWell(
+            onTap: () => setState(() => _all = true),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Text(
+                tr('显示全部 {0} 个节点', [nodes.length]),
+                style: TextStyle(
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
 
   Widget _row(BuildContext context, Node n) {
     final m = Mimo.of(context);
-    final active = n.id == activeId && activeId != null;
-    final inLib = inLibrary?.contains(n.id);
-    // The node row's menu, once per row: the menu items only pick a value.
+    final active = n.id == widget.activeId && widget.activeId != null;
+    final inLib = widget.inLibrary?.contains(n.id);
+    // The node row'widget.s menu, once per row: the menu items only pick a value.
     Future<void> pick(String v) async {
       switch (v) {
         case 'edit':
@@ -829,19 +692,19 @@ class _NodeList extends StatelessWidget {
             await push(context, NodePage(nodeId: n.id));
           } else {
             await push(context, NodeFormPage(nodeId: n.id));
-            await s.change(() async {});
+            await widget.s.change(() async {});
           }
         case 'detail':
           await push(context, NodePage(nodeId: n.id));
         case 'lib':
-          await s.addLibraryPick(n.id);
+          await widget.s.addLibraryPick(n.id);
           if (context.mounted) {
             snack(context, tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]));
           }
         case 'remove':
-          onRemove?.call(n);
+          widget.onRemove?.call(n);
         case 'unlib':
-          await s.removeLibraryPick(n.id);
+          await widget.s.removeLibraryPick(n.id);
           if (context.mounted) {
             snack(context, tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]));
           }
@@ -853,7 +716,7 @@ class _NodeList extends StatelessWidget {
             ok: tr('删除'),
             danger: true,
           )) {
-            await s.editNodes(() => s.repo.deleteNodes([n.id]));
+            await widget.s.editNodes(() => widget.s.repo.deleteNodes([n.id]));
           }
       }
     }
@@ -887,11 +750,11 @@ class _NodeList extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           NodeTags(n),
-          if (list == 'own' && inLib == false) ...[
+          if (widget.list == 'own' && inLib == false) ...[
             const SizedBox(width: 4),
             Tag(tr('不在库中'), color: m.muted),
           ],
-          if (list.startsWith('sub:') && inLib == true) ...[
+          if (widget.list.startsWith('sub:') && inLib == true) ...[
             const SizedBox(width: 4),
             Icon(
               Icons.inventory_2_rounded,
@@ -916,22 +779,22 @@ class _NodeList extends StatelessWidget {
                 label: tr('详情'),
                 onPressed: () => pick('detail'),
               ),
-              if (list != 'lib' && inLib == false)
+              if (widget.list != 'lib' && inLib == false)
                 prism.PopupMenuItem(
                   label: tr('加入节点库'),
                   onPressed: () => pick('lib'),
                 ),
-              if (list != 'lib' && inLib == true)
+              if (widget.list != 'lib' && inLib == true)
                 prism.PopupMenuItem(
                   label: tr('移出节点库'),
                   onPressed: () => pick('unlib'),
                 ),
-              if (onRemove != null)
+              if (widget.onRemove != null)
                 prism.PopupMenuItem(
                   label: tr('移出节点库'),
                   onPressed: () => pick('remove'),
                 ),
-              if (list == 'own')
+              if (widget.list == 'own')
                 prism.PopupMenuItem(
                   label: tr('删除'),
                   danger: true,
@@ -941,9 +804,9 @@ class _NodeList extends StatelessWidget {
           ),
         ],
       ),
-      onTap: onTap == null
+      onTap: widget.onTap == null
           ? () => push(context, NodePage(nodeId: n.id))
-          : () => onTap!(n),
+          : () => widget.onTap!(n),
     );
   }
 
@@ -1025,7 +888,7 @@ class _ActiveBorder extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return AnimatedContainer(
       curve: Curves.easeOutCubic,
-      duration: const Duration(milliseconds: 150),
+      duration: const Duration(milliseconds: 240),
       decoration: BoxDecoration(
         color: m.panel,
         gradient: active || highlight ? m.accentSoft : null,
@@ -1048,10 +911,8 @@ class _ActiveBorder extends StatelessWidget {
 }
 
 class _Stat extends StatelessWidget {
-  const _Stat(this.label, this.value, {this.sub, this.color});
+  const _Stat(this.label, this.value);
   final String label, value;
-  final String? sub;
-  final Color? color;
   @override
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
@@ -1065,19 +926,11 @@ class _Stat extends StatelessWidget {
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: TextStyle(
+            style: const TextStyle(
               fontSize: 14.5,
               fontWeight: FontWeight.w700,
-              color: color,
             ),
           ),
-          if (sub != null)
-            Text(
-              sub!,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 11, color: color ?? m.muted),
-            ),
         ],
       ),
     );
@@ -1299,12 +1152,17 @@ class _SubscriptionCard extends StatelessWidget {
                     child: Stack(
                       children: [
                         Container(color: m.panelHigh),
-                        FractionallySizedBox(
-                          widthFactor: ratio,
-                          child: Container(
-                            decoration: BoxDecoration(
-                              gradient: ratio > 0.9 ? null : m.accent,
-                              color: ratio > 0.9 ? m.bad : null,
+                        TweenAnimationBuilder<double>(
+                          tween: Tween(begin: 0, end: ratio),
+                          duration: const Duration(milliseconds: 700),
+                          curve: Curves.easeOutCubic,
+                          builder: (_, v, _) => FractionallySizedBox(
+                            widthFactor: v,
+                            child: Container(
+                              decoration: BoxDecoration(
+                                gradient: ratio > 0.9 ? null : m.accent,
+                                color: ratio > 0.9 ? m.bad : null,
+                              ),
                             ),
                           ),
                         ),
@@ -1312,37 +1170,37 @@ class _SubscriptionCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
               ],
               Padding(
                 padding: const EdgeInsets.only(right: 12),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _Stat(
-                      tr('剩余流量'),
-                      fmtBytes(left),
-                      sub: total == null
-                          ? null
-                          : tr('共 {0}', [fmtBytes(total)]),
-                      color: leftColor,
-                    ),
-                    _Stat(
-                      tr('到期'),
-                      expireValue,
-                      sub: expireSub,
-                      color: expireColor,
-                    ),
-                    _Stat(
-                      tr('更新于'),
-                      fmtTime(p.lastUpdatedAt),
-                      sub: p.autoUpdate
-                          ? tr('每 {0} 小时自动', [
-                              ((p.updateIntervalMin ?? 1440) / 60).round(),
-                            ])
-                          : tr('手动更新'),
-                    ),
-                  ],
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text: tr('剩余 {0}', [fmtBytes(left)]),
+                        style: TextStyle(color: leftColor),
+                      ),
+                      TextSpan(text: ' · ${tr('到期 {0}', [expireValue])}'),
+                      if (expireSub != null)
+                        TextSpan(
+                          text: '（$expireSub）',
+                          style: TextStyle(color: expireColor),
+                        ),
+                      TextSpan(
+                        text:
+                            ' · ${tr('更新于 {0}', [fmtTime(p.lastUpdatedAt)])}'
+                            '${p.autoUpdate ? tr(' · 自动更新') : ''}',
+                      ),
+                    ],
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: m.muted,
+                  ),
                 ),
               ),
             ] else
@@ -1636,3 +1494,29 @@ Widget _row(String label, int n) => PrismTile(
   title: Text(label),
   trailing: Text('$n', style: const TextStyle(fontWeight: FontWeight.w600)),
 );
+
+/// Fades and lifts its child in once, a little later for each index, so a
+/// list arrives in order instead of all at once.
+class _RiseIn extends StatelessWidget {
+  const _RiseIn({super.key, required this.index, required this.child});
+  final int index;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final start = (index * 0.08).clamp(0.0, 0.6);
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 520),
+      curve: Interval(start, 1, curve: Curves.easeOutCubic),
+      builder: (_, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, (1 - t) * 12),
+          child: child,
+        ),
+      ),
+      child: child,
+    );
+  }
+}
