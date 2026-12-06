@@ -16,6 +16,7 @@ import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
+import 'timing.dart';
 import 'xray_ports.dart';
 
 class ApplyOutcome {
@@ -60,9 +61,11 @@ class ConfigApplier {
     ManagedSettings managed = const ManagedSettings(),
     StartRequest Function(String yaml)? startRequest,
     List<Map<String, Object?>> extraListeners = const [],
+    TimingTrace? trace,
   }) async {
     // ①–⑦ candidate + overrides + static checks
     final built = await build(profileId, managed: managed, persistOrphans: true);
+    trace?.mark('build.done', {'ok': built.ok});
     if (!built.ok) return built;
     final gen = built.gen!;
     final warnings = built.warnings;
@@ -74,6 +77,7 @@ class ConfigApplier {
 
     // ⑧ core check
     final invalid = await core.validate(yaml);
+    trace?.mark('validate.done', {'ok': invalid == null});
     if (invalid != null) return ApplyOutcome.fail(tr('内核检查'), invalid, gen: gen, warnings: warnings, scriptLogs: logs);
 
     // record the candidate
@@ -89,19 +93,21 @@ class ConfigApplier {
           status: 'candidate',
         ));
 
+    trace?.mark('candidate.written');
     // ⑨ apply
     final wasRunning = core.isRunning;
     String? err;
     if (wasRunning) {
       err = await core.reload(yaml);
     } else if (startRequest != null) {
-      err = await _startAndWait(startRequest(yaml));
+      err = await _startAndWait(startRequest(yaml), trace);
     } else {
       // dry run: validated but not applied
       await _setStatus(rowId, 'validated');
       return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
     }
 
+    trace?.mark('start.wait.done', {'err': err != null});
     // ⑩ health check
     MihomoApi? api;
     if (err == null) {
@@ -112,7 +118,9 @@ class ConfigApplier {
         api = MihomoApi(ep);
         // Desktop: the app's own proxy port too (Android serves through the VPN).
         final port = Platform.isAndroid ? null : managed.mixedPort;
-        if (!await _healthy(api, mixedPort: port)) err = tr('内核启动后 5 秒内没有响应');
+        final healthy = await _healthy(api, mixedPort: port);
+        trace?.mark('health.done', {'ok': healthy});
+        if (!healthy) err = tr('内核启动后 5 秒内没有响应');
       }
     }
 
@@ -130,6 +138,7 @@ class ConfigApplier {
       }
       return ApplyOutcome.fail(tr('应用'), err, gen: gen, warnings: warnings, scriptLogs: logs);
     }
+    trace?.mark('commit.begin');
     await db.transaction(() async {
       await (db.update(db.appliedConfigs)
             ..where((c) => c.profileId.equals(profileId) & c.status.isIn(['active', 'last_good'])))
@@ -156,6 +165,7 @@ class ConfigApplier {
     } finally {
       api!.close();
     }
+    trace?.mark('selections.done');
     return ApplyOutcome.ok(gen, warnings, scriptLogs: logs);
   }
 
@@ -233,7 +243,7 @@ class ConfigApplier {
     if (await f.exists()) await core.reload(await f.readAsString());
   }
 
-  Future<String?> _startAndWait(StartRequest req) async {
+  Future<String?> _startAndWait(StartRequest req, [TimingTrace? trace]) async {
     final done = Completer<String?>();
     late final StreamSubscription<CoreStatus> sub;
     sub = core.status.listen((s) {
@@ -241,12 +251,15 @@ class ConfigApplier {
       if (s.state == CoreState.running) done.complete(null);
       if (s.state == CoreState.error) done.complete(s.error ?? tr('内核启动失败'));
     });
+    trace?.mark('core.start.submitted');
     final granted = await core.start(req);
+    trace?.mark('core.start.returned', {'granted': granted});
     if (!granted) {
       await sub.cancel();
       return tr('没有获得 VPN 权限');
     }
     final r = await done.future.timeout(const Duration(seconds: 20), onTimeout: () => tr('内核启动超时'));
+    trace?.mark('core.status.settled', {'ok': r == null});
     await sub.cancel();
     return r;
   }
@@ -294,7 +307,10 @@ class ConfigApplier {
   Future<Map<String, String>> selectionsFor(int profileId, GenResult gen) async {
     final members = <String, List<String>?>{
       for (final g in (gen.config['proxy-groups'] as List? ?? const []))
-        if (g is Map) '${g['name']}': g['proxies'] is List ? [for (final m in g['proxies'] as List) '$m'] : null,
+        if (g is Map)
+          '${g['name']}': g['use'] is List || g['include-all'] == true || g['include-all-providers'] == true
+              ? null
+              : g['proxies'] is List ? [for (final m in g['proxies'] as List) '$m'] : null,
     };
     return {
       for (final e in (await repo.selections(profileId)).entries)

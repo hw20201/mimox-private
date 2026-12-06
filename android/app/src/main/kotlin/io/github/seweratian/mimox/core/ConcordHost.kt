@@ -85,18 +85,57 @@ object ConcordHost {
         e.message ?: e.toString()
     }
 
+    /** 将完整生成配置的全局字段与节点、规则一同交给核心，避免空覆写丢弃 DNS 和节点源。 */
+    private fun applyConfig(
+        config: File,
+        trace: String? = null,
+        prepareOnly: Boolean = false,
+        isCurrent: () -> Boolean = { true },
+    ): Boolean {
+        val profile = JSONObject().put("path", config.absolutePath)
+        Timing.mark(trace, "concord.inspect.begin")
+        val overlay = call("profile.inspect", JSONObject().put("profile", profile)).getJSONObject("config")
+        Timing.mark(trace, "concord.inspect.done")
+        overlay.remove("rule")
+        // 核心在接收首个连接前恢复选择，不依赖启动后的 REST 补选。
+        val selection = overlay.optJSONObject("x-mimox-select") ?: JSONObject()
+        overlay.remove("x-mimox-select")
+        val params = JSONObject()
+            .put("profile", profile)
+            .put("overlay", overlay)
+            .put("selection", selection)
+            .put("options", JSONObject())
+        if (prepareOnly) {
+            // config.apply publishes host controller settings even before engine.start.
+            // Mask both the merged profile field and any previous host controller.
+            overlay.put("external-controller", "")
+            params.put("host", JSONObject().put("externalController", "").put("secret", ""))
+        }
+        // inspect/init can block while a newer connect or disconnect intent arrives.
+        if (!isCurrent()) return false
+        Timing.mark(trace, "concord.apply.begin")
+        call("config.apply", params)
+        Timing.mark(trace, "concord.apply.done")
+        return true
+    }
+
+    /** Builds routing/geo state while idle, without opening any inbound or TUN. */
+    fun prepare(home: File, config: File, isCurrent: () -> Boolean): Boolean {
+        if (!isCurrent()) return false
+        ensureInit(home)
+        // Offline delay tests can run the engine without setting the VPN's coreRunning.
+        // Fail closed for running, failed or unknown states rather than replacing them.
+        val state = call("engine.state").getJSONObject("snapshot").getString("state")
+        if (state != "initialized" && state != "configured") return false
+        if (!isCurrent()) return false
+        return applyConfig(config, prepareOnly = true, isCurrent = isCurrent)
+    }
+
     /** Re-applies the profile on a running core (hot reload); null on success. */
     fun reload(home: File, config: File): String? = try {
         ensureInit(home)
         Log.i("MimoXConcord", "bringUp: init done")
-        call(
-            "config.apply",
-            JSONObject()
-                .put("profile", JSONObject().put("path", config.absolutePath))
-                .put("overlay", JSONObject())
-                .put("selection", JSONObject())
-                .put("options", JSONObject()),
-        )
+        applyConfig(config)
         null
     } catch (e: Exception) {
         e.message ?: e.toString()
@@ -108,14 +147,7 @@ object ConcordHost {
      */
     fun ensureEngine(home: File, config: File, secret: String): String? = try {
         ensureInit(home)
-        call(
-            "config.apply",
-            JSONObject()
-                .put("profile", JSONObject().put("path", config.absolutePath))
-                .put("overlay", JSONObject())
-                .put("selection", JSONObject())
-                .put("options", JSONObject()),
-        )
+        applyConfig(config)
         call(
             "config.patch",
             JSONObject().put("externalController", "127.0.0.1:$CONTROLLER_PORT").put("secret", secret),
@@ -169,20 +201,18 @@ object ConcordHost {
         config: File,
         handle: Long,
         mtu: Int,
+        congestion: String,
         ipv6: Boolean,
         dns: List<String>,
         secret: String,
+        trace: String? = null,
     ): String? = try {
+        Timing.mark(trace, "concord.init.begin")
         ensureInit(home)
+        Timing.mark(trace, "concord.init.done")
         Log.i("MimoXConcord", "bringUp: init done")
-        call(
-            "config.apply",
-            JSONObject()
-                .put("profile", JSONObject().put("path", config.absolutePath))
-                .put("overlay", JSONObject())
-                .put("selection", JSONObject())
-                .put("options", JSONObject()),
-        )
+        applyConfig(config, trace)
+        Timing.mark(trace, "concord.profile.applied")
         // The UI speaks mihomo's Clash REST API: serve it from the core on loopback.
         call(
             "config.patch",
@@ -190,6 +220,7 @@ object ConcordHost {
                 .put("externalController", "127.0.0.1:$CONTROLLER_PORT")
                 .put("secret", secret),
         )
+        Timing.mark(trace, "concord.controller.patched")
         Log.i("MimoXConcord", "bringUp: profile applied, controller on $CONTROLLER_PORT")
         val address = JSONArray().put("172.19.0.1/30").apply {
             if (ipv6) put("fdfe:dcba:9876::1/126")
@@ -199,14 +230,18 @@ object ConcordHost {
             JSONObject()
                 .put("source", JSONObject().put("kind", "inherited").put("handle", handle))
                 .put("mtu", mtu)
+                .put("congestionController", congestion)
                 .put("address", address)
                 .put("dns", JSONArray(dns.ifEmpty { listOf("172.19.0.2") })),
         )
+        Timing.mark(trace, "concord.tun.started")
         Log.i("MimoXConcord", "bringUp: tun started")
         call("engine.start")
+        Timing.mark(trace, "concord.engine.started")
         Log.i("MimoXConcord", "bringUp: engine started")
         null
     } catch (e: Exception) {
+        Timing.mark(trace, "concord.failed")
         Log.w("MimoXConcord", "bring-up failed", e)
         e.message ?: e.toString()
     }

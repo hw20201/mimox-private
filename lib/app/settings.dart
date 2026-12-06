@@ -47,12 +47,9 @@ class AppSettings extends ChangeNotifier {
   set palette(String v) => _set('ui.palette', v);
   bool get dynamicColor => _get('ui.dynamicColor', false);
   set dynamicColor(bool v) => _set('ui.dynamicColor', v);
-  UiMode get uiMode => switch (_get('ui.mode', UiMode.earth.name)) {
-        'simple' || 'earth' => UiMode.earth,
-        'advanced' => UiMode.advanced,
-        _ => UiMode.standard,
-      };
-  set uiMode(UiMode v) => _set('ui.mode', v.name);
+  /// Earth is the only UI now (the globe home), so this is a constant. It
+  /// stays a getter because pages still branch on the mode.
+  UiMode get uiMode => UiMode.earth;
 
   // ---- delay test (F-SET-4)
   String get testUrl => _get('test.url', 'https://www.gstatic.com/generate_204');
@@ -211,6 +208,10 @@ class AppSettings extends ChangeNotifier {
   int get tunMtu => _get('tun.mtu', 1500);
   set tunMtu(int v) => _set('tun.mtu', v);
 
+  /// TCP congestion control in the TUN stack: cubic, reno or bbr.
+  String get tunCongestion => _get('tun.congestion', 'cubic');
+  set tunCongestion(String v) => _set('tun.congestion', v);
+
   // ---- logs (F-MON-3)
   String get logLevel => _get('log.level', 'info');
   set logLevel(String v) => _set('log.level', v);
@@ -257,6 +258,15 @@ class AppSettings extends ChangeNotifier {
   /// that read the system proxy.
   bool get vpnHttpProxy => _get('vpn.httpProxy', false);
   set vpnHttpProxy(bool v) => _set('vpn.httpProxy', v);
+
+  /// The mixed port asks for credentials (allow-lan with a username).
+  bool get mixedPortHasAuth => allowLan && (lanUser ?? '').isNotEmpty;
+
+  /// Port handed to the VPN's HTTP proxy; 0 means "do not attach one".
+  /// `VpnService.setHttpProxy` cannot carry credentials, so an authenticated
+  /// mixed port is left to the TUN instead of becoming the system proxy.
+  int get vpnHttpProxyPort =>
+      vpnHttpProxy && !mixedPortHasAuth ? mixedPort : 0;
 
   /// Android lightweight background mode: after staying in background for
   /// [androidLightweightDelaySec] while connected, exits the Flutter UI

@@ -12,6 +12,7 @@ import '../domain/merge_patch.dart';
 import '../domain/node_identity.dart';
 import '../domain/rule_template.dart';
 import '../domain/share_link.dart';
+import '../domain/subscription_nodes.dart';
 import '../domain/xray.dart';
 import 'db.dart';
 import 'subscription_fetcher.dart';
@@ -208,7 +209,9 @@ class ProfileRepo {
     int? expectedGeneration,
     String? expectedUrl,
   }) async {
-    final items = analyzeImport(res.body);
+    final profile = await (db.select(db.profiles)..where((p) => p.id.equals(profileId))).getSingle();
+    final nodesOnly = profile.kind == 'subscription';
+    final items = analyzeImport(res.body, nodesOnly: nodesOnly);
     ClashProfile? clash;
     String sourceFormat = 'base64_links';
     final linkNodes = <ProxyMap>[];
@@ -252,10 +255,18 @@ class ProfileRepo {
       throw ProfileRejected([items.isNotEmpty && items.first.kind == ImportKind.invalid ? items.first.error! : tr('订阅内容里没有可用的节点')]);
     }
     report.warnings.addAll(clash?.warnings ?? const []);
-    final incoming = clash?.proxies ?? linkNodes;
-    // Xray outbounds come with share links / sing-box / Xray JSON (SPEC §3.10).
-    final incomingXray = clash == null ? linkXray : List<XrayOutbound?>.filled(incoming.length, null);
-    final incomingXrayOnly = clash == null ? linkXrayOnly : List<bool>.filled(incoming.length, false);
+    final unfiltered = clash?.proxies ?? linkNodes;
+    final indices = [
+      for (var i = 0; i < unfiltered.length; i++)
+        if (!nodesOnly || !isSubscriptionInfoName(unfiltered[i]['name'])) i,
+    ];
+    final incoming = [for (final i in indices) unfiltered[i]];
+    if (nodesOnly && incoming.isEmpty && (clash?.proxyProviders.isEmpty ?? true)) {
+      throw ProfileRejected([tr('订阅内容里没有可用的节点')]);
+    }
+    // 三个数组保持同索引，Xray 专用节点也参与正常的身份匹配。
+    final incomingXray = [for (final i in indices) clash == null ? linkXray[i] : null];
+    final incomingXrayOnly = [for (final i in indices) clash == null ? linkXrayOnly[i] : false];
     final ClashProfile? cp = clash; // final, so it stays promoted inside the closure
 
     // Stage an immutable raw copy before committing the DB so nodes and raw
@@ -280,13 +291,22 @@ class ProfileRepo {
           throw const StaleRefreshException();
         }
         prevRawRel = p0.rawRelPath;
+      final priorSelection = nodesOnly ? (await selections(profileId))[mainGroup] : null;
       // ---- nodes (SPEC §3.5)
       final oldRows = await (db.select(db.nodes)
             ..where((n) => n.ownerProfile.equals(profileId) & n.source.equals('subscription')))
           .get();
+      final runnableOld = nodesOnly ? await _runnableSubscriptionNodes(oldRows) : oldRows;
+      final runnableIds = {for (final n in runnableOld) n.id};
+      // 旧说明项和 relay 副本保留资料与引用，但不能在刷新覆盖原文后重新加入运行。
+      for (final n in oldRows.where((n) => !runnableIds.contains(n.id))) {
+        await (db.update(db.nodes)..where((row) => row.id.equals(n.id))).write(
+          const NodesCompanion(source: Value('retired_subscription'), stale: Value(true)),
+        );
+      }
       final referenced = await _referencedNodeIds();
       final plan = planUpdate([
-        for (final o in oldRows)
+        for (final o in runnableOld)
           StoredNode(
             id: o.id,
             type: o.type,
@@ -402,8 +422,9 @@ class ProfileRepo {
       await (db.update(db.profiles)..where((x) => x.id.equals(profileId))).write(ProfilesCompanion(
         name: rename ? Value(newName) : const Value.absent(),
         sourceFormat: Value(sourceFormat),
-        // A pure-node subscription keeps the rule source the user chose.
-        ruleSource: Value(cp != null ? null : (p0.ruleSource ?? 'template:bypass_cn')),
+        // 订阅只贡献节点；本地 YAML 仍保留完整配置语义。
+        ruleSource: Value(nodesOnly ? 'template:map' : (cp != null ? null : (p0.ruleSource ?? 'template:bypass_cn'))),
+        primaryGroup: nodesOnly ? const Value(mainGroup) : const Value.absent(),
         baseExtraJson: Value(jsonEncode(cp?.extra ?? const {})),
         infoUpload: Value(info?.upload),
         infoDownload: Value(info?.download),
@@ -415,6 +436,8 @@ class ProfileRepo {
         lastError: const Value(null),
         rawRelPath: Value(rawRel),
       ));
+
+      if (priorSelection != null) await saveSelection(profileId, mainGroup, priorSelection);
 
       // ---- SPEC §3.5: the new data must still produce a usable config
       final candidate = gen.generateConfig(await buildGenInput(profileId));
@@ -537,6 +560,44 @@ class ProfileRepo {
   /// otherwise the subscription's outbound runs as it is.
   XrayOutbound? xrayToRun(Node n) => runsOnXray(n) ? _xrayForEdits(n) : null;
 
+  /// 旧订阅不必刷新，也不会把说明项或旧 relay 转换副本带回地图和依赖链。
+  Future<List<Node>> _runnableSubscriptionNodes(List<Node> rows) async {
+    if (rows.isEmpty) return rows;
+    final owners = await (db.select(db.profiles)
+          ..where((p) => p.id.isIn(rows.map((n) => n.ownerProfile).toSet()) & p.kind.equals('subscription')))
+        .get();
+    final subscriptionIds = {for (final p in owners) p.id};
+    final synthetic = <int, Set<String>>{};
+    for (final p in owners) {
+      if (p.ruleSource == 'template:map' || p.rawRelPath == null) continue;
+      final f = File('${dataDir.path}/${p.rawRelPath}');
+      if (!await f.exists()) continue;
+      final raw = tryLoadYamlMap(await f.readAsString());
+      if (raw == null) continue;
+      final proxies = raw['proxies'];
+      final groups = raw['proxy-groups'];
+      final originalNames = {
+        if (proxies is List)
+          for (final n in proxies)
+            if (n is Map) n['name'],
+      };
+      synthetic[p.id] = {
+        if (groups is List)
+          for (final g in groups)
+            if (g is Map && g['type'] == 'relay' && g['proxies'] is List)
+              for (final hop in (g['proxies'] as List).skip(1))
+                if (!originalNames.contains('${g['name']} » $hop')) '${g['name']} » $hop',
+      };
+    }
+    return [
+      for (final n in rows)
+        if (n.source != 'retired_subscription' &&
+            !(subscriptionIds.contains(n.ownerProfile) && isSubscriptionInfoName(n.upstreamName)) &&
+            !(synthetic[n.ownerProfile]?.contains(n.upstreamName) ?? false))
+          n,
+    ];
+  }
+
   /// Assembles layers ① ② ③ of SPEC §3.9 for a profile.
   Future<gen.GenInput> buildGenInput(int profileId, {gen.ManagedSettings managed = const gen.ManagedSettings()}) async {
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
@@ -560,6 +621,8 @@ class ProfileRepo {
       final byId = {for (final r in rows) r.id: r};
       own = [for (final id in pickIds) ?byId[id]];
     }
+
+    own = await _runnableSubscriptionNodes(own);
 
     // The library's group additions belong to the library, not to one own node.
     final additionRows = solo.isNotEmpty
@@ -586,7 +649,7 @@ class ProfileRepo {
     // Chained nodes (`dialer-proxy`): also bring in any referenced node from
     // the database (library or another subscription) so solo nodes and cross-
     // profile chains resolve automatically without polluting proxy groups.
-    final included = <Node>[...own, ...extra];
+    final included = await _runnableSubscriptionNodes(<Node>[...own, ...extra]);
     final includedIds = {for (final n in included) n.id};
     final includedNames = {for (final n in included) n.remark ?? n.upstreamName};
     var frontier = [for (final n in included) _genNode(n)];
@@ -601,9 +664,11 @@ class ProfileRepo {
         wanted.add(dp);
       }
       if (wanted.isEmpty) break;
-      allCandidateNodes ??= await (db.select(db.nodes)
+      allCandidateNodes ??= await _runnableSubscriptionNodes(
+        await (db.select(db.nodes)
             ..where((n) => n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))
-          .get();
+          .get(),
+      );
       final next = <gen.GenNode>[];
       for (final targetName in wanted.toSet()) {
         // Prefer nodes in the current profile, then library/user nodes, then any profile.
@@ -637,7 +702,10 @@ class ProfileRepo {
     final prepend = [for (final r in userRules) if (r.position == 'prepend') r.raw];
     final append = [for (final r in userRules) if (r.position == 'append') r.raw];
 
-    var ruleSource = solo.isNotEmpty
+    // 对旧订阅也强制使用应用规则；无需刷新或重新导入即可切换。
+    var ruleSource = p.kind == 'subscription'
+        ? 'template:map'
+        : solo.isNotEmpty
         ? ((p.ruleSource?.startsWith('template:') ?? false) ? p.ruleSource : 'template:bypass_cn')
         : p.ruleSource;
     final notes = <gen.GenIssue>[];
@@ -661,19 +729,31 @@ class ProfileRepo {
           notes: [gen.GenIssue(tr('借用'), tr('规则借用自「{0}」', [lender.name])), ...out.warnings],
         );
       }
-      notes.add(gen.GenIssue(tr('借用'), tr('被借用的订阅已不存在，改用内置模板「绕过大陆」')));
-      ruleSource = 'template:bypass_cn';
+      notes.add(gen.GenIssue(tr('借用'), tr('原规则来源已不可用，改用内置模板「地图出口」')));
+      ruleSource = 'template:map';
     }
     if (ruleSource != null && ruleSource.startsWith('template:')) {
       final t = parseRuleTemplate(ruleSource);
-      // Template groups only cover this profile's own nodes; additions are layered on top.
-      final tpl = buildTemplate(t, [for (final n in own) _genNode(n)]);
+      final providerRows = p.kind == 'subscription'
+          ? await (db.select(db.providers)..where((r) => r.profileId.equals(profileId) & r.kind.equals('proxy'))).get()
+          : const <Provider>[];
+      final proxyProviders = {
+        for (final r in providerRows)
+          r.name: subscriptionProxyProvider(Map<String, Object?>.from(jsonDecode(r.specJson) as Map)),
+      };
+      final tpl = buildTemplate(t, [for (final n in own) _genNode(n)],
+        ipv6: managed.ipv6,
+        proxyProviders: proxyProviders.keys.toList(),
+      );
       return gen.GenInput(
+        baseExtra: {...tpl.extra, if (managed.dns != null) 'dns': managed.dns},
+        dnsDefaults: tpl.extra['dns'] as Map<String, Object?>?,
         nodes: nodes,
         groups: tpl.groups,
         rules: tpl.rules,
         prependRules: prepend,
         appendRules: append,
+        proxyProviders: proxyProviders,
         ruleProviders: tpl.ruleProviders,
         additions: additions,
         managed: managed,
@@ -719,12 +799,12 @@ class ProfileRepo {
   // ================================================================ borrowing (SPEC §3.8.2)
 
   Future<Profile?> _lender(int id) => (db.select(db.profiles)
-        ..where((x) => x.id.equals(id) & x.kind.isIn(const ['subscription', 'local_yaml']) & x.ruleSource.isNull()))
+        ..where((x) => x.id.equals(id) & x.kind.equals('local_yaml') & x.ruleSource.isNull()))
       .getSingleOrNull();
 
   /// Subscriptions with their own rules, which a pure-node source can borrow.
   Future<List<Profile>> lenders() => (db.select(db.profiles)
-        ..where((x) => x.kind.isIn(const ['subscription', 'local_yaml']) & x.ruleSource.isNull())
+        ..where((x) => x.kind.equals('local_yaml') & x.ruleSource.isNull())
         ..orderBy([(x) => OrderingTerm.asc(x.sortOrder), (x) => OrderingTerm.asc(x.id)]))
       .get();
 
@@ -794,9 +874,12 @@ class ProfileRepo {
   /// 'template:global' or `borrow:ID`. Switching lender starts a fresh map.
   Future<void> setRuleSource(int profileId, String source) => db.transaction(() async {
         final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
-        if (p.ruleSource == null) throw StateError(tr('完整的 Clash 订阅使用自己的规则'));
+        if (p.kind == 'subscription' && source != 'template:map') {
+          throw StateError(tr('订阅使用应用内置规则'));
+        }
+        if (p.ruleSource == null && p.kind != 'subscription') throw StateError(tr('完整的本地配置使用自己的规则'));
         if (source.startsWith('borrow:') && await _lender(int.parse(source.substring(7))) == null) {
-          throw StateError(tr('只能借用带规则的 Clash 订阅'));
+          throw StateError(tr('只能借用带规则的本地配置'));
         }
         await (db.update(db.profiles)..where((x) => x.id.equals(profileId)))
             .write(ProfilesCompanion(ruleSource: Value(source)));
@@ -877,10 +960,12 @@ class ProfileRepo {
 
   // ================================================================ nodes (SPEC §6.3, F-PRX-6/7/11)
 
-  Future<List<Node>> nodesOf(int profileId) => (db.select(db.nodes)
+  Future<List<Node>> nodesOf(int profileId) async => _runnableSubscriptionNodes(
+    await (db.select(db.nodes)
         ..where((n) => n.ownerProfile.equals(profileId))
         ..orderBy([(n) => OrderingTerm.asc(n.sortOrder), (n) => OrderingTerm.asc(n.id)]))
-      .get();
+      .get(),
+  );
 
   Future<Node?> node(int id) => (db.select(db.nodes)..where((n) => n.id.equals(id))).getSingleOrNull();
 
@@ -1123,9 +1208,39 @@ class ProfileRepo {
 
   Future<Map<String, MemberRef>> selections(int profileId) async {
     final rows = await (db.select(db.selections)..where((s) => s.profileId.equals(profileId))).get();
-    return {
+    final out = {
       for (final r in rows) r.groupName: MemberRef.fromJson(Map<String, Object?>.from(jsonDecode(r.member) as Map)),
     };
+    final p = await (db.select(db.profiles)..where((p) => p.id.equals(profileId))).getSingle();
+    if (p.kind != 'subscription' || out[mainGroup] is NodeRef) return out;
+    final rules =
+        await (db.select(db.rules)
+              ..where((r) => r.profileId.equals(profileId) & r.source.equals('subscription'))
+              ..orderBy([(r) => OrderingTerm.asc(r.sortOrder)]))
+            .get();
+    final match = rules.where((r) => r.raw.trim().toUpperCase().startsWith('MATCH,')).firstOrNull;
+    final groups = await (db.select(db.groups)
+          ..where((g) => g.profileId.equals(profileId))
+          ..orderBy([(g) => OrderingTerm.asc(g.sortOrder)]))
+        .get();
+    final byName = {for (final g in groups) g.name: g};
+    final matchTarget = match == null ? null : gen.ruleTarget(match.raw);
+    // 无效旧主组按原运行逻辑退回 MATCH 或首组；动态 provider 叶节点按名称保留。
+    var group = byName.containsKey(p.primaryGroup)
+        ? p.primaryGroup!
+        : byName.containsKey(matchTarget) ? matchTarget! : groups.firstOrNull?.name ?? mainGroup;
+    final seen = <String>{};
+    while (seen.add(group)) {
+      final row = byName[group];
+      final member = out[group] ?? (row == null ? null : MemberRef.listFromJson(row.membersJson).firstOrNull);
+      if (member is NodeRef || member is BuiltinRef || (member is GroupRef && !byName.containsKey(member.name))) {
+        out[mainGroup] = member!;
+        break;
+      }
+      if (member is! GroupRef) break;
+      group = member.name;
+    }
+    return out;
   }
 
   // ================================================================ active profile

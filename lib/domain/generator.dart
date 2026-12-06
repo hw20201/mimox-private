@@ -86,6 +86,7 @@ class ManagedSettings {
 class GenInput {
   const GenInput({
     this.baseExtra = const {},
+    this.dnsDefaults,
     required this.nodes,
     required this.groups,
     this.rules = const [],
@@ -99,6 +100,9 @@ class GenInput {
   });
 
   final Map<String, Object?> baseExtra;
+
+  /// 当前应用模板的 DNS 默认值，强制 DNS 且未自定义时也使用相同默认。
+  final Map<String, Object?>? dnsDefaults;
 
   /// Warnings found while assembling the input (e.g. borrowing, SPEC §3.8.2).
   final List<GenIssue> notes;
@@ -367,7 +371,7 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
       if (!managedKeys.contains(e.key.toLowerCase()) && !(e.key.toLowerCase() == 'dns' && m.dnsForce)) e.key: e.value,
     // F-SET-2: sources without their own DNS (node library, Base64, borrowed
     // rules) get the default template; Android's TUN hijacks :53 into mihomo.
-    if (!hasDns || m.dnsForce) 'dns': m.dns ?? defaultDns(ipv6: m.ipv6),
+    if (!hasDns || m.dnsForce) 'dns': m.dns ?? input.dnsDefaults ?? defaultDns(ipv6: m.ipv6),
     if (m.sniffer && input.baseExtra['sniffer'] == null) 'sniffer': defaultSniffer(),
     if (proxies.isNotEmpty) 'proxies': proxies,
     if (groups.isNotEmpty) 'proxy-groups': groups,

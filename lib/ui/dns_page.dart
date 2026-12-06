@@ -5,11 +5,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 import 'package:yaml/yaml.dart';
 
-import 'mimo_dropdown.dart';
 import '../app/providers.dart';
 import '../domain/generator.dart' show DnsPreset, defaultDns, dnsPresetConfig;
+import '../domain/rule_template.dart' show mapDns;
 import '../domain/yaml_writer.dart';
 import 'common.dart';
+import 'option_sheet.dart';
 import 'prism_bar.dart';
 import 'prism_tiles.dart';
 import '../l10n/l10n.dart';
@@ -24,9 +25,16 @@ class DnsTunPage extends ConsumerStatefulWidget {
 
 class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   late final _dns = TextEditingController(
-    text: ref.read(settingsProvider).dnsYaml ?? toYaml(defaultDns(ipv6: ref.read(settingsProvider).ipv6)),
+    text: ref.read(settingsProvider).dnsYaml ?? toYaml(_defaultDns(ref.read(settingsProvider).ipv6)),
   )..addListener(_onDnsEdited);
   String? _dnsError;
+
+  Map<String, Object?> _defaultDns(bool ipv6) {
+    final p = ref.read(appStateProvider).active;
+    return p?.kind == 'subscription' || p?.ruleSource == 'template:map'
+        ? mapDns(ipv6: ipv6)
+        : defaultDns(ipv6: ipv6);
+  }
 
   void _onDnsEdited() {
     if (mounted) setState(() {});
@@ -78,7 +86,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
       return;
     }
     setState(() => _dnsError = null);
-    st.dnsYaml = text == toYaml(defaultDns(ipv6: st.ipv6)) ? null : text;
+    st.dnsYaml = text == toYaml(_defaultDns(st.ipv6)) ? null : text;
     await _reapply();
     if (mounted) snack(context, tr('已保存'));
   }
@@ -96,8 +104,8 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
             title: Text(tr('总是使用下面的 DNS')),
             subtitle: Text(
               st.dnsForce
-                  ? tr('订阅自带的 DNS 设置会被替换')
-                  : tr('订阅自带 DNS 时用订阅的；没有时（节点库、Base64 订阅、借用规则）用下面的'),
+                  ? tr('替换本地配置的 DNS；订阅始终使用应用 DNS')
+                  : tr('订阅使用应用 DNS；本地配置自带 DNS 时保留原设置'),
             ),
             value: st.dnsForce,
             onChanged: (v) async {
@@ -122,7 +130,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
                   runSpacing: 8,
                   children: [
                     for (final entry in [
-                      (DnsPreset.system, tr('跟随系统 / 路由器（默认）')),
+                      (DnsPreset.system, tr('跟随系统 / 路由器')),
                       (DnsPreset.cnDoh, tr('国内防劫持 DoH')),
                       (DnsPreset.overseasDoh, tr('海外 DoH')),
                     ])
@@ -167,7 +175,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
               children: [
                 prism.TextButton(
                   onPressed: () => setState(
-                    () => _dns.text = toYaml(defaultDns(ipv6: st.ipv6)),
+                    () => _dns.text = toYaml(_defaultDns(st.ipv6)),
                   ),
                   child: Text(tr('恢复默认')),
                 ),
@@ -184,7 +192,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
             title: Text(tr('域名嗅探')),
             subtitle: Text(
               tr(
-                '从 TLS / HTTP / QUIC 里识别域名，让按域名的规则对直连 IP 的应用也生效；订阅自带 sniffer 时以订阅为准',
+                '从 TLS / HTTP / QUIC 里识别域名，让按域名的规则对直连 IP 的应用也生效；本地配置自带 sniffer 时以本地为准',
               ),
             ),
             value: st.sniffer,
@@ -197,24 +205,35 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
           PrismTile(
             title: Text(tr('协议栈')),
             subtitle: Text(
-              Platform.isAndroid
-                  ? tr('Android 的 VPN 固定使用 gVisor')
-                  : tr('桌面 TUN 模式在 M5 提供'),
+              tr('Concord 内核自带的协议栈，固定使用，不再区分 gVisor / Mixed / System'),
             ),
-            trailing: MimoDropdown<String>(
-              value: st.tunStack,
-              items: const [
-                DropdownMenuItem(value: 'gvisor', child: Text('gVisor')),
-                DropdownMenuItem(value: 'mixed', child: Text('Mixed')),
-                DropdownMenuItem(value: 'system', child: Text('System')),
-              ],
-              onChanged: Platform.isAndroid
-                  ? null
-                  : (v) async {
-                      st.tunStack = v!;
-                      await _reapply();
-                    },
+            trailing: const Text(
+              'MIPS',
+              style: TextStyle(fontWeight: FontWeight.w700),
             ),
+          ),
+          PrismTile(
+            title: Text(tr('TCP 拥塞控制')),
+            subtitle: Text(tr('TUN 内 TCP 连接的拥塞算法，修改后重新连接生效')),
+            trailing: Text(
+              st.tunCongestion.toUpperCase(),
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            onTap: () async {
+              final v = await showOptionSheet<String>(
+                context,
+                title: tr('TCP 拥塞控制'),
+                selected: st.tunCongestion,
+                options: const [
+                  OptionItem('cubic', 'CUBIC'),
+                  OptionItem('reno', 'RENO'),
+                  OptionItem('bbr', 'BBR'),
+                ],
+              );
+              if (v == null) return;
+              st.tunCongestion = v;
+              if (context.mounted) snack(context, tr('重新连接后生效'));
+            },
           ),
           PrismTile(
             title: const Text('MTU'),

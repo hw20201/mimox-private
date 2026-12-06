@@ -87,7 +87,7 @@ class ImportItem {
 ///
 /// Order (SPEC §4.1): whole-document YAML → whole-document JSON → per line,
 /// with a single base64 unwrap when the whole input is base64.
-List<ImportItem> analyzeImport(String input) {
+List<ImportItem> analyzeImport(String input, {bool nodesOnly = false}) {
   final text = input.trim();
   if (text.isEmpty) return const [];
 
@@ -96,7 +96,7 @@ List<ImportItem> analyzeImport(String input) {
     final m = tryLoadYamlMap(text);
     if (m != null && looksLikeClash(m)) {
       try {
-        return [ImportItem(line: 0, raw: 'Clash YAML', kind: ImportKind.clashYaml, profile: clashProfileFromMap(m))];
+        return [ImportItem(line: 0, raw: 'Clash YAML', kind: ImportKind.clashYaml, profile: clashProfileFromMap(m, nodesOnly: nodesOnly))];
       } on FormatException catch (e) {
         return [ImportItem(line: 0, raw: 'Clash YAML', kind: ImportKind.invalid, error: e.message)];
       }

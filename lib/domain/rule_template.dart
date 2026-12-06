@@ -1,12 +1,13 @@
 import 'generator.dart';
 import 'member_ref.dart';
+import 'subscription_nodes.dart';
 
-/// Built-in rule templates for pure-node sources (SPEC §3.8): the node
-/// library, Base64 subscriptions. Full Clash configs keep their own rules.
-enum RuleTemplate { bypassCn, fine, global }
+/// 应用内置规则；订阅使用单一地图出口，本地配置可显式选择其他模板。
+enum RuleTemplate { map, bypassCn, fine, global }
 
 class TemplateOutput {
-  const TemplateOutput(this.groups, this.rules, this.ruleProviders);
+  const TemplateOutput(this.groups, this.rules, this.ruleProviders, {this.extra = const {}});
+  final Map<String, Object?> extra;
   final List<GenGroup> groups;
   final List<String> rules;
   final Map<String, Map<String, Object?>> ruleProviders;
@@ -35,12 +36,19 @@ Map<String, Object?> _dwProvider(String name, {required bool ip}) => {
     };
 
 RuleTemplate parseRuleTemplate(String? ruleSource) => switch (ruleSource) {
+      'template:map' => RuleTemplate.map,
       'template:global' => RuleTemplate.global,
       'template:fine' => RuleTemplate.fine,
       _ => RuleTemplate.bypassCn,
     };
 
-TemplateOutput buildTemplate(RuleTemplate t, List<GenNode> nodes, {String testUrl = 'https://www.gstatic.com/generate_204'}) {
+TemplateOutput buildTemplate(
+  RuleTemplate t,
+  List<GenNode> nodes, {
+  String testUrl = 'https://www.gstatic.com/generate_204',
+  bool ipv6 = true,
+  List<String> proxyProviders = const [],
+}) {
   // Stale nodes stay selectable by hand but never join automatic groups (SPEC §3.5).
   final all = [for (final n in nodes) NodeRef(n.id)];
   final live = [for (final n in nodes) if (!n.stale) NodeRef(n.id)];
@@ -64,6 +72,65 @@ TemplateOutput buildTemplate(RuleTemplate t, List<GenNode> nodes, {String testUr
   ];
 
   switch (t) {
+    case RuleTemplate.map:
+      // 规则顺序参考 MyClash / myProxyRules；使用随包 GeoSite/GeoIP，无需先下载规则集。
+      // 私网优先，具体海外服务先于国内兜底，所有代理规则只指向地图出口。
+      return TemplateOutput(
+        [
+          GenGroup(
+            name: mainGroup,
+            spec: {
+              'type': 'select',
+              if (proxyProviders.isNotEmpty) 'use': proxyProviders,
+              if (proxyProviders.isNotEmpty) 'exclude-filter': '(?i)$subscriptionInfoPattern',
+            },
+            members: all,
+          ),
+        ],
+        const [
+          'GEOSITE,private,DIRECT',
+          'GEOIP,private,DIRECT,no-resolve',
+          'GEOSITE,category-ads-all,REJECT',
+          'DOMAIN-SUFFIX,google.cn,$mainGroup',
+          'DOMAIN-SUFFIX,g.cn,$mainGroup',
+          'DOMAIN-SUFFIX,googleapis.cn,$mainGroup',
+          'DOMAIN-SUFFIX,xn--ngstr-lra8j.com,$mainGroup',
+          'GEOSITE,google,$mainGroup',
+          'GEOSITE,category-ai-!cn,$mainGroup',
+          'GEOSITE,github,$mainGroup',
+          'GEOSITE,telegram,$mainGroup',
+          'GEOSITE,youtube,$mainGroup',
+          'GEOSITE,netflix,$mainGroup',
+          'GEOSITE,spotify,$mainGroup',
+          'GEOSITE,tiktok,$mainGroup',
+          'GEOSITE,twitter,$mainGroup',
+          'GEOSITE,facebook,$mainGroup',
+          'GEOSITE,apple@cn,DIRECT',
+          'GEOSITE,microsoft@cn,DIRECT',
+          'GEOSITE,category-games@cn,DIRECT',
+          'GEOSITE,category-game-platforms-download@cn,DIRECT',
+          'GEOSITE,nvidia@cn,DIRECT',
+          'GEOSITE,synology,DIRECT',
+          'DOMAIN,fsend.cn,DIRECT',
+          'DOMAIN,international-gfe.download.nvidia.com,DIRECT',
+          'DOMAIN-SUFFIX,ctaiot.com,DIRECT',
+          'GEOSITE,geolocation-!cn,$mainGroup',
+          'GEOSITE,cn,DIRECT',
+          'GEOIP,cn,DIRECT,no-resolve',
+          'MATCH,$mainGroup',
+        ],
+        const {},
+        extra: {
+          'dns': mapDns(ipv6: ipv6),
+          'hosts': const {
+            'dns.alidns.com': ['223.5.5.5', '223.6.6.6'],
+            'doh.pub': ['1.12.12.12', '120.53.53.53'],
+            'cloudflare-dns.com': ['1.1.1.1', '1.0.0.1'],
+            'dns.google': ['8.8.8.8', '8.8.4.4'],
+            'services.googleapis.cn': 'services.googleapis.com',
+          },
+        },
+      );
     case RuleTemplate.global:
       return TemplateOutput(baseGroups, const ['MATCH,$mainGroup'], const {});
     case RuleTemplate.bypassCn:
@@ -135,4 +202,37 @@ TemplateOutput buildTemplate(RuleTemplate t, List<GenNode> nodes, {String testUr
         },
       );
   }
+}
+
+/// 节点启动解析走直连，海外业务 DNS 明确经过地图出口，避免解析出口自身时循环。
+Map<String, Object?> mapDns({bool ipv6 = true}) {
+  const direct = ['https://223.5.5.5/dns-query#DIRECT', 'https://1.12.12.12/dns-query#DIRECT'];
+  const proxy = ['https://1.1.1.1/dns-query#$mainGroup', 'https://8.8.8.8/dns-query#$mainGroup'];
+  final defaults = defaultDns(ipv6: ipv6);
+  return {
+    'enable': true,
+    'ipv6': ipv6,
+    'use-hosts': true,
+    'use-system-hosts': true,
+    'enhanced-mode': 'fake-ip',
+    'fake-ip-range': '198.18.0.1/16',
+    'fake-ip-filter-mode': 'rule',
+    'fake-ip-filter': [
+      'GEOSITE,category-ai-!cn,fake-ip',
+      'GEOSITE,github,fake-ip',
+      'GEOSITE,geolocation-!cn,fake-ip',
+      ...(defaults['fake-ip-filter'] as List),
+    ],
+    'respect-rules': false,
+    'prefer-h3': false,
+    'default-nameserver': ['223.5.5.5', '119.29.29.29', 'system'],
+    'proxy-server-nameserver': ['system', ...direct],
+    'direct-nameserver': direct,
+    'nameserver': proxy,
+    'nameserver-policy': {
+      'geosite:private': ['system'],
+      'geosite:google,category-ai-!cn,github,geolocation-!cn': proxy,
+      'geosite:cn': direct,
+    },
+  };
 }

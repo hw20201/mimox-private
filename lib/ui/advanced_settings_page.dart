@@ -10,7 +10,6 @@ import '../l10n/l10n.dart';
 import 'common.dart';
 import 'prism_bar.dart';
 import 'prism_tiles.dart';
-import 'dns_page.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'adaptive.dart';
@@ -47,6 +46,28 @@ class AdvancedSettingsPage extends ConsumerWidget {
 
   // A getter, so the labels follow a language switch.
   static List<(String, IconData, List<_Item>)> get _sections => [
+    (
+      tr('入站'),
+      Icons.input_rounded,
+      [
+        _Item(
+          'port',
+          tr('单独的 HTTP 端口'),
+          tr('除混合端口外再开一个只收 HTTP 的端口'),
+          _K.number,
+          defaultLabel: tr('不开'),
+          reconnect: true,
+        ),
+        _Item(
+          'socks-port',
+          tr('单独的 SOCKS5 端口'),
+          tr('除混合端口外再开一个只收 SOCKS5 的端口'),
+          _K.number,
+          defaultLabel: tr('不开'),
+          reconnect: true,
+        ),
+      ],
+    ),
     (
       tr('连接'),
       Icons.cable_rounded,
@@ -268,28 +289,6 @@ class AdvancedSettingsPage extends ConsumerWidget {
       ],
     ),
     (
-      tr('入站'),
-      Icons.input_rounded,
-      [
-        _Item(
-          'port',
-          tr('单独的 HTTP 端口'),
-          tr('除混合端口外再开一个只收 HTTP 的端口'),
-          _K.number,
-          defaultLabel: tr('不开'),
-          reconnect: true,
-        ),
-        _Item(
-          'socks-port',
-          tr('单独的 SOCKS5 端口'),
-          tr('除混合端口外再开一个只收 SOCKS5 的端口'),
-          _K.number,
-          defaultLabel: tr('不开'),
-          reconnect: true,
-        ),
-      ],
-    ),
-    (
       tr('TUN'),
       Icons.vpn_lock_rounded,
       [
@@ -451,68 +450,6 @@ class AdvancedSettingsPage extends ConsumerWidget {
               style: TextStyle(color: m.muted, fontSize: 12.5),
             ),
           ),
-          SettingsGroup(
-            title: tr('网络'),
-            children: [
-              PrismTile(
-                leading: icon(Icons.lan_rounded, Mimo.indigo),
-                title: Text(tr('本地端口（HTTP + SOCKS）')),
-                subtitle: Text('${st.mixedPort}'),
-                onTap: () async {
-                  final v = await promptText(
-                    context,
-                    tr('本地端口'),
-                    initial: '${st.mixedPort}',
-                  );
-                  final n = int.tryParse(v ?? '');
-                  if (n == null || n < 1024 || n > 65535) return;
-                  st.mixedPort = n;
-                  await applied();
-                },
-              ),
-              PrismSwitchTile(
-                leading: icon(Icons.six_k_rounded, Mimo.indigo),
-                title: const Text('IPv6'),
-                subtitle: Text(tr('允许通过 IPv6 连接')),
-                value: st.ipv6,
-                onChanged: (v) async {
-                  st.ipv6 = v;
-                  await applied(vpnRestart: Platform.isAndroid);
-                },
-              ),
-              PrismSwitchTile(
-                leading: icon(Icons.wifi_tethering_rounded, Mimo.indigo),
-                title: Text(tr('允许局域网连接')),
-                subtitle: Text(
-                  st.allowLan
-                      ? tr('已开启，用户名 {0}', [st.lanUser])
-                      : tr('开启时必须设置用户名和密码'),
-                ),
-                value: st.allowLan,
-                onChanged: (v) async {
-                  if (!v) {
-                    await st.setAllowLan(false);
-                    return applied();
-                  }
-                  final creds = await _lanCredentials(context, st.lanUser);
-                  if (creds == null) return;
-                  await st.setAllowLan(
-                    true,
-                    user: creds.$1,
-                    password: creds.$2,
-                  );
-                  await applied();
-                },
-              ),
-              PrismTile(
-                leading: icon(Icons.dns_rounded, Mimo.indigo),
-                title: Text(tr('DNS 与 TUN')),
-                subtitle: Text(tr('整段 DNS 配置、域名嗅探模板、TUN 协议栈和 MTU')),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => push(context, const DnsTunPage()),
-              ),
-            ],
-          ),
           for (final (title, ic, items) in _sections)
             SettingsGroup(
               title: title,
@@ -523,6 +460,33 @@ class AdvancedSettingsPage extends ConsumerWidget {
           SettingsGroup(
             title: tr('测速'),
             children: [
+              PrismTile(
+                leading: icon(Icons.speed_rounded, Mimo.cyan),
+                title: Text(tr('测速地址')),
+                subtitle: Text(st.testUrl),
+                onTap: () async {
+                  final v = await promptText(
+                    context,
+                    tr('测速地址'),
+                    initial: st.testUrl,
+                  );
+                  if (v != null) st.testUrl = v;
+                },
+              ),
+              PrismTile(
+                leading: icon(Icons.timer_rounded, Mimo.cyan),
+                title: Text(tr('超时')),
+                subtitle: Text('${st.testTimeoutMs} ms'),
+                onTap: () async {
+                  final v = await promptText(
+                    context,
+                    tr('超时（毫秒）'),
+                    initial: '${st.testTimeoutMs}',
+                  );
+                  final n = int.tryParse(v ?? '');
+                  if (n != null && n >= 500 && n <= 30000) st.testTimeoutMs = n;
+                },
+              ),
               PrismTile(
                 leading: icon(Icons.speed_rounded, Mimo.cyan),
                 title: Text(tr('同时测速的节点数')),
@@ -671,51 +635,6 @@ class AdvancedSettingsPage extends ConsumerWidget {
       ),
       onTap: edit,
       onLongPress: set ? () => save(null) : null,
-    );
-  }
-
-  Future<(String, String)?> _lanCredentials(
-    BuildContext context,
-    String? user,
-  ) {
-    final u = TextEditingController(text: user);
-    final p = TextEditingController();
-    return prism.showFloatingDialog<(String, String)>(
-      context: context,
-      child: Builder(
-        builder: (c) => prism.AlertDialog(
-          title: tr('局域网认证'),
-          hasFields: true,
-          actions: [
-            prism.TextButton(
-              onPressed: () => Navigator.pop(c),
-              child: Text(tr('取消')),
-            ),
-            prism.FilledButton(
-              onPressed: () {
-                if (u.text.trim().isEmpty || p.text.isEmpty) return;
-                Navigator.pop(c, (u.text.trim(), p.text));
-              },
-              child: Text(tr('开启')),
-            ),
-          ],
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              prism.TextField(
-                controller: u,
-                decoration: prism.InputDecoration(hintText: tr('用户名')),
-              ),
-              const SizedBox(height: 8),
-              prism.TextField(
-                controller: p,
-                obscureText: true,
-                decoration: prism.InputDecoration(hintText: tr('密码')),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

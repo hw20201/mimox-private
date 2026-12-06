@@ -42,6 +42,7 @@ List<int> buildDiagnosticsBundle({
   List<LogLine> recentLogs = const [],
   TunStatus? tunStatus,
   String? windowsUpdateLog,
+  List<Map<String, Object?>> recentTimings = const [],
 }) {
   final archive = Archive();
   void addUtf8(String name, String text) {
@@ -77,6 +78,10 @@ List<int> buildDiagnosticsBundle({
       },
   };
   addUtf8('device-info.json', const JsonEncoder.withIndent('  ').convert(info));
+  if (recentTimings.isNotEmpty) {
+    // Phase marks of recent connect/stop runs: names, durations and ids only.
+    addUtf8('timings.json', const JsonEncoder.withIndent('  ').convert(recentTimings));
+  }
 
   if (runningConfigYaml != null && runningConfigYaml.trim().isNotEmpty) {
     addUtf8('running-config.yaml', redactYamlSecrets(runningConfigYaml));

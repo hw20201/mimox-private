@@ -1,6 +1,7 @@
 import 'package:yaml/yaml.dart';
 
 import 'share_link.dart';
+import 'subscription_nodes.dart';
 import '../l10n/l10n.dart';
 
 /// A Clash / mihomo YAML document split into the layers the model stores
@@ -74,8 +75,12 @@ ClashProfile parseClashProfile(String text) {
   return clashProfileFromMap(m);
 }
 
-ClashProfile clashProfileFromMap(Map<String, Object?> m) {
+ClashProfile clashProfileFromMap(Map<String, Object?> m, {bool nodesOnly = false}) {
   final warnings = <String>[];
+  if (nodesOnly) {
+    // 机场策略在解析前丢弃，避免 relay 转换和无效组影响正常节点。
+    m = {'proxies': m['proxies'], if (m['proxy-providers'] != null) 'proxy-providers': m['proxy-providers']};
+  }
 
   final proxies = <ProxyMap>[];
   final seenNames = <String>{};
@@ -84,6 +89,7 @@ ClashProfile clashProfileFromMap(Map<String, Object?> m) {
       throw FormatException('proxies[$i] is not a mapping');
     }
     final name = p['name'];
+    if (nodesOnly && isSubscriptionInfoName(name)) continue;
     if (name is! String || name.isEmpty) throw FormatException('proxies[$i] has no name');
     if (p['type'] is! String) throw FormatException('proxy "$name" has no type');
     if (!seenNames.add(name)) {
@@ -115,7 +121,10 @@ ClashProfile clashProfileFromMap(Map<String, Object?> m) {
     proxies: proxies,
     groups: groups,
     rules: rules,
-    proxyProviders: providers('proxy-providers'),
+    proxyProviders: {
+      for (final e in providers('proxy-providers').entries)
+        e.key: nodesOnly ? subscriptionProxyProvider(e.value) : e.value,
+    },
     ruleProviders: providers('rule-providers'),
     extra: {for (final e in m.entries) if (!_modelledKeys.contains(e.key)) e.key: e.value},
     warnings: warnings,

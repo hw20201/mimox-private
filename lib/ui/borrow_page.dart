@@ -150,56 +150,45 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                             : () => _run(() => s.setRuleSource(p.id, value)),
                       );
                   return Column(
-                  children: [
-                    SectionTitle(tr('内置模板')),
-                    choice(
-                      'template:bypass_cn',
-                      Text(tr('绕过大陆')),
-                      Text(tr('内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店')),
-                    ),
-                    choice(
-                      'template:fine',
-                      Text(tr('精细分流（DustinWin）')),
-                      Text(tr('每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连')),
-                    ),
-                    choice(
-                      'template:global',
-                      Text(tr('全局代理')),
-                      Text(tr('全部走「节点选择」')),
-                    ),
-                    SectionTitle(tr('套用机场规则')),
-                    if (!d.lenders.any((l) => l.kind != 'local_yaml'))
+                    children: [
+                      SectionTitle(tr('内置模板')),
+                      choice(
+                        'template:map',
+                        Text(tr('地图出口')),
+                        Text(tr('私网与国内直连，广告拦截，其余流量使用地图选中的节点')),
+                      ),
+                      choice(
+                        'template:bypass_cn',
+                        Text(tr('绕过大陆')),
+                        Text(tr('内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店')),
+                      ),
+                      choice(
+                        'template:fine',
+                        Text(tr('精细分流（DustinWin）')),
+                        Text(tr('每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连')),
+                      ),
+                      choice(
+                        'template:global',
+                        Text(tr('全局代理')),
+                        Text(tr('全部走「节点选择」')),
+                      ),
+                      SectionTitle(tr('我自己的规则')),
+                      for (final l in d.lenders)
+                        if (l.kind == 'local_yaml')
+                          choice(
+                            'borrow:${l.id}',
+                            Text(l.name),
+                            Text(tr('本地配置里的规则和策略组')),
+                          ),
                       PrismTile(
-                        leading: Icon(Icons.info_outline),
-                        title: Text(tr('还没有可借用的订阅')),
-                        subtitle: Text(
-                          tr('先添加一份带规则的 Clash 订阅（机场订阅），这里就能借用它的分流规则'),
+                        leading: const Icon(Icons.lightbulb_outline),
+                        title: Text(
+                          tr(
+                            '把你自己写的规则（整篇 Clash YAML）在「导入」里保存为本地配置，它就会出现在这里。「工具 → 规则 → 我的规则」在任何规则来源上都会叠加生效。',
+                          ),
                         ),
                       ),
-                    for (final l in d.lenders)
-                      if (l.kind != 'local_yaml')
-                        choice(
-                          'borrow:${l.id}',
-                          Text(tr('借用：{0}', [l.name])),
-                          Text(tr('用它的规则和策略组结构，里面只放你自己的节点')),
-                        ),
-                    SectionTitle(tr('我自己的规则')),
-                    for (final l in d.lenders)
-                      if (l.kind == 'local_yaml')
-                        choice(
-                          'borrow:${l.id}',
-                          Text(l.name),
-                          Text(tr('本地配置里的规则和策略组')),
-                        ),
-                    PrismTile(
-                      leading: const Icon(Icons.lightbulb_outline),
-                      title: Text(
-                        tr(
-                          '把你自己写的规则（整篇 Clash YAML）在「导入」里保存为本地配置，它就会出现在这里。「工具 → 规则 → 我的规则」在任何规则来源上都会叠加生效。',
-                        ),
-                      ),
-                    ),
-                  ],
+                    ],
                   );
                 },
               ),

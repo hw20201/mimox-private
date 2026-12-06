@@ -199,7 +199,11 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
       PrismSwitchTile(
         leading: icon(Icons.http_rounded),
         title: Text(tr('附加 HTTP 代理')),
-        subtitle: Text(tr('给 VPN 附带 127.0.0.1:{0} 的 HTTP 代理，读取系统代理的应用直接走它（Android 10+）', [st.mixedPort])),
+        subtitle: Text(
+          st.mixedPortHasAuth
+              ? tr('本地端口 {0} 已开启认证，凭据无法通过系统代理传递，不会附加 HTTP 代理', [st.mixedPort])
+              : tr('给 VPN 附带 127.0.0.1:{0} 的 HTTP 代理，读取系统代理的应用直接走它（Android 10+）', [st.mixedPort]),
+        ),
         value: st.vpnHttpProxy,
         onChanged: (v) => _changed(() => st.vpnHttpProxy = v),
       ),

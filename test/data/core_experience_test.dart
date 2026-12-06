@@ -139,28 +139,28 @@ rules:
     // garbage content
     await expectLater(repo.applySubscriptionContent(sub, const FetchResult(body: '<html>502 Bad Gateway</html>')),
         throwsA(isA<ProfileRejected>()));
-    // content that would leave 流媒体 empty → rejected, rolled back (SPEC §3.5)
+    // 过滤后没有可运行节点的订阅更新被拒绝，并保留此前正常节点。
     await expectLater(
       repo.applySubscriptionContent(sub, const FetchResult(body: '''
 proxies:
-  - {name: X, type: trojan, server: x.example.com, port: 443, password: p}
+  - {name: 剩余流量, type: trojan, server: info.example.com, port: 443, password: p}
 proxy-groups:
-  - {name: 节点选择, type: select, proxies: [X]}
-  - {name: 流媒体, type: select, proxies: [Gone]}
+  - {name: 节点选择, type: select, proxies: [Gone]}
 rules:
   - MATCH,节点选择
 ''')),
       throwsA(isA<ProfileRejected>()),
     );
     expect(await idsByUpstreamName(sub), before);
-    expect((await generatedGroups(sub))['流媒体'], ['日本 01', '美国 01']);
+    expect((await generatedGroups(sub))['节点选择'], ['香港 01', '香港 02', '日本 01', '美国 01']);
   });
 
-  test('base64 subscription gets the bypass-cn template', () async {
+  test('base64 subscription uses the single map exit', () async {
     final sub = await repo.createSubscription(url: 'https://sub.example.com/b64');
     await repo.applySubscriptionContent(sub, FetchResult(body: [selfBuilt, 'trojan://p@t.example.com:443#t'].join('\n')));
     final groups = await generatedGroups(sub);
-    expect(groups.keys, containsAll(['节点选择', '自动选择', '故障转移']));
+    expect(groups.keys, ['节点选择']);
+    expect(groups['节点选择'], ['我的自建', 't']);
   });
 
   test('library dedups identical nodes', () async {

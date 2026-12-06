@@ -38,7 +38,7 @@ class _StubCore extends CoreController {
   @override
   Future<bool> start(StartRequest req) async => false;
   @override
-  Future<void> stop() async {}
+  Future<void> stop({String? traceId}) async {}
   @override
   Future<String?> validate(String configYaml) async => null;
   @override

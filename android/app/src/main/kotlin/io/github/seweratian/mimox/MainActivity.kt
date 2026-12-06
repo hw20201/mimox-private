@@ -22,6 +22,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.github.seweratian.mimox.core.CardNodes
 import io.github.seweratian.mimox.core.CoreProtocol
+import io.github.seweratian.mimox.core.Timing
 import io.github.seweratian.mimox.core.CoreTileService
 import io.github.seweratian.mimox.core.CoreVpnService
 import io.github.seweratian.mimox.core.NodeTileService
@@ -264,7 +265,13 @@ class MainActivity : FlutterActivity() {
         when (call.method) {
             "start" -> start(call, result)
             "stop" -> {
-                startService(Intent(this, CoreVpnService::class.java).setAction(CoreProtocol.ACTION_STOP))
+                val trace = call.argument<String>("trace")
+                Timing.mark(trace, "ui.stop.sent")
+                startService(
+                    Intent(this, CoreVpnService::class.java)
+                        .setAction(CoreProtocol.ACTION_STOP)
+                        .putExtra(CoreProtocol.EXTRA_TRACE, trace),
+                )
                 result.success(null)
             }
             "controller" -> result.success(
@@ -696,6 +703,8 @@ class MainActivity : FlutterActivity() {
 
     /** args: config (YAML string), appMode (ALL|DENY|ALLOW), apps (List<String>) */
     private fun start(call: MethodCall, result: MethodChannel.Result) {
+        val trace = call.argument<String>("trace")
+        Timing.mark(trace, "ui.start.entered")
         val config = call.argument<String>("config")
         if (config.isNullOrBlank()) {
             result.error("bad_args", "config is empty", null)
@@ -703,21 +712,26 @@ class MainActivity : FlutterActivity() {
         }
         // The UI process writes the config; the :core process reads it.
         CoreProtocol.configFile(this).writeText(config)
+        Timing.mark(trace, "ui.config.written", "bytes=${config.length}")
 
         val intent = Intent(this, CoreVpnService::class.java)
             .setAction(CoreProtocol.ACTION_START)
             .putExtra(CoreProtocol.EXTRA_APP_MODE, call.argument<String>("appMode") ?: "ALL")
             .putStringArrayListExtra(CoreProtocol.EXTRA_APPS, ArrayList(call.argument<List<String>>("apps") ?: emptyList()))
             .putExtra(CoreProtocol.EXTRA_MTU, call.argument<Int>("mtu") ?: 1500)
+            .putExtra(CoreProtocol.EXTRA_CONGESTION, call.argument<String>("congestion") ?: "cubic")
             .putExtra(CoreProtocol.EXTRA_IPV6, call.argument<Boolean>("ipv6") ?: true)
             .putExtra(CoreProtocol.EXTRA_ALLOW_BYPASS, call.argument<Boolean>("allowBypass") ?: false)
             .putExtra(CoreProtocol.EXTRA_BYPASS_LAN, call.argument<Boolean>("bypassLan") ?: false)
             .putExtra(CoreProtocol.EXTRA_HTTP_PORT, call.argument<Int>("httpPort") ?: 0)
+            .putExtra(CoreProtocol.EXTRA_TRACE, trace)
 
         requestNotificationPermission()
         val consent = VpnService.prepare(this)
+        Timing.mark(trace, "ui.consent", "needed=${consent != null}")
         if (consent == null) {
             val ok = runCatching { startForegroundService(intent) }.isSuccess
+            Timing.mark(trace, "ui.service.submitted", "ok=$ok")
             result.success(ok)
         } else {
             pendingResult?.let { runCatching { it.success(false) } }

@@ -13,6 +13,7 @@ import 'borrow_page.dart';
 import 'composition_page.dart';
 import 'local_profile_page.dart';
 import 'common.dart';
+import 'glass.dart';
 import 'prism_bar.dart';
 import 'import_page.dart';
 import 'node_builder_page.dart';
@@ -25,6 +26,7 @@ import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import '../l10n/l10n.dart';
+import 'prism_bridge.dart';
 import 'prism_menu.dart';
 
 /// docs/M3.2.md R6 + docs/M3.3.md R5/R6: three parts — ① 节点库, ② 自建节点
@@ -98,15 +100,22 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                   : info?.byProfile[lib.id] ?? const <Node>[];
               return _TwoPane(
                 // 110 clears the import button; the dock floats below it.
-                padding: EdgeInsets.fromLTRB(16, 4, 16, 110 + MediaQuery.paddingOf(context).bottom),
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  4,
+                  16,
+                  110 + MediaQuery.paddingOf(context).bottom,
+                ),
                 children: [
                   _Section(
                     tr('节点库'),
+                    icon: Icons.inventory_2_rounded,
                     hint: tr('你自己的节点集合，规则可以自由选择；长按自建或订阅里的节点拖到这里即可加入'),
                   ),
                   if (lib != null) _libraryCard(context, s, lib, info),
                   _Section(
                     tr('自建节点'),
+                    icon: Icons.dns_rounded,
                     hint: tr('单独导入的节点，点一下就只用这一个节点'),
                     action: prism.TextButton.icon(
                       onPressed: s.busy
@@ -118,34 +127,48 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                   ),
                   if (lib != null)
                     own.isEmpty
-                        ? Panel(
-                            child: Text(
-                              tr('还没有自建节点。点「添加」粘贴 vless:// ss:// 等分享链接，或扫码导入。'),
-                              style: TextStyle(color: m.muted),
+                        ? PrismBridge(
+                            child: prism.Card(
+                              child: Text(
+                                tr(
+                                  '还没有自建节点。点「添加」粘贴 vless:// ss:// 等分享链接，或扫码导入。',
+                                ),
+                                style: TextStyle(color: m.muted),
+                              ),
                             ),
                           )
-                        : Panel(
-                            padding: EdgeInsets.zero,
-                            child: _NodeList(
-                              s: s,
-                              list: 'own',
-                              nodes: own,
-                              activeId: s.active?.id == lib.id
-                                  ? s.active?.soloNode
-                                  : null,
-                              inLibrary: info?.pickIds,
-                              onTap: (n) => s.activateNode(n.id),
-                              onReorder: (ids) => s.reorderNodes(ids),
-                              onDrag: (d) => setState(() => _dragging = d),
+                        : PrismBridge(
+                            child: prism.Card(
+                              padding: EdgeInsets.zero,
+                              child: _NodeList(
+                                s: s,
+                                list: 'own',
+                                nodes: own,
+                                activeId: s.active?.id == lib.id
+                                    ? s.active?.soloNode
+                                    : null,
+                                inLibrary: info?.pickIds,
+                                onTap: (n) => s.activateNode(n.id),
+                                onReorder: (ids) => s.reorderNodes(ids),
+                                onDrag: (d) => setState(() => _dragging = d),
+                              ),
                             ),
                           ),
                   // Wide: the library and own nodes on the left, the
                   // subscriptions on the right.
                   const _PaneBreak(),
-                  _Section(tr('订阅'), hint: tr('机场订阅和本地 Clash 配置，点卡片切换')),
+                  _Section(
+                    tr('订阅'),
+                    icon: Icons.cloud_download_rounded,
+                    hint: tr('机场订阅和本地 Clash 配置，点卡片切换'),
+                  ),
                   if (subs.isEmpty)
-                    Panel(
-                      child: Text(tr('还没有订阅。点右下角「导入」粘贴订阅地址、分享链接或整篇 Clash 配置。')),
+                    PrismBridge(
+                      child: prism.Card(
+                        child: Text(
+                          tr('还没有订阅。点右下角「导入」粘贴订阅地址、分享链接或整篇 Clash 配置。'),
+                        ),
+                      ),
                     ),
                   for (final p in subs)
                     Padding(
@@ -298,11 +321,13 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                       ),
                       prism.PopupMenuItem(
                         label: tr('规则来源'),
-                        onPressed: () => push(context, BorrowPage(profileId: lib.id)),
+                        onPressed: () =>
+                            push(context, BorrowPage(profileId: lib.id)),
                       ),
                       prism.PopupMenuItem(
                         label: tr('全部自建节点'),
-                        onPressed: () => push(context, NodesPage(profileId: lib.id)),
+                        onPressed: () =>
+                            push(context, NodesPage(profileId: lib.id)),
                       ),
                     ],
                   ),
@@ -374,11 +399,13 @@ class _TwoPane extends StatelessWidget {
   final List<Widget> children;
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, c) {
-      final at = children.indexWhere((w) => w is _PaneBreak);
-      final two = twoColumns(c.maxWidth) && at >= 0;
-      return LayoutSwitchFade(layout: two, child: _layout(two, at, c));
-    });
+    return LayoutBuilder(
+      builder: (context, c) {
+        final at = children.indexWhere((w) => w is _PaneBreak);
+        final two = twoColumns(c.maxWidth) && at >= 0;
+        return LayoutSwitchFade(layout: two, child: _layout(two, at, c));
+      },
+    );
   }
 
   Widget _layout(bool two, int at, BoxConstraints c) {
@@ -387,9 +414,13 @@ class _TwoPane extends StatelessWidget {
         return ListView(padding: padding, children: children);
       }
       final extra = ((c.maxWidth - 1400) / 2).clamp(0.0, double.infinity);
-      Widget col(List<Widget> w) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: w);
+      Widget col(List<Widget> w) =>
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: w);
       return SingleChildScrollView(
-        padding: padding.copyWith(left: padding.left + extra, right: padding.right + extra),
+        padding: padding.copyWith(
+          left: padding.left + extra,
+          right: padding.right + extra,
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -440,7 +471,11 @@ class _ImportDialState extends State<_ImportDial>
         setState(_portal.hide);
       }
     });
-    if (widget.open) WidgetsBinding.instance.addPostFrameCallback((_) => mounted ? setState(_portal.show) : null);
+    if (widget.open) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => mounted ? setState(_portal.show) : null,
+      );
+    }
   }
 
   @override
@@ -492,59 +527,101 @@ class _ImportDialState extends State<_ImportDial>
         overlayChildBuilder: (_) => _overlay(context, m, items, c.maxHeight),
         child: Opacity(
           opacity: _portal.isShowing ? 0 : 1,
-          child: KeyedSubtree(key: _anchor, child: _button()),
+          child: KeyedSubtree(key: _anchor, child: _button(context)),
         ),
       ),
     );
   }
 
-  Widget _button() => AnimatedBuilder(
-        animation: _c,
-        builder: (context, _) => FloatingActionButton.extended(
-          heroTag: null,
-          onPressed: widget.busy ? null : widget.onToggle,
-          icon: Transform.rotate(
-            angle: Curves.easeOutCubic.transform(_c.value) * 0.785398,
-            child: const Icon(Icons.add),
-          ),
-          label: AnimatedSwitcher(
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeInCubic,
-            duration: const Duration(milliseconds: 180),
-            child: Text(
-              widget.open ? tr('关闭') : tr('导入'),
-              key: ValueKey(widget.open),
-            ),
+  Widget _button(BuildContext context) {
+    final m = Mimo.of(context);
+    final cs = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (context, _) => GestureDetector(
+        onTap: widget.busy ? null : widget.onToggle,
+        child: GlassSurface(
+          radius: 20,
+          onDark: m.dark,
+          blur: 20,
+          glow: cs.primary.withValues(alpha: 0.25),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Transform.rotate(
+                angle: Curves.easeOutCubic.transform(_c.value) * 0.785398,
+                child: Icon(Icons.add, color: cs.primary, size: 22),
+              ),
+              const SizedBox(width: 8),
+              AnimatedSwitcher(
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                duration: const Duration(milliseconds: 180),
+                child: Text(
+                  widget.open ? tr('关闭') : tr('导入'),
+                  key: ValueKey(widget.open),
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: m.dark ? Colors.white : Colors.black,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-      );
+      ),
+    );
+  }
 
-  Widget _overlay(BuildContext context, Mimo m, List<(ImportStart, IconData, String)> items, double height) {
+  Widget _overlay(
+    BuildContext context,
+    Mimo m,
+    List<(ImportStart, IconData, String)> items,
+    double height,
+  ) {
     return AnimatedBuilder(
       animation: _c,
       builder: (_, _) {
         final box = _anchor.currentContext?.findRenderObject() as RenderBox?;
         final ov = Overlay.of(context).context.findRenderObject() as RenderBox?;
-        if (box == null || ov == null || !box.attached || !box.hasSize) return const SizedBox.shrink();
-        final br = box.localToGlobal(box.size.bottomRight(Offset.zero), ancestor: ov);
-        return Stack(children: [
-          Positioned.fill(
-            child: GestureDetector(
-              onTap: widget.open ? widget.onToggle : null,
-              child: ColoredBox(color: Colors.black.withValues(alpha: 0.4 * Curves.easeOut.transform(_c.value))),
+        if (box == null || ov == null || !box.attached || !box.hasSize) {
+          return const SizedBox.shrink();
+        }
+        final br = box.localToGlobal(
+          box.size.bottomRight(Offset.zero),
+          ancestor: ov,
+        );
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                onTap: widget.open ? widget.onToggle : null,
+                child: ColoredBox(
+                  color: Colors.black.withValues(
+                    alpha: 0.4 * Curves.easeOut.transform(_c.value),
+                  ),
+                ),
+              ),
             ),
-          ),
-          Positioned(
-            right: ov.size.width - br.dx,
-            bottom: ov.size.height - br.dy,
-            child: _build(context, m, items, height),
-          ),
-        ]);
+            Positioned(
+              right: ov.size.width - br.dx,
+              bottom: ov.size.height - br.dy,
+              child: _build(context, m, items, height),
+            ),
+          ],
+        );
       },
     );
   }
 
-  Widget _build(BuildContext context, Mimo m, List<(ImportStart, IconData, String)> items, double height) {
+  Widget _build(
+    BuildContext context,
+    Mimo m,
+    List<(ImportStart, IconData, String)> items,
+    double height,
+  ) {
     const step = 50.0; // one entry's height with its gap
     // A short page (a phone on its side) has no room for six entries above
     // the button: they then form columns side by side, each rising from the
@@ -579,31 +656,30 @@ class _ImportDialState extends State<_ImportDial>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
+                    GlassSurface(
+                      radius: 12,
+                      onDark: m.dark,
+                      blur: 14,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 7,
                       ),
-                      decoration: BoxDecoration(
-                        color: m.panel,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: m.border),
-                      ),
                       child: Text(
                         label,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontWeight: FontWeight.w600,
                           fontSize: 13,
+                          color: m.dark ? Colors.white : Colors.black,
                         ),
                       ),
                     ),
                     const SizedBox(width: 10),
-                    FloatingActionButton.small(
-                      heroTag: null,
-                      backgroundColor: m.panel,
-                      foregroundColor: Theme.of(context).colorScheme.primary,
-                      onPressed: () => widget.onPick(src),
-                      child: Icon(icon),
+                    GlassIconButton(
+                      icon: icon,
+                      onTap: () => widget.onPick(src),
+                      size: 40,
+                      onDark: m.dark,
+                      accent: Theme.of(context).colorScheme.primary,
                     ),
                   ],
                 ),
@@ -636,7 +712,7 @@ class _ImportDialState extends State<_ImportDial>
                   ),
               ],
             ),
-          _button(),
+          _button(context),
         ],
       ),
     );
@@ -746,47 +822,42 @@ class _NodeList extends StatelessWidget {
     final active = n.id == activeId && activeId != null;
     final inLib = inLibrary?.contains(n.id);
     // The node row's menu, once per row: the menu items only pick a value.
-        Future<void> pick(String v) async {
-                        switch (v) {
-                          case 'edit':
-                            if (n.mihomoSpec == null) {
-                              await push(context, NodePage(nodeId: n.id));
-                            } else {
-                              await push(context, NodeFormPage(nodeId: n.id));
-                              await s.change(() async {});
-                            }
-                          case 'detail':
-                            await push(context, NodePage(nodeId: n.id));
-                          case 'lib':
-                            await s.addLibraryPick(n.id);
-                            if (context.mounted) {
-                              snack(
-                                context,
-                                tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]),
-                              );
-                            }
-                          case 'remove':
-                            onRemove?.call(n);
-                          case 'unlib':
-                            await s.removeLibraryPick(n.id);
-                            if (context.mounted) {
-                              snack(
-                                context,
-                                tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]),
-                              );
-                            }
-                          case 'delete':
-                            if (await confirm(
-                              context,
-                              tr('删除「{0}」？', [n.remark ?? n.upstreamName]),
-                              tr('这个自建节点会被删除。'),
-                              ok: tr('删除'),
-                              danger: true,
-                            )) {
-                              await s.editNodes(() => s.repo.deleteNodes([n.id]));
-                            }
-                        }
-                      }
+    Future<void> pick(String v) async {
+      switch (v) {
+        case 'edit':
+          if (n.mihomoSpec == null) {
+            await push(context, NodePage(nodeId: n.id));
+          } else {
+            await push(context, NodeFormPage(nodeId: n.id));
+            await s.change(() async {});
+          }
+        case 'detail':
+          await push(context, NodePage(nodeId: n.id));
+        case 'lib':
+          await s.addLibraryPick(n.id);
+          if (context.mounted) {
+            snack(context, tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]));
+          }
+        case 'remove':
+          onRemove?.call(n);
+        case 'unlib':
+          await s.removeLibraryPick(n.id);
+          if (context.mounted) {
+            snack(context, tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]));
+          }
+        case 'delete':
+          if (await confirm(
+            context,
+            tr('删除「{0}」？', [n.remark ?? n.upstreamName]),
+            tr('这个自建节点会被删除。'),
+            ok: tr('删除'),
+            danger: true,
+          )) {
+            await s.editNodes(() => s.repo.deleteNodes([n.id]));
+          }
+      }
+    }
+
     return PrismTile(
       selected: active,
       leading: IconBadge(
@@ -837,16 +908,35 @@ class _NodeList extends StatelessWidget {
             icon: Icon(Icons.more_vert_rounded, color: m.muted, size: 20),
             items: () => [
               if (n.mihomoSpec != null)
-                prism.PopupMenuItem(label: tr('修改参数'), onPressed: () => pick('edit')),
-              prism.PopupMenuItem(label: tr('详情'), onPressed: () => pick('detail')),
+                prism.PopupMenuItem(
+                  label: tr('修改参数'),
+                  onPressed: () => pick('edit'),
+                ),
+              prism.PopupMenuItem(
+                label: tr('详情'),
+                onPressed: () => pick('detail'),
+              ),
               if (list != 'lib' && inLib == false)
-                prism.PopupMenuItem(label: tr('加入节点库'), onPressed: () => pick('lib')),
+                prism.PopupMenuItem(
+                  label: tr('加入节点库'),
+                  onPressed: () => pick('lib'),
+                ),
               if (list != 'lib' && inLib == true)
-                prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('unlib')),
+                prism.PopupMenuItem(
+                  label: tr('移出节点库'),
+                  onPressed: () => pick('unlib'),
+                ),
               if (onRemove != null)
-                prism.PopupMenuItem(label: tr('移出节点库'), onPressed: () => pick('remove')),
+                prism.PopupMenuItem(
+                  label: tr('移出节点库'),
+                  onPressed: () => pick('remove'),
+                ),
               if (list == 'own')
-                prism.PopupMenuItem(label: tr('删除'), danger: true, onPressed: () => pick('delete')),
+                prism.PopupMenuItem(
+                  label: tr('删除'),
+                  danger: true,
+                  onPressed: () => pick('delete'),
+                ),
             ],
           ),
         ],
@@ -869,36 +959,29 @@ class _NodeList extends StatelessWidget {
 }
 
 class _Section extends StatelessWidget {
-  const _Section(this.title, {this.hint, this.action});
+  const _Section(this.title, {this.hint, this.action, this.icon});
   final String title;
   final String? hint;
   final Widget? action;
+  final IconData? icon;
   @override
   Widget build(BuildContext context) {
-    final m = Mimo.of(context);
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 18, 0, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                if (hint != null)
-                  Text(hint!, style: TextStyle(fontSize: 12, color: m.muted)),
-              ],
+    return PrismBridge(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 20, 8, 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (icon != null) ...[
+              IconBadge(icon!, size: 30),
+              const SizedBox(width: 10),
+            ],
+            Expanded(
+              child: prism.ListHeader(title: title, caption: hint),
             ),
-          ),
-          ?action,
-        ],
+            ?action,
+          ],
+        ),
       ),
     );
   }
@@ -908,13 +991,12 @@ class _Section extends StatelessWidget {
 class ProfilesPageRoute extends StatelessWidget {
   const ProfilesPageRoute({super.key});
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: mimoBar(context, tr('配置')),
-    body: const ProfilesPage(),
-  );
+  Widget build(BuildContext context) =>
+      Scaffold(appBar: mimoBar(context, tr('配置')), body: const ProfilesPage());
 }
 
 String ruleSourceLabel(AppState s, String? src) {
+  if (src == 'template:map') return tr('内置模板：地图出口');
   if (src == null) return tr('订阅自带规则');
   if (src == 'template:global') return tr('内置模板：全局代理');
   if (src == 'template:fine') return tr('内置模板：精细分流');
@@ -1147,7 +1229,10 @@ class _SubscriptionCard extends StatelessWidget {
                         [
                           if (local) tr('本地配置'),
                           tr('{0} 个节点', [nodes?.length ?? '…']),
-                          if (pureNode) ruleSourceLabel(s, p.ruleSource),
+                          if (!local)
+                            tr('应用内置规则')
+                          else if (pureNode)
+                            ruleSourceLabel(s, p.ruleSource),
                         ].join(' · '),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -1171,7 +1256,7 @@ class _SubscriptionCard extends StatelessWidget {
                       label: tr('节点'),
                       onPressed: () => _menu(context, 'nodes'),
                     ),
-                    if (pureNode)
+                    if (pureNode && local)
                       prism.PopupMenuItem(
                         label: tr('规则来源'),
                         onPressed: () => _menu(context, 'rules'),
@@ -1384,8 +1469,8 @@ Future<void> showSubscriptionSettings(
   var ua = p.userAgent == null
       ? uaClashMeta
       : (p.userAgent == uaClashMeta || p.userAgent == uaV2rayN
-          ? p.userAgent!
-          : 'custom');
+            ? p.userAgent!
+            : 'custom');
   var auto = p.autoUpdate;
   var hours = ((p.updateIntervalMin ?? 1440) / 60).round();
   var viaProxy = p.useProxyUpdate;
@@ -1393,83 +1478,83 @@ Future<void> showSubscriptionSettings(
     final ok = await prism.showSheet<bool>(
       context: context,
       builder: (c) => StatefulBuilder(
-      builder: (c, set) => Padding(
-        padding: EdgeInsets.fromLTRB(
-          20,
-          0,
-          20,
-          MediaQuery.viewInsetsOf(c).bottom + 20,
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(tr('订阅设置'), style: Theme.of(c).textTheme.titleLarge),
-              const SizedBox(height: 12),
-              prism.TextField(
-                controller: name,
-                decoration: prism.InputDecoration(hintText: tr('名称')),
-              ),
-              const SizedBox(height: 8),
-              prism.TextField(
-                controller: url,
-                decoration: prism.InputDecoration(hintText: tr('订阅地址')),
-              ),
-              const SizedBox(height: 12),
-              MimoDropdownField<String>(
-                initialValue: ua,
-                decoration: const InputDecoration(labelText: 'User-Agent'),
-                items: [
-                  DropdownMenuItem(
-                    value: uaClashMeta,
-                    child: Text(tr('clash.meta（推荐）')),
-                  ),
-                  DropdownMenuItem(
-                    value: uaV2rayN,
-                    child: Text(tr('v2rayN（只返回链接）')),
-                  ),
-                  DropdownMenuItem(value: 'custom', child: Text(tr('自定义'))),
-                ],
-                onChanged: (v) => set(() => ua = v!),
-              ),
-              if (ua == 'custom')
+        builder: (c, set) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            0,
+            20,
+            MediaQuery.viewInsetsOf(c).bottom + 20,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(tr('订阅设置'), style: Theme.of(c).textTheme.titleLarge),
+                const SizedBox(height: 12),
                 prism.TextField(
-                  controller: customUa,
-                  decoration: prism.InputDecoration(hintText: tr('自定义 UA')),
+                  controller: name,
+                  decoration: prism.InputDecoration(hintText: tr('名称')),
                 ),
-              PrismSwitchTile(
-                title: Text(tr('自动更新')),
-                subtitle: Text(tr('每 {0} 小时（App 打开时检查）', [hours])),
-                value: auto,
-                onChanged: (v) => set(() => auto = v),
-              ),
-              if (auto)
-                prism.Slider(
-                  value: hours.toDouble().clamp(1, 72),
-                  min: 1,
-                  max: 72,
-                  divisions: 71,
-                  label: tr('{0} 小时', [hours]),
-                  onChanged: (v) => set(() => hours = v.round()),
+                const SizedBox(height: 8),
+                prism.TextField(
+                  controller: url,
+                  decoration: prism.InputDecoration(hintText: tr('订阅地址')),
                 ),
-              PrismSwitchTile(
-                title: Text(tr('连接时通过代理更新')),
-                subtitle: Text(tr('订阅地址被墙时打开')),
-                value: viaProxy,
-                onChanged: (v) => set(() => viaProxy = v),
-              ),
-              const SizedBox(height: 8),
-              prism.FilledButton(
-                onPressed: () => Navigator.pop(c, true),
-                child: Text(tr('保存')),
-              ),
-            ],
+                const SizedBox(height: 12),
+                MimoDropdownField<String>(
+                  initialValue: ua,
+                  decoration: const InputDecoration(labelText: 'User-Agent'),
+                  items: [
+                    DropdownMenuItem(
+                      value: uaClashMeta,
+                      child: Text(tr('clash.meta（推荐）')),
+                    ),
+                    DropdownMenuItem(
+                      value: uaV2rayN,
+                      child: Text(tr('v2rayN（只返回链接）')),
+                    ),
+                    DropdownMenuItem(value: 'custom', child: Text(tr('自定义'))),
+                  ],
+                  onChanged: (v) => set(() => ua = v!),
+                ),
+                if (ua == 'custom')
+                  prism.TextField(
+                    controller: customUa,
+                    decoration: prism.InputDecoration(hintText: tr('自定义 UA')),
+                  ),
+                PrismSwitchTile(
+                  title: Text(tr('自动更新')),
+                  subtitle: Text(tr('每 {0} 小时（App 打开时检查）', [hours])),
+                  value: auto,
+                  onChanged: (v) => set(() => auto = v),
+                ),
+                if (auto)
+                  GlassSlider(
+                    value: hours.toDouble().clamp(1, 72),
+                    min: 1,
+                    max: 72,
+                    divisions: 71,
+                    label: tr('{0} 小时', [hours]),
+                    onChanged: (v) => set(() => hours = v.round()),
+                  ),
+                PrismSwitchTile(
+                  title: Text(tr('连接时通过代理更新')),
+                  subtitle: Text(tr('订阅地址被墙时打开')),
+                  value: viaProxy,
+                  onChanged: (v) => set(() => viaProxy = v),
+                ),
+                const SizedBox(height: 8),
+                prism.FilledButton(
+                  onPressed: () => Navigator.pop(c, true),
+                  child: Text(tr('保存')),
+                ),
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
     if (ok != true) return;
     await s.saveProfileSettings(
       p.id,

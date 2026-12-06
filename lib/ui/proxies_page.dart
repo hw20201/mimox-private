@@ -8,6 +8,7 @@ import '../app/settings.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../domain/member_ref.dart';
 import 'common.dart';
+import 'glass.dart';
 import 'node_page.dart';
 import 'prism_bridge.dart';
 import 'theme.dart';
@@ -69,29 +70,42 @@ class _ProxiesPageState extends ConsumerState<ProxiesPage> {
     return PrismBridge(
       child: RefreshIndicator(
         onRefresh: s.refreshGroups,
-        child: ListView.builder(
-          // The dock floats over the page: keep the last row above it.
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
-          itemCount: groups.length + 1,
-          itemBuilder: (context, i) => i == 0
-              ? Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _Toolbar(s: s, onQuery: (v) => setState(() => _q = v.trim())),
-                )
-              : Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: _GroupCard(
-              s: s,
-              view: view,
-              g: groups[i - 1],
-              open: _open.contains(groups[i - 1].name) || _q.isNotEmpty,
-              onToggle: () => setState(
-                () => _open.contains(groups[i - 1].name)
-                    ? _open.remove(groups[i - 1].name)
-                    : _open.add(groups[i - 1].name),
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: _Toolbar(
+                s: s,
+                onQuery: (v) => setState(() => _q = v.trim()),
               ),
             ),
-          ),
+            Expanded(
+              child: ListView.builder(
+                // The dock floats over the page: keep the last row above it.
+                padding: EdgeInsets.fromLTRB(
+                  16,
+                  4,
+                  16,
+                  24 + MediaQuery.paddingOf(context).bottom,
+                ),
+                itemCount: groups.length,
+                itemBuilder: (context, i) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _GroupCard(
+                    s: s,
+                    view: view,
+                    g: groups[i],
+                    open: _open.contains(groups[i].name) || _q.isNotEmpty,
+                    onToggle: () => setState(
+                      () => _open.contains(groups[i].name)
+                          ? _open.remove(groups[i].name)
+                          : _open.add(groups[i].name),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -111,7 +125,10 @@ class _MemberView {
     final out = [
       for (final m in g.members)
         if (m == g.now ||
-            ((q.isEmpty || m.toLowerCase().contains(q) || (s.nodeByName[m]?.remark?.toLowerCase().contains(q) ?? false)) &&
+            ((q.isEmpty ||
+                    m.toLowerCase().contains(q) ||
+                    (s.nodeByName[m]?.remark?.toLowerCase().contains(q) ??
+                        false)) &&
                 (st.proxyShowHidden || !(s.nodeByName[m]?.hidden ?? false)) &&
                 (!st.proxyHideTimeout || (s.delays[m] ?? 0) >= 0)))
           m,
@@ -122,14 +139,22 @@ class _MemberView {
       final v = s.delays[m];
       return v == null ? 1 << 29 : (v < 0 ? 1 << 30 : v);
     }
+
     switch (st.proxySort) {
       case 'delay':
-        out.sort((a, b) => d(a) != d(b) ? d(a).compareTo(d(b)) : pos[a]!.compareTo(pos[b]!));
+        out.sort(
+          (a, b) =>
+              d(a) != d(b) ? d(a).compareTo(d(b)) : pos[a]!.compareTo(pos[b]!),
+        );
       case 'name':
         out.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
       default:
         // Favourites first, otherwise the config's order.
-        out.sort((a, b) => fav(a) != fav(b) ? fav(a).compareTo(fav(b)) : pos[a]!.compareTo(pos[b]!));
+        out.sort(
+          (a, b) => fav(a) != fav(b)
+              ? fav(a).compareTo(fav(b))
+              : pos[a]!.compareTo(pos[b]!),
+        );
     }
     return out;
   }
@@ -145,58 +170,88 @@ class _Toolbar extends StatelessWidget {
     final st = s.settings;
     final m = Mimo.of(context);
     final cs = Theme.of(context).colorScheme;
-    final sorts = {'default': tr('默认顺序'), 'delay': tr('按延迟'), 'name': tr('按名称')};
-    return Row(children: [
-      Expanded(
-        child: PrismBridge(
-          child: prism.SearchField(
-            hintText: tr('搜索节点'),
-            onChanged: onQuery,
+    final sorts = {
+      'default': tr('默认顺序'),
+      'delay': tr('按延迟'),
+      'name': tr('按名称'),
+    };
+    return Row(
+      children: [
+        Expanded(
+          child: PrismBridge(
+            child: GlassSurface(
+              radius: 16,
+              blur: 18,
+              padding: const EdgeInsets.symmetric(horizontal: 2),
+              child: prism.SearchField(
+                hintText: tr('搜索节点'),
+                onChanged: onQuery,
+              ),
+            ),
           ),
         ),
-      ),
-      const SizedBox(width: 6),
-      // Kept Material: prism's PopupAnchor opens a press-and-drag menu whose
-      // route sits above PrismBridge, so the prism theme would not reach it.
-      PrismMenuButton(
-        tooltip: tr('排序和筛选'),
-        icon: Icon(
-          Icons.filter_list_rounded,
-          color: st.proxySort != 'default' || st.proxyHideTimeout || st.proxyShowHidden ? cs.primary : m.muted,
-        ),
-        items: () {
-          void pick(String v) {
-            switch (v) {
-              case 'timeout':
-                st.proxyHideTimeout = !st.proxyHideTimeout;
-              case 'hidden':
-                st.proxyShowHidden = !st.proxyShowHidden;
-              default:
-                st.proxySort = v;
-            }
-            s.displayChanged();
-          }
+        const SizedBox(width: 8),
+        SizedBox.square(
+          dimension: 44,
+          child: GlassSurface(
+            radius: 22,
+            blur: 18,
+            // Kept Material: prism's PopupAnchor opens a press-and-drag menu whose
+            // route sits above PrismBridge, so the prism theme would not reach it.
+            child: Center(
+              child: PrismMenuButton(
+                tooltip: tr('排序和筛选'),
+                icon: Icon(
+                  Icons.filter_list_rounded,
+                  size: 20,
+                  color:
+                      st.proxySort != 'default' ||
+                          st.proxyHideTimeout ||
+                          st.proxyShowHidden
+                      ? cs.primary
+                      : m.muted,
+                ),
+                items: () {
+                  void pick(String v) {
+                    switch (v) {
+                      case 'timeout':
+                        st.proxyHideTimeout = !st.proxyHideTimeout;
+                      case 'hidden':
+                        st.proxyShowHidden = !st.proxyShowHidden;
+                      default:
+                        st.proxySort = v;
+                    }
+                    s.displayChanged();
+                  }
 
-          return [
-            for (final e in sorts.entries)
-              prism.PopupMenuItem(label: e.value, checked: st.proxySort == e.key, onPressed: () => pick(e.key)),
-            prism.PopupMenuItem(
-              label: tr('不显示超时的节点'),
-              section: prism.PopupMenuSection(),
-              keepsOpen: true,
-              checked: st.proxyHideTimeout,
-              onPressed: () => pick('timeout'),
+                  return [
+                    for (final e in sorts.entries)
+                      prism.PopupMenuItem(
+                        label: e.value,
+                        checked: st.proxySort == e.key,
+                        onPressed: () => pick(e.key),
+                      ),
+                    prism.PopupMenuItem(
+                      label: tr('不显示超时的节点'),
+                      section: prism.PopupMenuSection(),
+                      keepsOpen: true,
+                      checked: st.proxyHideTimeout,
+                      onPressed: () => pick('timeout'),
+                    ),
+                    prism.PopupMenuItem(
+                      label: tr('显示已隐藏的节点'),
+                      keepsOpen: true,
+                      checked: st.proxyShowHidden,
+                      onPressed: () => pick('hidden'),
+                    ),
+                  ];
+                },
+              ),
             ),
-            prism.PopupMenuItem(
-              label: tr('显示已隐藏的节点'),
-              keepsOpen: true,
-              checked: st.proxyShowHidden,
-              onPressed: () => pick('hidden'),
-            ),
-          ];
-        },
-      ),
-    ]);
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -241,15 +296,9 @@ class _GroupCard extends StatelessWidget {
     final t = Theme.of(context);
     final m = Mimo.of(context);
     final testing = s.testing.contains(g.name);
-    return Container(
-      decoration: BoxDecoration(
-        color: m.panel,
-        borderRadius: BorderRadius.circular(kRadius),
-        border: Border.all(color: m.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Material(
-        type: MaterialType.transparency,
+    return PrismBridge(
+      child: prism.Card(
+        padding: EdgeInsets.zero,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -461,13 +510,18 @@ class _MemberTile extends StatelessWidget {
                         children: [
                           if (stale)
                             Tag(tr('已移除'), color: mm.muted)
-                          else if (node == null && !isGroup && !builtinOutbounds.contains(m))
+                          else if (node == null &&
+                              !isGroup &&
+                              !builtinOutbounds.contains(m))
                             Tag(tr('动态'), color: cs.secondary)
                           else
                             Text(
                               isGroup
                                   ? tr('策略组')
-                                  : (node?.type ?? (builtinOutbounds.contains(m) ? tr('内置') : '')),
+                                  : (node?.type ??
+                                        (builtinOutbounds.contains(m)
+                                            ? tr('内置')
+                                            : '')),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(fontSize: 11, color: mm.muted),

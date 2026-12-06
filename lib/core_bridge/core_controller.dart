@@ -31,8 +31,11 @@ class StartRequest {
     this.allowBypass = false,
     this.bypassLan = false,
     this.httpProxyPort = 0,
+    this.congestion = 'cubic',
+    this.traceId,
   });
   final int mtu;
+  final String congestion;
   final bool ipv6;
 
   /// Android VPN options (设置 → VPN): apps may bind around the VPN; private
@@ -42,6 +45,10 @@ class StartRequest {
   final String configYaml;
   final AppMode appMode;
   final List<String> apps;
+
+  /// Diagnostics correlation id for the connect timing trace (never part of
+  /// the config or a behavior decision).
+  final String? traceId;
 }
 
 class InstalledApp {
@@ -65,7 +72,8 @@ abstract class CoreController {
   /// Returns false when the user declined the VPN permission.
   Future<bool> start(StartRequest req);
 
-  Future<void> stop();
+  /// [traceId] only labels the diagnostics timing trace.
+  Future<void> stop({String? traceId});
 
   /// Checks a config with the real mihomo parser (SPEC §3.9 ⑧). Error text or null.
   Future<String?> validate(String configYaml);

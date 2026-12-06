@@ -138,7 +138,7 @@ void main() {
 
     final profile = await (db.select(db.profiles)..where((p) => p.id.equals(id))).getSingle();
     expect(profile.sourceFormat, 'singbox_json');
-    expect(profile.ruleSource, 'template:bypass_cn');
+    expect(profile.ruleSource, 'template:map');
 
     final gen = generateConfig(await repo.buildGenInput(id));
     expect(gen.ok, isTrue, reason: gen.errors.join('\n'));

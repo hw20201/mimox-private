@@ -406,7 +406,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
             Padding(
               padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
               child: Text(
-                tr('订阅会直接导入：确认后下载，出现在「订阅」里'),
+                tr('确认后下载节点，使用应用内置规则和 DNS'),
                 style: TextStyle(color: m.muted, fontSize: 12),
               ),
             ),

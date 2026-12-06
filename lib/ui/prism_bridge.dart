@@ -5,6 +5,36 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'theme.dart';
 
+/// The prism scheme for the current page, built from the same tokens as the
+/// Material one instead of a seed colour.
+prism.ColorScheme prismSchemeOf(BuildContext context) {
+  final m = Mimo.of(context);
+  final base = Theme.of(context).colorScheme;
+  return prism.ColorScheme(
+    brightness: m.dark ? Brightness.dark : Brightness.light,
+    primary: base.primary,
+    onPrimary: base.onPrimary,
+    primaryContainer: base.primaryContainer,
+    onPrimaryContainer: base.onPrimaryContainer,
+    secondary: base.secondary,
+    onSecondary: base.onSecondary,
+    secondaryContainer: base.secondaryContainer,
+    onSecondaryContainer: base.onSecondaryContainer,
+    error: m.bad,
+    onError: Colors.white,
+    surface: m.panel,
+    onSurface: base.onSurface,
+    onSurfaceVariant: m.muted,
+    surfaceContainerLowest: base.surfaceContainerLowest,
+    surfaceContainerLow: m.panel,
+    surfaceContainer: m.panel,
+    surfaceContainerHigh: m.panelHigh,
+    surfaceContainerHighest: base.surfaceContainerHighest,
+    outline: m.muted,
+    outlineVariant: m.border,
+  );
+}
+
 /// Bridges MimoX's Material world into prism_ui while the UI migrates page by
 /// page: everything below gets prism's own theme, view scope and glass switch,
 /// so prism widgets can live inside the existing [MaterialApp].
@@ -19,36 +49,12 @@ class PrismBridge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final m = Mimo.of(context);
     final material = Theme.of(context);
-    final base = material.colorScheme;
     final size = MediaQuery.sizeOf(context);
     // prism measures its rows from the text scale; PrismApp normally provides
     // this, and without PrismApp we are the ones who must.
     final factor = MediaQuery.textScalerOf(context).scale(10) / 10;
-    final scheme = prism.ColorScheme(
-      brightness: m.dark ? Brightness.dark : Brightness.light,
-      primary: base.primary,
-      onPrimary: base.onPrimary,
-      primaryContainer: base.primaryContainer,
-      onPrimaryContainer: base.onPrimaryContainer,
-      secondary: base.secondary,
-      onSecondary: base.onSecondary,
-      secondaryContainer: base.secondaryContainer,
-      onSecondaryContainer: base.onSecondaryContainer,
-      error: m.bad,
-      onError: Colors.white,
-      surface: m.panel,
-      onSurface: base.onSurface,
-      onSurfaceVariant: m.muted,
-      surfaceContainerLowest: base.surfaceContainerLowest,
-      surfaceContainerLow: m.panel,
-      surfaceContainer: m.panel,
-      surfaceContainerHigh: m.panelHigh,
-      surfaceContainerHighest: base.surfaceContainerHighest,
-      outline: m.muted,
-      outlineVariant: m.border,
-    );
+    final scheme = prismSchemeOf(context);
     return prism.Theme(
       data: prism.ThemeData(
         colorScheme: scheme,

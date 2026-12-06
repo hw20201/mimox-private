@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
@@ -10,10 +11,10 @@ import 'package:mimox/domain/clash_profile.dart';
 import 'package:mimox/domain/generator.dart';
 import 'package:mimox/domain/share_link.dart';
 
-/// A typical airport config: nested groups, region groups using `filter`,
+/// A full local config: nested groups, region groups using `filter`,
 /// built-in-only groups, a rule aimed at a node, MATCH pointing at a group
 /// that only follows the main one.
-const airport = '''
+const localConfig = '''
 proxies:
   - {name: 香港 01, type: trojan, server: hk1.air.example, port: 443, password: p}
   - {name: 香港 02, type: trojan, server: hk2.air.example, port: 443, password: p}
@@ -39,8 +40,8 @@ rules:
   - MATCH,漏网之鱼
 ''';
 
-/// The same airport later: 流媒体 gone, 游戏 added.
-const airportV2 = '''
+/// The same local config later: 流媒体 gone, 游戏 added.
+const localConfigV2 = '''
 proxies:
   - {name: 香港 01, type: trojan, server: hk1.air.example, port: 443, password: p}
   - {name: 日本 01, type: trojan, server: jp1.air.example, port: 443, password: p}
@@ -75,8 +76,7 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('mimox-borrow-');
     repo = ProfileRepo(db, tmp);
     lib = await repo.libraryId();
-    sub = await repo.createSubscription(url: 'https://air.example/sub', name: '机场');
-    await repo.applySubscriptionContent(sub, const FetchResult(body: airport));
+    sub = await repo.createLocalProfile('本地完整配置', localConfig);
   });
   tearDown(() async {
     await db.close();
@@ -124,7 +124,7 @@ void main() {
     expect(groupsOf(await gen()).keys, contains('流媒体'));
   });
 
-  test('a single self-built node gets the airport rules, with no airport node anywhere', () async {
+  test('a single self-built node gets the local rules, with no lender node anywhere', () async {
     await repo.addToLibrary([parseShareLink(mine)]);
     await repo.setRuleSource(lib, 'borrow:$sub');
     final r = await gen();
@@ -153,7 +153,7 @@ void main() {
       'MATCH,漏网之鱼',
     ]);
     expect((y['rule-providers'] as Map).keys, ['ads']);
-    expect(r.warnings.map((w) => w.message).join('\n'), allOf(contains('香港节点'), contains('借用自「机场」')));
+    expect(r.warnings.map((w) => w.message).join('\n'), allOf(contains('香港节点'), contains('借用自「本地完整配置」')));
   });
 
   test('pick mode and user_set survive a lender update; new/removed groups are reported', () async {
@@ -163,7 +163,7 @@ void main() {
     await repo.setBorrowEntry(lib, 'OpenAI', BorrowMode.pick, nodeIds: [ids[1]]);
     expect(groupsOf(await gen())['OpenAI']!['proxies'], ['自建二号']);
 
-    final report = await repo.applySubscriptionContent(sub, const FetchResult(body: airportV2));
+    final report = await repo.saveLocalYaml(sub, localConfigV2);
     report.borrowerChanges.addAll(await repo.syncBorrowers(sub));
     expect(report.borrowerChanges.join('\n'), allOf(contains('新增组：游戏'), contains('删除组：流媒体')));
 
@@ -201,22 +201,38 @@ void main() {
     await repo.addToLibrary([parseShareLink(mine)]);
     await repo.setRuleSource(lib, 'borrow:$sub');
     final before = (await gen()).yaml;
-    await expectLater(repo.applySubscriptionContent(sub, const FetchResult(body: 'not: [a valid')), throwsA(anything));
+    await expectLater(repo.saveLocalYaml(sub, 'not: [a valid'), throwsA(anything));
     expect((await gen()).yaml, before);
   });
 
-  test('only full Clash subscriptions can lend; full subscriptions cannot borrow', () async {
+  test('only full local YAML can lend; every subscription keeps the map rules', () async {
+    final full = await repo.createSubscription(url: 'https://air.example/sub');
+    await repo.applySubscriptionContent(full, const FetchResult(body: localConfig));
     final b64 = await repo.createSubscription(url: 'https://b64.example/sub');
     await repo.applySubscriptionContent(b64, const FetchResult(body: mine));
+    await expectLater(repo.setRuleSource(lib, 'borrow:$full'), throwsStateError);
     await expectLater(repo.setRuleSource(lib, 'borrow:$b64'), throwsStateError);
     await expectLater(repo.setRuleSource(sub, 'borrow:$sub'), throwsStateError);
-    await repo.setRuleSource(b64, 'borrow:$sub');
-    final r = generateConfig(await repo.buildGenInput(b64));
-    expect(r.errors, isEmpty);
-    // The Base64 subscription keeps its borrowed rules across its own update.
+    for (final id in [full, b64]) {
+      await expectLater(repo.setRuleSource(id, 'borrow:$sub'), throwsStateError);
+      await expectLater(repo.setRuleSource(id, 'template:bypass_cn'), throwsStateError);
+      final r = generateConfig(await repo.buildGenInput(id));
+      expect(r.errors, isEmpty, reason: '${r.errors}');
+      final y = tryLoadYamlMap(r.yaml!)!;
+      expect(groupsOf(r).keys, ['节点选择']);
+      expect(y['rules'], isNot(contains('DOMAIN-SUFFIX,netflix.com,流媒体')));
+      expect((y['rules'] as List).last, 'MATCH,节点选择');
+      final p = await (db.select(db.profiles)..where((x) => x.id.equals(id))).getSingle();
+      expect(p.ruleSource, 'template:map');
+    }
+
     await repo.applySubscriptionContent(b64, const FetchResult(body: '$mine\n$mine2'));
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(b64))).getSingle();
-    expect(p.ruleSource, 'borrow:$sub');
+    expect(p.ruleSource, 'template:map');
+    final updated = generateConfig(await repo.buildGenInput(b64));
+    expect(updated.errors, isEmpty, reason: '${updated.errors}');
+    expect(groupsOf(updated).keys, ['节点选择']);
+    expect((tryLoadYamlMap(updated.yaml!)!['rules'] as List).last, 'MATCH,节点选择');
   });
 
   final core = File('build/core/mimox-core.exe');

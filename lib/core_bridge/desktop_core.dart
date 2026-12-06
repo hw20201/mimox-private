@@ -122,7 +122,7 @@ class DesktopCore extends CoreController {
   }
 
   @override
-  Future<void> stop() async {
+  Future<void> stop({String? traceId}) async {
     final p = _proc;
     if (p == null) return;
     _emit(const CoreStatus(CoreState.stopping));

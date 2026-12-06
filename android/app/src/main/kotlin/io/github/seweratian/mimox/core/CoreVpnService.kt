@@ -64,6 +64,8 @@ class CoreVpnService : VpnService() {
         val replyTo = msg.replyTo ?: return
         val callIn = msg.data.getString(CoreProtocol.KEY_IN)
         val callOut = msg.data.getString(CoreProtocol.KEY_OUT)
+        // Capture on main before queueing: worker may run after a newer user intent.
+        val requestGeneration = prepareGeneration
         worker.execute {
             val candidate = if (callIn != null && what != CoreProtocol.MSG_CALL) java.io.File(callIn) else CoreProtocol.candidateFile(this)
             val error = try {
@@ -80,7 +82,7 @@ class CoreVpnService : VpnService() {
                                 NativeCore.nativeCall(callIn, callOut)
                             }
                         CoreProtocol.MSG_RPC ->
-                            if (callIn == null || callOut == null) "bad rpc" else rpcCall(callIn, callOut)
+                            if (callIn == null || callOut == null) "bad rpc" else rpcCall(callIn, callOut, requestGeneration)
                         CoreProtocol.MSG_VALIDATE ->
                             if (concordAvailable()) {
                                 ConcordHost.start(this)
@@ -122,8 +124,11 @@ class CoreVpnService : VpnService() {
     }
 
     private var mtu = MTU
-    private var state = State.IDLE
+    private var congestion = "cubic"
+    @Volatile private var state = State.IDLE
     private var runSeq = 0
+    /** Main writes intent generations; worker reads them only to reject stale preparation. */
+    @Volatile private var prepareGeneration = 0L
     private var lastError: String? = null
     private var secret: String = ""
 
@@ -196,9 +201,11 @@ class CoreVpnService : VpnService() {
             CoreProtocol.ACTION_START -> {
                 // Must enter the foreground quickly after startForegroundService().
                 enterForeground()
+                val trace = intent.getStringExtra(CoreProtocol.EXTRA_TRACE)
+                Timing.mark(trace, "svc.start.intent")
                 val o = Options.from(intent)
                 o.save(this)
-                start(o)
+                start(o, trace)
             }
             CoreProtocol.ACTION_START_LAST -> {
                 enterForeground()
@@ -208,7 +215,7 @@ class CoreVpnService : VpnService() {
                     start(Options.load(this))
                 }
             }
-            CoreProtocol.ACTION_STOP -> stop(null)
+            CoreProtocol.ACTION_STOP -> stop(null, intent.getStringExtra(CoreProtocol.EXTRA_TRACE))
             CoreProtocol.ACTION_NODE_PREV, CoreProtocol.ACTION_NODE_NEXT -> {
                 val delta = if (intent.action == CoreProtocol.ACTION_NODE_NEXT) 1 else -1
                 stepNode(delta)
@@ -284,6 +291,7 @@ class CoreVpnService : VpnService() {
         val mode: AppMode,
         val apps: List<String>,
         val mtu: Int,
+        val congestion: String,
         val ipv6: Boolean,
         val allowBypass: Boolean,
         val bypassLan: Boolean,
@@ -294,6 +302,7 @@ class CoreVpnService : VpnService() {
                 .putString("mode", mode.name)
                 .putStringSet("apps", apps.toSet())
                 .putInt("mtu", mtu)
+                .putString("congestion", congestion)
                 .putBoolean("ipv6", ipv6)
                 .putBoolean("allowBypass", allowBypass)
                 .putBoolean("bypassLan", bypassLan)
@@ -306,6 +315,7 @@ class CoreVpnService : VpnService() {
                 mode = runCatching { AppMode.valueOf(i.getStringExtra(CoreProtocol.EXTRA_APP_MODE) ?: "ALL") }.getOrDefault(AppMode.ALL),
                 apps = i.getStringArrayListExtra(CoreProtocol.EXTRA_APPS) ?: arrayListOf(),
                 mtu = i.getIntExtra(CoreProtocol.EXTRA_MTU, MTU).coerceIn(1280, 9000),
+                congestion = i.getStringExtra(CoreProtocol.EXTRA_CONGESTION) ?: "cubic",
                 ipv6 = i.getBooleanExtra(CoreProtocol.EXTRA_IPV6, true),
                 allowBypass = i.getBooleanExtra(CoreProtocol.EXTRA_ALLOW_BYPASS, false),
                 bypassLan = i.getBooleanExtra(CoreProtocol.EXTRA_BYPASS_LAN, false),
@@ -318,6 +328,7 @@ class CoreVpnService : VpnService() {
                     mode = runCatching { AppMode.valueOf(p.getString("mode", "ALL")!!) }.getOrDefault(AppMode.ALL),
                     apps = p.getStringSet("apps", emptySet())!!.toList(),
                     mtu = p.getInt("mtu", MTU).coerceIn(1280, 9000),
+                    congestion = p.getString("congestion", "cubic")!!,
                     ipv6 = p.getBoolean("ipv6", true),
                     allowBypass = p.getBoolean("allowBypass", false),
                     bypassLan = p.getBoolean("bypassLan", false),
@@ -328,24 +339,30 @@ class CoreVpnService : VpnService() {
     }
 
     /** Starting while running is a full restart: per-app changes need a new TUN. */
-    private fun start(o: Options) {
+    private fun start(o: Options, trace: String? = null) {
+        ++prepareGeneration
         val seq = ++runSeq
         mtu = o.mtu
+        congestion = o.congestion
         cardNode = null
         activeNode = null
         ticks = 0
         notifiedRunning = false
         setState(State.STARTING)
+        Timing.mark(trace, "svc.starting")
         worker.execute {
+            Timing.mark(trace, "svc.worker.begin")
             if (coreRunning) {
+                Timing.mark(trace, "svc.restart.old-core")
                 stopNativeCore()
                 coreRunning = false
             }
-            val err = runCatching { startCore(o) }.getOrElse { it.message ?: it.toString() }
+            val err = runCatching { startCore(o, trace) }.getOrElse { it.message ?: it.toString() }
             if (err != null) Log.w("MimoXCore", "start failed: $err")
             main.post {
                 if (seq != runSeq) return@post
                 if (err == null) {
+                    Timing.mark(trace, "svc.running")
                     setState(State.RUNNING)
                     registerNetworkCallback()
                     main.removeCallbacks(trafficTick)
@@ -386,40 +403,46 @@ class CoreVpnService : VpnService() {
      * One JSON-RPC exchange with the embedded core: [inPath] holds
      * `{"method": …, "params": {…}}`, [outPath] receives the result or `{"error": …}`.
      */
-    private fun rpcCall(inPath: String, outPath: String): String? = try {
+    private fun rpcCall(inPath: String, outPath: String, requestGeneration: Long): String? = try {
         val request = org.json.JSONObject(java.io.File(inPath).readText())
         val method = request.optString("method")
         if (method.isEmpty()) return "rpc: method is missing"
         val params = request.optJSONObject("params") ?: org.json.JSONObject()
         Log.i("MimoXConcord", "rpcCall: $method")
-        val hostErr = ConcordHost.start(this)
-        if (hostErr != null) hostErr else if (method == "engine.ensure") {
-            // Engine only, no tun: the delay test works before connecting.
-            // The UI hands over the active profile's config; the REST
-            // controller answers with the secret in out.json.
-            val configText = params.optString("config")
-            if (configText.isNotEmpty()) CoreProtocol.configFile(this).writeText(configText)
-            val residentSecret = randomSecret()
-            val err = ConcordHost.ensureEngine(
-                CoreProtocol.homeDir(this),
-                CoreProtocol.configFile(this),
-                residentSecret,
-            )
-            if (err != null) err else {
-                java.io.File(outPath).writeText(
-                    org.json.JSONObject()
-                        .put("ok", true)
-                        .put("host", "127.0.0.1")
-                        .put("port", CoreProtocol.CONCORD_CONTROLLER_PORT)
-                        .put("secret", residentSecret)
-                        .toString(),
-                )
-                null
-            }
-        } else {
-            val result = ConcordHost.call(method, params)
+        if (method == "engine.prepare") {
+            val result = prepareEngine(params, requestGeneration)
             java.io.File(outPath).writeText(result.toString())
             null
+        } else {
+            val hostErr = ConcordHost.start(this)
+            if (hostErr != null) hostErr else if (method == "engine.ensure") {
+                // Engine only, no tun: the delay test works before connecting.
+                // The UI hands over the active profile's config; the REST
+                // controller answers with the secret in out.json.
+                val configText = params.optString("config")
+                if (configText.isNotEmpty()) CoreProtocol.configFile(this).writeText(configText)
+                val residentSecret = randomSecret()
+                val err = ConcordHost.ensureEngine(
+                    CoreProtocol.homeDir(this),
+                    CoreProtocol.configFile(this),
+                    residentSecret,
+                )
+                if (err != null) err else {
+                    java.io.File(outPath).writeText(
+                        org.json.JSONObject()
+                            .put("ok", true)
+                            .put("host", "127.0.0.1")
+                            .put("port", CoreProtocol.CONCORD_CONTROLLER_PORT)
+                            .put("secret", residentSecret)
+                            .toString(),
+                    )
+                    null
+                }
+            } else {
+                val result = ConcordHost.call(method, params)
+                java.io.File(outPath).writeText(result.toString())
+                null
+            }
         }
     } catch (e: Exception) {
         runCatching {
@@ -430,12 +453,37 @@ class CoreVpnService : VpnService() {
         null
     }
 
+    /** Runs on worker; it never changes the saved connect/tile/boot snapshot or VPN state. */
+    private fun prepareEngine(params: org.json.JSONObject, generation: Long): org.json.JSONObject {
+        if (!concordAvailable() || !canPrepare(generation)) {
+            return org.json.JSONObject().put("skipped", true)
+        }
+        val configText = params.opt("config") as? String
+        require(!configText.isNullOrBlank()) { "engine.prepare: config must be a non-empty string" }
+        val hostErr = ConcordHost.start(this)
+        check(hostErr == null) { hostErr ?: "Concord could not start" }
+        val home = CoreProtocol.homeDir(this)
+        val config = java.io.File.createTempFile("mimox-prepare-", ".yaml", home)
+        try {
+            config.writeText(configText)
+            val prepared = ConcordHost.prepare(home, config) { canPrepare(generation) }
+            if (prepared) Log.i("MimoXConcord", "prepare: config applied without starting engine")
+            return org.json.JSONObject().put(if (prepared) "ok" else "skipped", true)
+        } finally {
+            runCatching { config.delete() }
+        }
+    }
+
+    private fun canPrepare(generation: Long): Boolean =
+        generation == prepareGeneration && !coreRunning &&
+            (state == State.IDLE || state == State.ERROR)
+
     /** libconcord.so is optional: builds without it keep running the Go core. */
     private fun concordAvailable(): Boolean =
         java.io.File(applicationInfo.nativeLibraryDir, "libconcord.so").exists()
 
     /** Runs on [worker]. Returns null on success or an error message. */
-    private fun startCore(o: Options): String? {
+    private fun startCore(o: Options, trace: String? = null): String? {
         val mode = o.mode
         val apps = o.apps
         val config = CoreProtocol.configFile(this)
@@ -500,18 +548,23 @@ class CoreVpnService : VpnService() {
             return "none of the apps in the allow list is installed any more: choose the apps again"
         }
 
+        Timing.mark(trace, "svc.establish.begin")
         val pfd: ParcelFileDescriptor = builder.establish()
             ?: return "VPN permission was revoked or another VPN is always-on"
+        Timing.mark(trace, "svc.establish.done")
         val fd = pfd.detachFd() // the core owns it from here on
 
         if (concordAvailable()) {
             // Concord (Rust): the profile drives routing, the adopted descriptor is its tun.
+            Timing.mark(trace, "svc.concord.host.begin")
             val hostErr = ConcordHost.start(this)
+            Timing.mark(trace, "svc.concord.host.done", "err=${hostErr != null}")
             if (hostErr != null) {
                 runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
                 return hostErr
             }
             val handle = ConcordHost.adoptFd(fd) // consumes fd, even on refusal
+            Timing.mark(trace, "svc.concord.adopt.done", "handle=${handle != 0L}")
             if (handle == 0L) return "Concord could not adopt the tun descriptor"
             secret = randomSecret()
             activeSecret = secret
@@ -520,9 +573,11 @@ class CoreVpnService : VpnService() {
                 config,
                 handle,
                 mtu,
+                congestion,
                 o.ipv6,
                 initialDns.split(',').map { it.trim() }.filter { it.isNotEmpty() },
                 secret,
+                trace,
             )
             if (err != null) {
                 runCatching { ConcordHost.shutdown() }
@@ -591,7 +646,9 @@ class CoreVpnService : VpnService() {
         false // uninstalled since the list was saved; skipped
     }
 
-    private fun stop(error: String?) {
+    private fun stop(error: String?, trace: String? = null) {
+        // Even an already-idle disconnect cancels preparation queued before the tap.
+        ++prepareGeneration
         if (state == State.STOPPING) return
         if (state == State.IDLE && error == null) return
         val seq = ++runSeq
@@ -600,16 +657,20 @@ class CoreVpnService : VpnService() {
         activeSecret = ""
         notifiedRunning = false
         setState(State.STOPPING)
+        Timing.mark(trace, "svc.stopping")
         main.removeCallbacks(trafficTick)
         unregisterNetworkCallback()
         worker.execute {
             if (coreRunning) {
+                Timing.mark(trace, "svc.native.stop.begin")
                 stopNativeCore()
+                Timing.mark(trace, "svc.native.stop.done")
                 coreRunning = false
             }
             main.post {
                 if (seq != runSeq) return@post
                 lastError = error
+                Timing.mark(trace, "svc.idle")
                 setState(if (error == null) State.IDLE else State.ERROR)
                 if (cardMode != CoreProtocol.CARD_MODE_PLAIN) {
                     // Both native control card and media card stay on screen
@@ -661,6 +722,7 @@ class CoreVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        ++prepareGeneration
         showingNotification = false
         activeSecret = ""
         activeNode = null

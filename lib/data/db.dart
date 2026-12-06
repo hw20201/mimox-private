@@ -36,7 +36,7 @@ class Profiles extends Table {
   IntColumn get soloNode => integer().nullable()();
 }
 
-/// source: 'subscription' | 'user'; engine: 'auto' | 'auto:xray' | 'mihomo' | 'xray'
+/// source: 'subscription' | 'user' | 'retired_subscription'; engine: 'auto' | 'auto:xray' | 'mihomo' | 'xray'
 class Nodes extends Table {
   IntColumn get id => integer().autoIncrement()();
   IntColumn get ownerProfile => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();

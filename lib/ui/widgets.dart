@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -220,30 +221,48 @@ class PowerOrb extends StatefulWidget {
 
 class _PowerOrbState extends State<PowerOrb>
     with SingleTickerProviderStateMixin {
-  late final _spin = AnimationController(
+  bool _down = false;
+
+  /// Drives one frost run; the run's tween and curve are set per direction.
+  late final AnimationController _frost = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 2400),
+    duration: const Duration(milliseconds: 380),
   );
+
+  /// The frost amount last put on screen (0 clear lens … 1 frosted). A new
+  /// run starts from it, so a reversal mid-flight carries on from what the
+  /// eye already sees instead of re-reading the controller on the other
+  /// curve, which would jump.
+  late double _shown = widget.on ? 1 : 0;
+  late Tween<double> _tween = Tween<double>(begin: _shown, end: _shown);
+  Curve _curve = Curves.linear;
+
+  /// The frost amount of the current run.
+  double get _t => _tween.transform(_curve.transform(_frost.value));
 
   @override
   void initState() {
     super.initState();
-    if (widget.busy) _spin.repeat();
+    _frost.addListener(() => _shown = _t);
   }
 
   @override
   void didUpdateWidget(covariant PowerOrb old) {
     super.didUpdateWidget(old);
-    if (widget.busy && !_spin.isAnimating) {
-      _spin.repeat();
-    } else if (!widget.busy && _spin.isAnimating) {
-      _spin.stop();
-    }
+    if (widget.on == old.on) return;
+    final on = widget.on;
+    _tween = Tween<double>(begin: _shown, end: on ? 1 : 0);
+    // Frosting in is quick and eased out: the press should answer at once.
+    // Clearing keeps a flat, even rate for longer: an eased-out curve spends
+    // most of the visible change in its middle and reads as a snap.
+    _curve = on ? Curves.easeOutCubic : Curves.linear;
+    _frost.duration = Duration(milliseconds: on ? 380 : 800);
+    _frost.forward(from: 0);
   }
 
   @override
   void dispose() {
-    _spin.dispose();
+    _frost.dispose();
     super.dispose();
   }
 
@@ -252,41 +271,18 @@ class _PowerOrbState extends State<PowerOrb>
     final m = Mimo.of(context);
     final s = widget.size;
     final accent = Theme.of(context).colorScheme.primary;
-    final disc = AnimatedContainer(
-      curve: Curves.easeOutCubic,
-      duration: const Duration(milliseconds: 350),
-      width: s * 0.7,
-      height: s * 0.7,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: widget.on || !widget.glass ? (widget.on ? accent : m.panelHigh) : null,
-        gradient: widget.on || !widget.glass
-            ? null
-            : LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: [
-                  Colors.white.withValues(alpha: 0.16),
-                  Colors.white.withValues(alpha: 0.03),
-                ],
-              ),
-        border: widget.on
-            ? null
-            : Border.all(
-                color: widget.glass ? Colors.white.withValues(alpha: 0.22) : m.border,
-                width: 1.5,
-              ),
-      ),
-      child: Material(
-        type: MaterialType.transparency,
-        shape: const CircleBorder(),
-        clipBehavior: Clip.antiAlias,
+    final core = Material(
+      type: MaterialType.transparency,
+      shape: const CircleBorder(),
+      clipBehavior: Clip.antiAlias,
+      child: Listener(
+        onPointerDown: (_) => setState(() => _down = true),
+        onPointerUp: (_) => setState(() => _down = false),
+        onPointerCancel: (_) => setState(() => _down = false),
         child: prism.PressRegion(
           onTap: widget.onTap,
           shape: const CircleBorder(),
-          overlay: widget.onTap == null
-              ? null
-              : prism.PressRegion.pressOverlay,
+          overlay: widget.onTap == null ? null : prism.PressRegion.pressOverlay,
           child: Icon(
             Icons.power_settings_new_rounded,
             size: s * 0.3,
@@ -297,67 +293,107 @@ class _PowerOrbState extends State<PowerOrb>
         ),
       ),
     );
+    final Widget disc;
+    if (widget.glass) {
+      // A clear lens while off: pressing start frosts it over, and the
+      // accent glow swells with the frosting.
+      final d = s * 0.7;
+      // The blur thins faster than the tint, so the glass sharpens early and
+      // the last of the colour leaves gently.
+      disc = AnimatedBuilder(
+        animation: _frost,
+        builder: (context, _) {
+          final t = _t;
+          return Container(
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              boxShadow: t <= 0.001
+                  ? const []
+                  : [
+                      BoxShadow(
+                        color: accent.withValues(
+                          alpha: (_down ? 0.55 : 0.4) * t,
+                        ),
+                        blurRadius: (_down ? 36 : 28) * t,
+                        spreadRadius: (_down ? 6 : 2) * t,
+                      ),
+                    ],
+            ),
+            child: SizedBox.square(
+              dimension: d,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned.fill(
+                    child: prism.LiquidGlass(
+                      style: prism.LiquidGlassStyle.lens(
+                        prismSchemeOf(context),
+                      ),
+                      borderRadius: BorderRadius.circular(d),
+                      pressed: _down,
+                    ),
+                  ),
+                  if (t > 0.001)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ClipOval(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(
+                              sigmaX: 18 * t * t,
+                              sigmaY: 18 * t * t,
+                            ),
+                            child: ColoredBox(
+                              key: const ValueKey('orb-frost'),
+                              color: accent.withValues(alpha: 0.42 * t),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  core,
+                ],
+              ),
+            ),
+          );
+        },
+      );
+    } else {
+      disc = AnimatedContainer(
+        curve: Curves.easeOutCubic,
+        duration: const Duration(milliseconds: 350),
+        width: s * 0.7,
+        height: s * 0.7,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: widget.on ? accent : m.panelHigh,
+          border: widget.on
+              ? null
+              : Border.all(color: m.border, width: 1.5),
+          boxShadow: widget.on
+              ? [
+                  BoxShadow(
+                    color: accent.withValues(alpha: _down ? 0.55 : 0.35),
+                    blurRadius: _down ? 34 : 24,
+                    spreadRadius: _down ? 4 : 1,
+                  ),
+                ]
+              : null,
+        ),
+        child: core,
+      );
+    }
     return SizedBox.square(
       dimension: s,
-      child: AnimatedBuilder(
-        animation: _spin,
-        builder: (context, child) => CustomPaint(
-          painter: _OrbRing(
-            t: _spin.value,
-            busy: widget.busy,
-            m: m,
-            accent: accent,
-          ),
-          child: child,
+      child: Center(
+        child: AnimatedScale(
+          scale: _down ? 0.94 : 1,
+          duration: const Duration(milliseconds: 160),
+          curve: Curves.easeOut,
+          child: disc,
         ),
-        child: Center(child: disc),
       ),
     );
   }
-}
-
-class _OrbRing extends CustomPainter {
-  _OrbRing({
-    required this.t,
-    required this.busy,
-    required this.m,
-    required this.accent,
-  });
-  final double t;
-  final bool busy;
-  final Mimo m;
-  final Color accent;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = size.center(Offset.zero);
-    final r = size.width / 2 - 3;
-    canvas.drawCircle(
-      c,
-      r,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1
-        ..color = m.border,
-    );
-    if (!busy) return;
-    final rect = Rect.fromCircle(center: c, radius: r);
-    canvas.drawArc(
-      rect,
-      t * 2 * math.pi,
-      1.6,
-      false,
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.5
-        ..strokeCap = StrokeCap.round
-        ..color = accent,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _OrbRing old) =>
-      old.t != t || old.busy != busy || old.m != m || old.accent != accent;
 }
 
 /// Smooth upload / download area chart (F-MON-1).
@@ -538,10 +574,7 @@ class PageHeader extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    title,
-                    style: prism.AppTextStyle.pageTitle.of(context),
-                  ),
+                  Text(title, style: prism.AppTextStyle.pageTitle.of(context)),
                   if (subtitle != null) ...[
                     const SizedBox(height: 2),
                     Text(
@@ -630,7 +663,9 @@ IpFamily? nodeIpFamily(Node n) {
   final server = spec['server'];
   if (server is! String) return raw;
   final resolved = HostResolver.instance.resolve(server);
-  return resolved != null && resolved.family != IpFamily.domain ? resolved.family : raw;
+  return resolved != null && resolved.family != IpFamily.domain
+      ? resolved.family
+      : raw;
 }
 
 /// The small labels after a node's name: IP family, and the core that runs

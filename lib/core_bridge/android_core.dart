@@ -35,16 +35,19 @@ class AndroidCore extends CoreController {
       'appMode': req.appMode.name.toUpperCase(),
       'apps': req.apps,
       'mtu': req.mtu,
+      'congestion': req.congestion,
       'ipv6': req.ipv6,
       'allowBypass': req.allowBypass,
       'bypassLan': req.bypassLan,
       'httpPort': req.httpProxyPort,
+      if (req.traceId != null) 'trace': req.traceId,
     });
     return ok ?? false;
   }
 
   @override
-  Future<void> stop() => _method.invokeMethod('stop');
+  Future<void> stop({String? traceId}) =>
+      _method.invokeMethod('stop', {'trace': ?traceId});
 
   @override
   Future<String?> validate(String configYaml) =>

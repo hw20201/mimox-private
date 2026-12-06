@@ -16,6 +16,7 @@ import '../../domain/geo_region.dart';
 import '../../domain/mmdb.dart';
 import '../../l10n/l10n.dart';
 import '../common.dart';
+import '../glass.dart';
 import '../shell.dart';
 import '../prism_bridge.dart';
 import '../theme.dart';
@@ -228,7 +229,8 @@ class _EarthPageState extends ConsumerState<EarthPage> {
   }
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, c) => _build(context, c.biggest));
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, c) => _build(context, c.biggest));
 
   Widget _build(BuildContext context, Size page) {
     final s = ref.watch(appStateProvider);
@@ -271,7 +273,10 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     final stackedRoomy = size.width >= 520;
     final stackedStats = !stackedRoomy || size.height >= 760;
     final topH = 72.0 + (stackedStats ? 96 : 0);
-    final stackedD = math.min(page.width - 32, page.height - topH - _fullPanelH);
+    final stackedD = math.min(
+      page.width - 32,
+      page.height - topH - _fullPanelH,
+    );
     final sideD = math.min(page.width - panelWidth, page.height);
     if (!page.isEmpty && page.width - panelWidth >= 200) {
       _roomWide = _roomWide ? sideD > stackedD * 0.9 : sideD > stackedD * 1.15;
@@ -296,7 +301,9 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     _tight = _tight ? withStrip < globeMin + 24 : withStrip < globeMin;
     final stats = (!roomy || size.height >= 760) && !_tight;
     if (!wide && _density != _Density.mini) {
-      SchedulerBinding.instance.addPostFrameCallback((_) => mounted ? _measurePanel() : null);
+      SchedulerBinding.instance.addPostFrameCallback(
+        (_) => mounted ? _measurePanel() : null,
+      );
     }
     // Same globe in both layouts (GlobalKey): turning the phone keeps it and
     // glides it to its new place.
@@ -361,7 +368,12 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                             ? null
                             : () => _openRegion(
                                 s,
-                                regions.firstWhere((r) => selRegion != null && r.id == selRegion.code, orElse: () => regions.first),
+                                regions.firstWhere(
+                                  (r) =>
+                                      selRegion != null &&
+                                      r.id == selRegion.code,
+                                  orElse: () => regions.first,
+                                ),
                               ),
                       ),
                       from: const Offset(0, 16),
@@ -438,20 +450,25 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                         child: FadeTransition(opacity: a, child: c),
                       ),
                       child: stats
-                            ? Padding(
-                                key: const ValueKey('stats'),
-                                padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                                child: Center(
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(maxWidth: 640),
-                                    child: panel(
-                                      _StatsStrip(s: s),
-                                      from: const Offset(0, -16),
-                                    ),
+                          ? Padding(
+                              key: const ValueKey('stats'),
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                              child: Center(
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxWidth: 640,
+                                  ),
+                                  child: panel(
+                                    _StatsStrip(s: s),
+                                    from: const Offset(0, -16),
                                   ),
                                 ),
-                              )
-                            : const SizedBox(key: ValueKey('no-stats'), width: double.infinity),
+                              ),
+                            )
+                          : const SizedBox(
+                              key: ValueKey('no-stats'),
+                              width: double.infinity,
+                            ),
                     ),
                     Expanded(
                       child: LayoutBuilder(
@@ -473,20 +490,27 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                       KeyedSubtree(
                         key: _panelKey,
                         child: roomy
-                          ? Padding(
-                              padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.paddingOf(context).bottom),
-                              child: Center(
-                                child: ConstrainedBox(
-                                  constraints: const BoxConstraints(maxWidth: 580),
-                                  child: _BottomPanel(
-                                    s: s,
-                                    floating: true,
-                                    dense: dense,
+                            ? Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  16,
+                                  0,
+                                  16,
+                                  16 + MediaQuery.paddingOf(context).bottom,
+                                ),
+                                child: Center(
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 580,
+                                    ),
+                                    child: _BottomPanel(
+                                      s: s,
+                                      floating: true,
+                                      dense: dense,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            )
-                          : _BottomPanel(s: s, dense: dense),
+                              )
+                            : _BottomPanel(s: s, dense: dense),
                       ),
                     ),
                   ],
@@ -582,7 +606,9 @@ class _TopBar extends StatelessWidget {
           ),
         ),
         prism.PressRegion(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(10),
+          ),
           overlay: prism.PressRegion.pressOverlay,
           onTap: () => showProfilePicker(context),
           child: Padding(
@@ -645,14 +671,14 @@ class _BottomPanel extends StatelessWidget {
         dense ? 14 : 18,
         dense ? 12 : 16,
         dense ? 14 : 18,
-        (dense ? 10 : 14) + bottom,
+        (dense ? 18 : 26) + bottom,
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           // One thing to press, in the middle.
-          _Orb(s: s, size: dense ? 56 : 72, glass: true),
-          SizedBox(height: dense ? 10 : 14),
+          _Orb(s: s, size: dense ? 112 : 144, glass: true),
+          SizedBox(height: dense ? 12 : 16),
           _EarthMode(s: s, dense: dense),
         ],
       ),
@@ -825,7 +851,10 @@ class _SidePanel extends StatelessWidget {
                       ),
                       const SizedBox(height: 10),
                       _EarthMode(s: s),
-                      if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
+                      if (TunService.supported) ...[
+                        const SizedBox(height: 10),
+                        TakeoverModes(s: s),
+                      ],
                     ],
                   )
                 : Column(
@@ -835,7 +864,10 @@ class _SidePanel extends StatelessWidget {
                       _CurrentNode(s: s, leaf: leaf),
                       const SizedBox(height: 16),
                       _EarthMode(s: s),
-                      if (TunService.supported) ...[const SizedBox(height: 10), TakeoverModes(s: s)],
+                      if (TunService.supported) ...[
+                        const SizedBox(height: 10),
+                        TakeoverModes(s: s),
+                      ],
                     ],
                   ),
           ),
@@ -952,7 +984,10 @@ class _RegionSheet extends ConsumerWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(r.name, style: prism.AppTextStyle.title3.of(context)),
+                        Text(
+                          r.name,
+                          style: prism.AppTextStyle.title3.of(context),
+                        ),
                         Text(
                           tr('{0} 个节点', [r.nodes.length]),
                           style: prism.AppTextStyle.footnote
@@ -982,18 +1017,29 @@ class _RegionSheet extends ConsumerWidget {
                   return PrismTile(
                     selected: sel,
                     leading: Icon(
-                      sel ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                      sel
+                          ? Icons.radio_button_checked_rounded
+                          : Icons.radio_button_off_rounded,
                       size: 20,
-                      color: sel ? Theme.of(context).colorScheme.primary : m.muted,
+                      color: sel
+                          ? Theme.of(context).colorScheme.primary
+                          : m.muted,
                     ),
-                    title: Text(n, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    title: Text(
+                      n,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                     subtitle: node == null
                         ? null
                         : Row(
                             children: [
                               Text(
                                 node.type,
-                                style: TextStyle(color: m.muted, fontSize: 11.5),
+                                style: TextStyle(
+                                  color: m.muted,
+                                  fontSize: 11.5,
+                                ),
                               ),
                               const SizedBox(width: 6),
                               NodeTags(node),
@@ -1019,7 +1065,8 @@ class _RegionSheet extends ConsumerWidget {
   }
 }
 
-/// Rule / global / direct, as glass pills (docs/M3.2.md R3).
+/// Rule / global / direct, as a frosted track with a lens that springs to
+/// the chosen mode (docs/M3.2.md R3).
 class _EarthMode extends StatelessWidget {
   const _EarthMode({required this.s, this.dense = false});
   final AppState s;
@@ -1027,23 +1074,23 @@ class _EarthMode extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cur = s.settings.runMode;
-    return PrismBridge(
-      child: SizedBox(
-        width: dense ? 232 : 260,
-        child: prism.SegmentedControl<String>(
-          segments: [
-            ('rule', tr('规则')),
-            ('global', tr('全局')),
-            ('direct', tr('直连')),
-          ],
-          value: cur,
-          // The control has no disabled state: while the core is switching,
-          // tapping does nothing instead.
-          onChanged: (id) {
-            if (s.busy || id == cur) return;
-            s.setRunMode(id);
-          },
-        ),
+    return SizedBox(
+      width: dense ? 232 : 260,
+      child: GlassSegments<String>(
+        height: 44,
+        segments: [
+          GlassSegment('rule', tr('规则'), icon: Icons.alt_route_rounded),
+          GlassSegment('global', tr('全局'), icon: Icons.public_rounded),
+          GlassSegment('direct', tr('直连'), icon: Icons.bolt_rounded),
+        ],
+        selected: cur,
+        accent: Theme.of(context).colorScheme.primary,
+        // The control has no disabled state: while the core is switching,
+        // tapping does nothing instead.
+        onChanged: (id) {
+          if (s.busy || id == cur) return;
+          s.setRunMode(id);
+        },
       ),
     );
   }
@@ -1157,7 +1204,12 @@ enum _Density { full, compact, mini }
 /// A sliver of a window: just the switch, the current node and the speed,
 /// centred over space. Grow the window and the globe comes back.
 class _MiniHome extends StatelessWidget {
-  const _MiniHome({required this.s, required this.leaf, required this.region, required this.onNode});
+  const _MiniHome({
+    required this.s,
+    required this.leaf,
+    required this.region,
+    required this.onNode,
+  });
   final AppState s;
   final String? leaf;
   final Region? region;
@@ -1169,7 +1221,9 @@ class _MiniHome extends StatelessWidget {
     final pad = MediaQuery.paddingOf(context);
     return LayoutBuilder(
       builder: (context, c) {
-        final orb = math.min(c.maxWidth * 0.5, c.maxHeight * 0.32).clamp(56.0, 120.0);
+        final orb = math
+            .min(c.maxWidth * 0.5, c.maxHeight * 0.32)
+            .clamp(56.0, 120.0);
         Widget rate(IconData i, Color col, int v) => Flexible(
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1209,19 +1263,31 @@ class _MiniHome extends StatelessWidget {
                       const SizedBox(width: 6),
                       Text(
                         s.running ? tr('已连接') : tr('未连接'),
-                        style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w800),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 12),
-                  Center(child: _Orb(s: s, size: orb)),
+                  Center(
+                    child: _Orb(s: s, size: orb),
+                  ),
                   const SizedBox(height: 12),
                   // The node: tap to pick another in its region.
                   prism.PressRegion(
                     onTap: onNode,
-                    shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: 0.12))),
+                    shape: StadiumBorder(
+                      side: BorderSide(
+                        color: Colors.white.withValues(alpha: 0.12),
+                      ),
+                    ),
                     fill: Colors.white.withValues(alpha: 0.07),
-                    overlay: onNode == null ? null : prism.PressRegion.pressOverlay,
+                    overlay: onNode == null
+                        ? null
+                        : prism.PressRegion.pressOverlay,
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(5, 5, 10, 5),
                       child: Row(
@@ -1233,10 +1299,19 @@ class _MiniHome extends StatelessWidget {
                               leaf ?? (s.running ? '-' : tr('连接后显示')),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600),
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
-                          if (onNode != null) Icon(Icons.unfold_more_rounded, size: 16, color: m.muted),
+                          if (onNode != null)
+                            Icon(
+                              Icons.unfold_more_rounded,
+                              size: 16,
+                              color: m.muted,
+                            ),
                         ],
                       ),
                     ),
@@ -1249,14 +1324,24 @@ class _MiniHome extends StatelessWidget {
                     decoration: BoxDecoration(
                       color: Colors.white.withValues(alpha: 0.07),
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.12),
+                      ),
                     ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
-                        rate(Icons.arrow_upward_rounded, Mimo.cyan, s.traffic.up),
+                        rate(
+                          Icons.arrow_upward_rounded,
+                          Mimo.cyan,
+                          s.traffic.up,
+                        ),
                         const SizedBox(width: 8),
-                        rate(Icons.arrow_downward_rounded, Mimo.violet, s.traffic.down),
+                        rate(
+                          Icons.arrow_downward_rounded,
+                          Mimo.violet,
+                          s.traffic.down,
+                        ),
                       ],
                     ),
                   ),

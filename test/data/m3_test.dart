@@ -28,7 +28,7 @@ class TestCore extends CoreController {
   @override
   Future<bool> start(StartRequest req) async => false;
   @override
-  Future<void> stop() async {}
+  Future<void> stop({String? traceId}) async {}
   @override
   bool get isRunning => false;
   @override
@@ -183,6 +183,9 @@ void main() {
   });
 
   group('override layer in the apply pipeline (SPEC §3.9 ④)', () {
+    setUp(() async {
+      sub = await repo.createLocalProfile('机场A', airport);
+    });
     test('merge adds a group and a rule; managed keys stay app-owned', () async {
       await repo.saveOverride(name: 'AI 分流', kind: OverrideKind.merge, content: '''
 mixed-port: 1234
@@ -257,6 +260,7 @@ function main(config, profileName) {
   });
 
   test('user rules: append lands before MATCH, global rules apply everywhere', () async {
+    sub = await repo.createLocalProfile('完整规则配置', airport);
     await repo.addUserRule(sub, 'DOMAIN,mine.example,DIRECT');
     await repo.addUserRule(null, 'DOMAIN,global.example,节点选择', position: 'prepend');
     final off = await repo.addUserRule(sub, 'DOMAIN,off.example,DIRECT');

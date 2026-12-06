@@ -6,6 +6,7 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,6 +73,7 @@ Future<void> main(List<String> args) async {
     overrides: [appStateProvider.overrideWith((ref) => state)],
     child: const MimoXApp(),
   ));
+  WidgetsBinding.instance.addPostFrameCallback((_) => state.scheduleCorePreparation());
   // The earth page then opens on the real earth: the shader and its textures
   // are decoded while the user is still on the first screen.
   unawaited(Globe.preload());
@@ -124,9 +126,18 @@ class MimoXApp extends ConsumerWidget {
           // The prism theme sits above the navigator, so prism components and
           // dialogs work on every route, not just inside a page's own bridge.
           builder: (context, child) => PrismBridge(
-            child: RepaintBoundary(
-              key: demoBoundary,
-              child: DesktopFrame(child: CompactSwitch(child: child ?? const SizedBox.shrink())),
+            // Real glass: panes bend one capture of what lies behind them
+            // instead of each reading the backdrop on their own.
+            child: prism.LiquidGlassScope(
+              enabled: true,
+              quality: prism.LiquidGlassQuality.standard,
+              child: prism.LiquidGlassHost(
+                enabled: true,
+                child: RepaintBoundary(
+                  key: demoBoundary,
+                  child: DesktopFrame(child: CompactSwitch(child: child ?? const SizedBox.shrink())),
+                ),
+              ),
             ),
           ),
           navigatorKey: demoNavigator,

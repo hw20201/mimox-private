@@ -42,7 +42,7 @@ class _FakeCore extends CoreController {
   }
 
   @override
-  Future<void> stop() async {
+  Future<void> stop({String? traceId}) async {
     stopCalls++;
     emitIdle();
   }

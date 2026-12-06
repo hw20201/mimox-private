@@ -41,6 +41,7 @@ import 'config_applier.dart';
 import 'geodata.dart';
 import 'rule_prefetch.dart';
 import 'settings.dart';
+import 'timing.dart';
 import '../l10n/l10n.dart';
 
 /// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
@@ -81,6 +82,12 @@ class AppState extends ChangeNotifier {
   final ConfigApplier applier;
   final AppSettings settings;
   final Directory dataDir;
+
+  /// Recent connect/stop timing traces, exported with the diagnostics bundle.
+  final TimingLog timing = TimingLog();
+
+  /// The connect/stop trace in flight, if any (diagnostics only).
+  TimingTrace? _trace;
 
   List<Profile> profiles = const [];
   int? libraryId;
@@ -150,6 +157,7 @@ class AppState extends ChangeNotifier {
       await refreshProfiles();
     }
     _statusSub = core.status.listen(_onStatus);
+    settings.addListener(_onSettingsChanged);
     // Windows: say so when the last in-app update did not go through (the
     // old version is running again).
     if (checkUpdateNotice && Platform.isWindows && !demoMode) {
@@ -170,6 +178,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refreshProfiles() async {
+    _invalidatePreparation();
     profiles = await (db.select(db.profiles)..orderBy([(p) => OrderingTerm.asc(p.sortOrder), (p) => OrderingTerm.asc(p.id)])).get();
     active = profiles.where((p) => p.isActive).firstOrNull;
     final solo = active?.kind == 'library' ? active?.soloNode : null;
@@ -178,10 +187,36 @@ class AppState extends ChangeNotifier {
     dataRevision++;
     notifyListeners();
     if (api == null) unawaited(loadOfflineGroups());
+    _scheduleCorePreparation();
+  }
+
+  void _onSettingsChanged() {
+    _offlineConfigDirty = true;
+    _invalidatePreparation();
+    _scheduleCorePreparation();
   }
 
   void _onStatus(CoreStatus s) {
+    _invalidatePreparation();
     status = s;
+    final trace = _trace;
+    if (trace != null) {
+      switch (s.state) {
+        case CoreState.starting:
+          trace.mark('status.starting');
+        case CoreState.stopping:
+          trace.mark('status.stopping');
+        case CoreState.running:
+          trace.mark('status.running');
+        case CoreState.idle:
+          trace.mark('status.idle');
+          trace.mark('button.free');
+          _trace = null;
+        case CoreState.error:
+          trace.mark('status.error');
+          _trace = null;
+      }
+    }
     if (s.state == CoreState.error && s.error != null) lastError = s.error;
     if (s.state == CoreState.running && api == null && !busy) {
       // Started without this UI: the quick settings tile, at boot, or the
@@ -199,12 +234,14 @@ class AppState extends ChangeNotifier {
         if (tunStatus.running || tunStatus.proxify) unawaited(_stopTun());
       }
     }
+    _scheduleCorePreparation();
     notifyListeners();
   }
 
   /// Called by [AppLifecycleListener] when the app enters/leaves background.
   void setUiBackground(bool background) {
     if (uiBackground == background) return;
+    _invalidatePreparation();
     uiBackground = background;
     if (background) {
       _stopLiveStreams();
@@ -217,6 +254,7 @@ class AppState extends ChangeNotifier {
         _startLiveStreams(a);
         unawaited(refreshGroups().catchError((_) {}));
       }
+      _scheduleCorePreparation();
       notifyListeners();
     }
   }
@@ -311,12 +349,87 @@ class AppState extends ChangeNotifier {
     if (core.isRunning) await core.stop();
   }
 
+  Timer? _preparationTimer;
+  var _preparationEnabled = false;
+  var _preparationRevision = 0;
+
+  bool get _canPrepare =>
+      !_disposed &&
+      !demoMode &&
+      core is AndroidCore &&
+      !uiBackground &&
+      !busy &&
+      !core.isRunning &&
+      status.state == CoreState.idle &&
+      testing.isEmpty &&
+      active != null;
+
+  void _invalidatePreparation() {
+    _preparationRevision++;
+    _preparationTimer?.cancel();
+    _preparationTimer = null;
+  }
+
+  /// Called after the first frame, so preparation never delays the launch screen.
+  void scheduleCorePreparation() {
+    _preparationEnabled = true;
+    _scheduleCorePreparation();
+  }
+
+  void _scheduleCorePreparation() {
+    _preparationTimer?.cancel();
+    if (!_preparationEnabled || !_canPrepare) return;
+    _preparationTimer = Timer(const Duration(seconds: 1), () {
+      _preparationTimer = null;
+      unawaited(prepareCore());
+    });
+  }
+
+  /// Serializes preparation runs with each other, never with connect/stop.
+  Future<void> _preparationTail = Future<void>.value();
+
+  Future<void> prepareCore() {
+    final revision = _preparationRevision;
+    final profileId = active?.id;
+    bool current() =>
+        _canPrepare &&
+        revision == _preparationRevision &&
+        active?.id == profileId;
+    // Deliberately not chained on [_guardTail]: a warm-up the user did not ask
+    // for must never delay a connect or stop tap. The native worker serializes
+    // the core calls, and the generation check on both sides drops this request
+    // once a real operation starts.
+    final run = _preparationTail.then((_) async {
+      if (!current()) return;
+      final trace = timing.begin('prepare');
+      try {
+        final built = await applier.build(
+          profileId!,
+          managed: settings.managed,
+        );
+        // Drop expired work before it reaches the core.
+        if (!current() || !built.ok || built.gen?.yaml == null) return;
+        trace.mark('build.done');
+        final result = await core.rpc('engine.prepare', {
+          'config': built.gen!.yaml!,
+        });
+        trace.mark('prepare.done', {'ok': result['ok'] == true});
+      } catch (_) {
+        // Connecting still performs validation and reports actionable failures.
+        trace.mark('prepare.failed');
+      }
+    });
+    _preparationTail = run.catchError((_) {});
+    return run;
+  }
+
   // ---------------------------------------------------------------- run
 
   Future<void> _guardTail = Future<void>.value();
   var _guardDepth = 0;
 
   Future<void> _guard(Future<void> Function() body) {
+    _invalidatePreparation();
     final run = _guardTail.then((_) async {
       _guardDepth++;
       busy = true;
@@ -329,6 +442,7 @@ class AppState extends ChangeNotifier {
       } finally {
         _guardDepth--;
         busy = _guardDepth > 0;
+        _scheduleCorePreparation();
         notifyListeners();
       }
     });
@@ -340,19 +454,23 @@ class AppState extends ChangeNotifier {
   /// when [start] is set, otherwise hot-reloads it if it is running.
   /// Generates and runs the active profile. False when the core refused
   /// it (the previous config keeps running; [lastError] says why).
-  Future<bool> _apply({bool start = false}) async {
+  Future<bool> _apply({bool start = false, TimingTrace? trace}) async {
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
       unawaited(loadOfflineGroups());
       return true;
     }
-    if (start) await prefetchRuleSets(this);
+    if (start) {
+      await prefetchRuleSets(this);
+      trace?.mark('rules.prefetched');
+    }
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
     // service. The program rules apply in both: the process proxy takes
     // over only their programs, the TUN routes their programs by them.
     final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
     final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
+    trace?.mark('platform.prepared');
     final out = await applier.apply(
       p.id,
       managed: settings.managed,
@@ -362,14 +480,18 @@ class AppState extends ChangeNotifier {
                 appMode: settings.appMode,
                 apps: settings.apps,
                 mtu: settings.tunMtu,
+                congestion: settings.tunCongestion,
                 ipv6: settings.ipv6,
                 allowBypass: settings.vpnAllowBypass,
                 bypassLan: settings.vpnBypassLan,
-                httpProxyPort: settings.vpnHttpProxy ? settings.mixedPort : 0,
+                httpProxyPort: settings.vpnHttpProxyPort,
+                traceId: trace?.id,
               )
           : null,
       extraListeners: plan?.listeners ?? const [],
+      trace: trace,
     );
+    trace?.mark('apply.done', {'ok': out.ok});
     lastWarnings = out.warnings;
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
@@ -378,21 +500,33 @@ class AppState extends ChangeNotifier {
     }
     gen = out.gen;
     await _attach();
+    trace?.mark('attach.done');
     // After a start, and after a reload that may have changed the port.
     await _syncSystemProxy();
+    trace?.mark('sysproxy.synced');
     await _syncTun(p.id, plan, tunRules);
+    trace?.mark('tun.synced');
     if (!_autoEngineBusy) unawaited(_checkNodeInUse());
     return true;
   }
 
   Future<void> connect() => _guard(() async {
-        await _apply(start: true);
-        if (core.isRunning) {
-          connectedSince = DateTime.now();
-          // Through the core's own port: GitHub may not be reachable directly.
-          unawaited(updates.checkAfterConnect(settings.mixedPort));
-        } else if (lastError != null) {
-          _notices.add(lastError!);
+        final trace = _trace = timing.begin('connect');
+        trace.mark('tap');
+        try {
+          await _apply(start: true, trace: trace);
+          if (core.isRunning) {
+            connectedSince = DateTime.now();
+            trace.mark('connected');
+            // Through the core's own port: GitHub may not be reachable directly.
+            unawaited(updates.checkAfterConnect(settings.mixedPort));
+          } else if (lastError != null) {
+            _notices.add(lastError!);
+            trace.mark('failed');
+          }
+          trace.mark('button.free');
+        } finally {
+          if (identical(_trace, trace)) _trace = null;
         }
       });
 
@@ -551,16 +685,30 @@ class AppState extends ChangeNotifier {
   DateTime? connectedSince;
 
   Future<void> disconnect() => _guard(() async {
-        // Restore first, so no app is left pointing at a port about to close.
-        if (_sysProxyPort != null) {
-          await core.setSystemProxy(false);
-          _sysProxyPort = null;
+        final trace = _trace = timing.begin('disconnect');
+        trace.mark('tap');
+        try {
+          // Restore first, so no app is left pointing at a port about to close.
+          if (_sysProxyPort != null) {
+            await core.setSystemProxy(false);
+            trace.mark('sysproxy.off');
+            _sysProxyPort = null;
+          }
+          // The TUN first too: without the core it would cut every program off.
+          await _stopTun();
+          trace.mark('tun.stopped');
+          await core.stop(traceId: trace.id);
+          trace.mark('stop.submitted');
+          _detach();
+          trace.mark('detached');
+          _dnsAdvisedNodeIds.clear();
+        } finally {
+          // A running core ends the trace when it reports idle in [_onStatus].
+          if (!core.isRunning && identical(_trace, trace)) {
+            trace.mark('button.free');
+            _trace = null;
+          }
         }
-        // The TUN first too: without the core it would cut every program off.
-        await _stopTun();
-        await core.stop();
-        _detach();
-        _dnsAdvisedNodeIds.clear();
       });
 
   /// Re-applies the active profile if running (after any change that affects it).
@@ -842,6 +990,7 @@ class AppState extends ChangeNotifier {
       }
       if (api != null) return;
       gen = g;
+      _offlineConfigDirty = false;
       groups = out2;
       await _loadNodeIndex();
       notifyListeners();
@@ -878,6 +1027,11 @@ class AppState extends ChangeNotifier {
   /// Specs of the current profile's proxies, by name, for testing while
   /// disconnected (from the config built for the offline groups).
   Map<String, Map<String, Object?>> _offlineProxies = const {};
+
+  /// Config text the resident engine was started with. A setting change makes
+  /// it stale, and the engine has to restart to measure with the new one.
+  String? _residentConfig;
+  bool _offlineConfigDirty = true;
 
   /// Tests proxies without connecting. On Android the embedded core keeps its
   /// engine resident (no tun needed) and every node is timed through its REST
@@ -953,13 +1107,25 @@ class AppState extends ChangeNotifier {
   /// null when this platform/core has none. The UI hands over the active
   /// profile's config so the engine loads the same nodes the lists show.
   Future<MihomoApi?> _residentApi() async {
-    if (core is! AndroidCore) return null;
+    if (core is! AndroidCore || running) return null;
+    if (_offlineConfigDirty || _offlineProxies.isEmpty) await loadOfflineGroups();
+    final config = gen?.yaml ?? '';
+    // The resident engine keeps the config it was started with, so a changed
+    // setting (unified-delay, TLS fingerprint, ...) only reaches the delay
+    // test after a restart.
+    if (_residentConfig != null && _residentConfig != config) {
+      await core
+          .rpc('engine.stop')
+          .timeout(const Duration(seconds: 6), onTimeout: () => const {});
+      _residentConfig = null;
+    }
     // A stuck core must not hang the tap.
     final r = await core
-        .rpc('engine.ensure', {'config': gen?.yaml ?? ''})
+        .rpc('engine.ensure', {'config': config})
         .timeout(const Duration(seconds: 6), onTimeout: () => {'error': 'timeout'});
     final secret = r['secret'];
     if (secret is! String || secret.isEmpty) return null;
+    _residentConfig = config;
     final host = '${r['host'] ?? '127.0.0.1'}';
     final port = (r['port'] as num?)?.toInt() ?? 9095;
     return MihomoApi(TcpEndpoint(host, port, secret));
@@ -1530,7 +1696,7 @@ class AppState extends ChangeNotifier {
 
   /// Imports the confirmed preview items. Nodes become own nodes (自建节点)
   /// and, when [addToLibrary] is set, are also added to the node library.
-  /// Subscriptions are imported as they are.
+  /// 订阅只提供节点，运行规则和 DNS 由应用生成。
   ///
   /// [ambiguousAsProxy] holds the line numbers of ambiguous http(s) URLs the
   /// user marked as "HTTP proxy"; the others are treated as subscriptions.
@@ -1862,6 +2028,7 @@ class AppState extends ChangeNotifier {
       recentLogs: List<LogLine>.of(recentLogs),
       tunStatus: TunService.supported ? tunStatus : null,
       windowsUpdateLog: winUpdateLog,
+      recentTimings: timing.snapshot(),
     );
   }
 
@@ -1870,9 +2037,11 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _invalidatePreparation();
     _cancelLightweightExit();
     _autoUpdate?.cancel();
     _statusSub?.cancel();
+    settings.removeListener(_onSettingsChanged);
     _detach();
     _dnsAdvisories.close();
     _notices.close();
