@@ -30,13 +30,9 @@ DeepLinkImport? parseDeepLink(String raw) {
   if (uri == null) return null;
 
   final action = _actionName(uri);
-  if (scheme == 'clash' && action.isNotEmpty && action != 'install-config') {
-    return null;
-  }
-  if (scheme == 'mimox' &&
-      action.isNotEmpty &&
+  if (action.isNotEmpty &&
       action != 'install-config' &&
-      action != 'import') {
+      (scheme != 'mimox' || action != 'import')) {
     return null;
   }
 
