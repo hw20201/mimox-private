@@ -17,6 +17,7 @@ import '../domain/deep_link.dart';
 import '../app/updater.dart' show Release;
 import 'common.dart';
 import 'compact_home.dart';
+import 'dock/navigation_dock.dart' as dock;
 import 'prism_bridge.dart';
 import 'prism_glyphs.dart';
 import 'desktop_frame.dart';
@@ -244,6 +245,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         Icons.layers_outlined,
         Icons.layers,
         () => const ProfilesPage(),
+        header: false,
       ),
       if (wide && !earth) ...[
         _Dest(
@@ -1042,10 +1044,10 @@ class _TabBar extends StatelessWidget {
     final tiny = sz.width < 300 || sz.height < 480;
     if (tiny) return _miniBar(context);
     return PrismBridge(
-      child: prism.NavigationDock(
+      child: dock.NavigationDock(
         destinations: [
           for (final d in dests)
-            prism.NavigationDockDestination(glyph: _glyphOf(d.id), label: d.label),
+            dock.NavigationDockDestination(glyph: _glyphOf(d.id), label: d.label),
         ],
         selectedIndex: index,
         onSelected: onSelect,

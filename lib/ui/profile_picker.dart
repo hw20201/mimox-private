@@ -9,21 +9,65 @@ import '../l10n/l10n.dart';
 import 'card_panel.dart';
 import 'common.dart';
 import 'import_page.dart';
+import 'prism_bridge.dart';
 import 'prism_tiles.dart';
+import 'profile_panels.dart';
 import 'profiles_page.dart';
 import 'theme.dart';
 
-/// The home page's 节点库 chip: a card to switch what is in use — the whole
-/// node library, one own node, or a subscription — without leaving the
-/// page. Managing profiles is one tap further (配置).
-Future<void> showProfilePicker(BuildContext from) => showCardPanel<void>(
-      from,
-      width: 480,
-      builder: (_) => const _ProfilePicker(),
+/// Existing home callers retain their API. Configuration uses the real anchor.
+Future<void> showProfilePicker(
+  BuildContext from, {
+  bool showManageAction = true,
+}) => showCardPanel<void>(
+  from,
+  width: 480,
+  builder: (_) =>
+      _ProfilePicker(origin: from, showManageAction: showManageAction),
+);
+
+/// The arrow is the actual source control captured by PopupAnchor.
+class ProfilePickerButton extends ConsumerWidget {
+  const ProfilePickerButton({super.key, this.showManageAction = false});
+  final bool showManageAction;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final busy = ref.watch(appStateProvider.select((s) => s.busy));
+    return PrismBridge(
+      child: prism.PopupAnchor(
+        targetBuilder: (open) => prism.IconButton(
+          onPressed: busy ? null : open,
+          tooltip: tr('切换配置'),
+          icon: const Icon(Icons.unfold_more_rounded, size: 22),
+          style: prism.ButtonStyle.from(
+            fixedSize: const Size.square(44),
+            padding: EdgeInsets.zero,
+            backgroundColor: Colors.transparent,
+            backgroundBuilder: prism.LiquidGlass.buttonBackground(
+              (_) => prism.LiquidGlassStyle.regular(prismSchemeOf(context)),
+            ),
+          ),
+        ),
+        popupBuilder: (_) => _ProfilePicker(
+          origin: context,
+          showManageAction: showManageAction,
+          anchored: true,
+        ),
+      ),
     );
+  }
+}
 
 class _ProfilePicker extends ConsumerStatefulWidget {
-  const _ProfilePicker();
+  const _ProfilePicker({
+    required this.origin,
+    required this.showManageAction,
+    this.anchored = false,
+  });
+  final BuildContext origin;
+  final bool showManageAction;
+  final bool anchored;
   @override
   ConsumerState<_ProfilePicker> createState() => _ProfilePickerState();
 }
@@ -43,10 +87,10 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
     return (own, (await s.repo.libraryPickIds()).length, counts);
   }
 
-  Future<void> _use(Future<void> Function() f) async {
-    Navigator.pop(context);
-    await f();
-  }
+  Future<void> _use(VoidCallback action) => closeProfilePanel(context, () {
+    if (!widget.origin.mounted) return;
+    action();
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -55,129 +99,188 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
       _rev = s.dataRevision;
       _data = _load(s);
     }
-    final m = Mimo.of(context);
     final lib = s.profiles.where((p) => p.kind == 'library').firstOrNull;
     final subs = s.profiles.where((p) => p.kind != 'library').toList();
     final active = s.active;
-    Widget head(String t) => Padding(
-          padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
-          child: Text(t, style: TextStyle(color: m.muted, fontSize: 12.5, fontWeight: FontWeight.w700)),
-        );
-    return Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 10, 4),
-        child: Row(children: [
-          Expanded(child: Text(tr('切换配置'), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800))),
-          prism.IconButton(tooltip: tr('关闭'), icon: const Icon(Icons.close_rounded), onPressed: () => Navigator.pop(context)),
-        ]),
-      ),
-      Flexible(
-        child: FutureBuilder(
-          future: _data,
-          builder: (context, snap) {
-            final d = snap.data;
-            return ListView(shrinkWrap: true, padding: const EdgeInsets.only(bottom: 8), children: [
-              if (lib != null) ...[
-                head(tr('节点库')),
-                _Choice(
+    final list = FutureBuilder(
+      future: _data,
+      builder: (context, snap) {
+        final d = snap.data;
+        final own = d?.$1 ?? const <Node>[];
+        // Index sections rather than materializing a widget for every node.
+        final libraryRows = lib == null ? 0 : own.length + 2;
+        return ListView.builder(
+          shrinkWrap: !widget.anchored,
+          padding: const EdgeInsets.only(bottom: 8),
+          itemCount: libraryRows + 1 + (subs.isEmpty ? 1 : subs.length),
+          itemBuilder: (context, index) {
+            Widget heading(String title) => Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 6),
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: Mimo.of(context).muted,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            );
+            if (lib != null && index < libraryRows) {
+              if (index == 0) return heading(tr('节点库'));
+              if (index == 1) {
+                return _Choice(
                   icon: Icons.inventory_2_rounded,
                   title: tr('整个节点库'),
                   subtitle: d == null ? null : tr('{0} 个节点，规则自由选择', [d.$2]),
                   selected: active?.id == lib.id && active?.soloNode == null,
-                  onTap: s.busy ? null : () => _use(() => s.setActive(lib.id)),
-                ),
-                for (final n in d?.$1 ?? const <Node>[])
-                  _Choice(
-                    icon: Icons.dns_rounded,
-                    title: n.remark ?? n.upstreamName,
-                    subtitle: tr('只用这一个节点 · {0}', [n.type]),
-                    selected: active?.id == lib.id && active?.soloNode == n.id,
-                    onTap: s.busy ? null : () => _use(() => s.activateNode(n.id)),
-                  ),
-              ],
-              head(tr('订阅')),
-              if (subs.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-                  child: Text(tr('还没有订阅'), style: TextStyle(color: m.muted)),
-                ),
-              for (final p in subs)
-                _Choice(
-                  icon: p.kind == 'local_yaml' ? Icons.description_rounded : Icons.cloud_rounded,
-                  title: p.name,
-                  subtitle: d == null ? null : tr('{0} 个节点', [d.$3[p.id] ?? 0]),
-                  selected: p.isActive,
-                  onTap: s.busy ? null : () => _use(() => s.setActive(p.id)),
-                ),
-            ]);
+                  onTap: s.busy
+                      ? null
+                      : () => _use(() {
+                          if (!s.busy) s.setActive(lib.id);
+                        }),
+                );
+              }
+              final n = own[index - 2];
+              return _Choice(
+                icon: Icons.dns_rounded,
+                title: n.remark ?? n.upstreamName,
+                subtitle: tr('只用这一个节点 · {0}', [n.type]),
+                selected: active?.id == lib.id && active?.soloNode == n.id,
+                onTap: s.busy
+                    ? null
+                    : () => _use(() {
+                        if (!s.busy) s.activateNode(n.id);
+                      }),
+              );
+            }
+            final subIndex = index - libraryRows - 1;
+            if (subIndex < 0) return heading(tr('订阅与本地配置'));
+            if (subs.isEmpty) {
+              return Padding(
+                padding: const EdgeInsets.all(20),
+                child: Text(tr('还没有订阅或本地配置')),
+              );
+            }
+            final p = subs[subIndex];
+            return _Choice(
+              icon: p.kind == 'local_yaml'
+                  ? Icons.description_rounded
+                  : Icons.cloud_rounded,
+              title: p.name,
+              subtitle: d == null ? null : tr('{0} 个节点', [d.$3[p.id] ?? 0]),
+              selected: p.isActive,
+              onTap: s.busy
+                  ? null
+                  : () => _use(() {
+                      if (!s.busy) s.setActive(p.id);
+                    }),
+            );
           },
-        ),
-      ),
-      const prism.Divider(height: 1, thickness: 1),
-      Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 16, 12),
-        child: Row(children: [
+        );
+      },
+    );
+    final footer = OverflowBar(
+      alignment: widget.showManageAction
+          ? MainAxisAlignment.spaceBetween
+          : MainAxisAlignment.end,
+      overflowAlignment: OverflowBarAlignment.end,
+      overflowSpacing: 8,
+      children: [
+        if (widget.showManageAction)
           prism.TextButton(
-            onPressed: () {
-              Navigator.pop(context);
-              push(context, const ProfilesPageRoute());
-            },
+            onPressed: () =>
+                _use(() => push(widget.origin, const ProfilesPageRoute())),
             child: Text(tr('管理配置')),
           ),
-          const Spacer(),
-          prism.FilledButton.icon(
-            onPressed: () {
-              Navigator.pop(context);
-              push(context, const ImportPage());
-            },
-            icon: const Icon(Icons.add_rounded, size: 18),
-            label: Text(tr('导入')),
+        prism.FilledButton.icon(
+          onPressed: s.busy
+              ? null
+              : () => _use(() {
+                  if (!s.busy) push(widget.origin, const ImportPage());
+                }),
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: Text(tr('导入')),
+        ),
+      ],
+    );
+    if (widget.anchored) {
+      return ProfilePanelFrame(title: tr('切换配置'), footer: footer, child: list);
+    }
+    return PrismBridge(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 10, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    tr('切换配置'),
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                prism.IconButton(
+                  tooltip: tr('关闭'),
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ],
+            ),
           ),
-        ]),
+          Flexible(child: list),
+          const prism.Divider(height: 1, thickness: 1),
+          Padding(padding: const EdgeInsets.all(12), child: footer),
+        ],
       ),
-    ]);
+    );
   }
 }
 
-/// One row; the chosen one carries the accent outline and a check.
 class _Choice extends StatelessWidget {
-  const _Choice({required this.icon, required this.title, this.subtitle, required this.selected, this.onTap});
+  const _Choice({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    required this.selected,
+    this.onTap,
+  });
   final IconData icon;
   final String title;
   final String? subtitle;
   final bool selected;
   final VoidCallback? onTap;
+
   @override
-  Widget build(BuildContext context) {
-    final m = Mimo.of(context);
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        decoration: BoxDecoration(
-          gradient: selected ? m.accentSoft : null,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: selected ? cs.primary.withValues(alpha: 0.5) : Colors.transparent),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: PrismTile(
-            leading: Icon(icon, color: selected ? cs.primary : m.muted),
-            title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
-            subtitle: subtitle == null
-                ? null
-                : Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: m.muted, fontSize: 12)),
-            trailing: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 200),
-              child: selected
-                  ? Icon(Icons.check_circle_rounded, key: const ValueKey(1), color: cs.primary)
-                  : const SizedBox(key: ValueKey(0), width: 24),
-            ),
-            onTap: selected ? null : onTap,
-          ),
-        ),
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+    child: PrismTile(
+      leading: Icon(icon, color: Mimo.of(context).muted),
+      title: Text(
+        title,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontWeight: FontWeight.w600),
       ),
-    );
-  }
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Mimo.of(context).muted, fontSize: 12),
+            ),
+      trailing: selected
+          ? Icon(
+              Icons.check_circle_rounded,
+              color: Theme.of(context).colorScheme.primary,
+            )
+          : const SizedBox(width: 24),
+      onTap: selected ? null : onTap,
+    ),
+  );
 }

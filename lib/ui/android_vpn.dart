@@ -14,7 +14,7 @@ import 'prism_bridge.dart';
 import 'prism_menu.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
-import 'segments.dart';
+import 'glass.dart';
 import 'widgets.dart';
 
 /// 设置 → VPN (Android): the per-app proxy, the quick settings tile, boot
@@ -107,11 +107,11 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
               ),
             ]),
             const SizedBox(height: 10),
-            SlidingSegments<String>(
+            GlassSegments<String>(
               segments: [
-                Segment('native', tr('原生卡片')),
-                Segment('media', tr('媒体卡片')),
-                Segment('plain', tr('普通通知')),
+                GlassSegment('native', tr('原生卡片')),
+                GlassSegment('media', tr('媒体卡片')),
+                GlassSegment('plain', tr('普通通知')),
               ],
               selected: _cardMode ?? 'native',
               onChanged: _cardMode == null
@@ -155,11 +155,11 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Mimo.of(context).muted),
               ),
               const SizedBox(height: 8),
-              SlidingSegments<int>(
+              GlassSegments<int>(
                 segments: [
-                  Segment(15, tr('15 秒')),
-                  Segment(30, tr('30 秒')),
-                  Segment(60, tr('60 秒')),
+                  GlassSegment(15, tr('15 秒')),
+                  GlassSegment(30, tr('30 秒')),
+                  GlassSegment(60, tr('60 秒')),
                 ],
                 selected: st.androidLightweightDelaySec,
                 onChanged: (v) {
@@ -366,11 +366,11 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
       body: Column(children: [
         Padding(
           padding: const EdgeInsets.all(12),
-          child: SlidingSegments<AppMode>(
+          child: GlassSegments<AppMode>(
             segments: [
-              Segment(AppMode.all, tr('全部')),
-              Segment(AppMode.deny, tr('黑名单')),
-              Segment(AppMode.allow, tr('白名单')),
+              GlassSegment(AppMode.all, tr('全部')),
+              GlassSegment(AppMode.deny, tr('黑名单')),
+              GlassSegment(AppMode.allow, tr('白名单')),
             ],
             selected: _mode,
             onChanged: (v) => setState(() => _mode = v),

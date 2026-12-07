@@ -5,7 +5,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:prism_ui/prism_ui.dart' show NavigationDock;
+import 'package:mimox/ui/dock/navigation_dock.dart' show NavigationDock;
 import 'package:mimox/app/app_state.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/core_bridge/core_controller.dart';

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'dart:convert';
 
 import '../core_bridge/core_controller.dart';
@@ -264,40 +265,69 @@ class ConfigApplier {
     return r;
   }
 
+  /// Runs the production health check with a controlled test clock.
+  @visibleForTesting
+  Future<bool> checkHealth(
+    MihomoApi api, {
+    int? mixedPort,
+    required DateTime Function() now,
+  }) => _healthy(api, mixedPort: mixedPort, now: now);
+
   /// Within 5 s overall (each request too: a connected request waiting for
   /// its answer used to be able to run past it): the controller answers
   /// and, on desktop, the proxy port takes connections; the system proxy is
   /// pointed at it right after (review 0.7.5 #7).
-  Future<bool> _healthy(MihomoApi api, {int? mixedPort}) async {
-    final deadline = DateTime.now().add(const Duration(seconds: 5));
-    Duration left() => deadline.difference(DateTime.now());
+  Future<bool> _healthy(
+    MihomoApi api, {
+    int? mixedPort,
+    DateTime Function()? now,
+  }) async {
+    final currentTime = now ?? DateTime.now;
+    final deadline = currentTime().add(const Duration(seconds: 5));
+    Duration left() => deadline.difference(currentTime());
     var controller = false;
     while (left() > Duration.zero) {
       try {
-        if (!controller) controller = await _controllerUp(api, left());
-        if (mixedPort != null) {
-          final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
-          s.destroy();
+        if (!controller) controller = await _controllerUp(api, left);
+        if (controller && left() > Duration.zero) {
+          if (mixedPort != null) {
+            final s = await Socket.connect(
+              InternetAddress.loopbackIPv4,
+              mixedPort,
+              timeout: left(),
+            );
+            s.destroy();
+          }
+          return left() > Duration.zero;
         }
-        return true;
       } catch (_) {
-        if (left() > Duration.zero) await Future<void>.delayed(const Duration(milliseconds: 250));
+        // Retry only within the original health-check budget.
       }
+      final remaining = left();
+      if (remaining <= Duration.zero) break;
+      const retryDelay = Duration(milliseconds: 250);
+      await Future<void>.delayed(
+        remaining < retryDelay ? remaining : retryDelay,
+      );
     }
     return false;
   }
 
   /// The core answers: through mihomo's controller, or for an embedded core
   /// (Concord) that has none, through the JSON-RPC handshake.
-  Future<bool> _controllerUp(MihomoApi api, Duration limit) async {
+  Future<bool> _controllerUp(MihomoApi api, Duration Function() left) async {
+    final limit = left();
+    if (limit <= Duration.zero) return false;
     try {
       await api.version().timeout(limit);
       return true;
     } catch (_) {
+      final remaining = left();
+      if (remaining <= Duration.zero) return false;
       final r = await core.rpc('core.hello', {
         'protocol': {'min': 1, 'max': 1},
         'client': {'name': 'mimox', 'version': '1'},
-      }).timeout(limit);
+      }).timeout(remaining);
       return !r.containsKey('error');
     }
   }
@@ -330,6 +360,7 @@ class ConfigApplier {
   Future<List<String>> restoreSelections(MihomoApi api, int profileId, GenResult gen) async {
     final skipped = <String>[];
     final sels = await repo.selections(profileId);
+    if (sels.isEmpty) return skipped;
     final groups = {for (final g in await api.groups()) g.name: g};
     for (final e in sels.entries) {
       final g = groups[e.key];

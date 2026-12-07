@@ -1,0 +1,215 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
+
+import 'package:mimox/ui/dock/navigation_dock.dart' as dock;
+import 'package:mimox/ui/glass.dart';
+import 'package:mimox/ui/prism_glyphs.dart';
+import 'package:mimox/ui/prism_bridge.dart';
+import 'package:mimox/ui/theme.dart';
+
+Widget _host(Widget child) => MaterialApp(
+  theme: buildMimoTheme(Brightness.dark, space: true),
+  home: Scaffold(
+    body: PrismBridge(
+      child: prism.LiquidGlassScope(
+        enabled: true,
+        quality: prism.LiquidGlassQuality.standard,
+        child: Center(child: SizedBox(width: 260, child: child)),
+      ),
+    ),
+  ),
+);
+
+GlassSegments<String> _segments(ValueChanged<String>? onChanged) =>
+    GlassSegments(
+      segments: const [
+        GlassSegment('rule', 'Rule'),
+        GlassSegment('global', 'Global'),
+        GlassSegment('direct', 'Direct'),
+      ],
+      selected: 'rule',
+      onChanged: onChanged,
+    );
+
+void main() {
+  testWidgets(
+    'navigation and modes share the same resting and lifted renderer',
+    (t) async {
+      await t.pumpWidget(
+        _host(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              dock.NavigationDock(
+                destinations: const [
+                  dock.NavigationDockDestination(
+                    glyph: DockGlyphs.home,
+                    label: 'Home',
+                  ),
+                  dock.NavigationDockDestination(
+                    glyph: DockGlyphs.settings,
+                    label: 'Settings',
+                  ),
+                ],
+                selectedIndex: 0,
+                onSelected: (_) {},
+              ),
+              _segments((_) {}),
+            ],
+          ),
+        ),
+      );
+      expect(find.byType(dock.FloatingNavigationBar), findsNWidgets(2));
+      expect(find.byType(prism.LiquidGlass), findsNWidgets(2));
+      final navigation = await t.startGesture(t.getCenter(find.text('Home')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.byType(prism.LiquidGlass), findsNWidgets(3));
+      await navigation.up();
+      await t.pumpAndSettle();
+      expect(find.byType(prism.LiquidGlass), findsNWidgets(2));
+      final modes = await t.startGesture(t.getCenter(find.text('Rule')));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 300));
+      expect(find.byType(prism.LiquidGlass), findsNWidgets(3));
+      await modes.up();
+      await t.pumpAndSettle();
+      expect(find.byType(prism.LiquidGlass), findsNWidgets(2));
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('vertical scroll over an unselected mode cancels the selection', (
+    t,
+  ) async {
+    final changes = <String>[];
+    await t.pumpWidget(_host(_segments(changes.add)));
+    final gesture = await t.startGesture(t.getCenter(find.text('Global')));
+    await gesture.moveBy(const Offset(0, -80));
+    await gesture.up();
+    await t.pumpAndSettle();
+    expect(changes, isEmpty);
+    expect(find.byType(prism.LiquidGlass), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('inline labels and icons fill and centre in the mode track', (
+    t,
+  ) async {
+    for (final height in [40.0, 44.0]) {
+      for (final icon in [null, Icons.alt_route_rounded]) {
+        await t.pumpWidget(
+          _host(
+            GlassSegments<String>(
+              segments: [
+                GlassSegment('rule', 'Rule', icon: icon),
+                const GlassSegment('global', 'Global'),
+                const GlassSegment('direct', 'Direct'),
+              ],
+              selected: 'rule',
+              height: height,
+              onChanged: (_) {},
+            ),
+          ),
+        );
+        final centre = t.getCenter(find.byType(GlassSegments<String>)).dy;
+        expect(t.getCenter(find.text('Rule')).dy, closeTo(centre, 0.1));
+        if (icon != null) {
+          expect(t.getCenter(find.byIcon(icon)).dy, closeTo(centre, 0.1));
+        }
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+
+  testWidgets('segments use dock glass and tapping selects once', (t) async {
+    final changes = <String>[];
+    await t.pumpWidget(_host(_segments(changes.add)));
+    expect(find.byType(dock.FloatingNavigationBar), findsOneWidget);
+    expect(find.byType(prism.LiquidGlass), findsOneWidget);
+    await t.tap(find.text('Rule'));
+    await t.tap(find.text('Global'));
+    await t.pumpAndSettle();
+    expect(changes, ['global']);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets(
+    'segment dragging commits on release and cancel commits nothing',
+    (t) async {
+      final changes = <String>[];
+      await t.pumpWidget(_host(_segments(changes.add)));
+      final gesture = await t.startGesture(t.getCenter(find.text('Rule')));
+      await gesture.moveTo(t.getCenter(find.text('Direct')));
+      await t.pump();
+      expect(changes, isEmpty);
+      await gesture.up();
+      await t.pumpAndSettle();
+      expect(changes, ['direct']);
+      changes.clear();
+      final cancelled = await t.startGesture(t.getCenter(find.text('Rule')));
+      await cancelled.moveTo(t.getCenter(find.text('Global')));
+      await cancelled.cancel();
+      await t.pumpAndSettle();
+      expect(changes, isEmpty);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('disabled segments ignore input and recover when enabled', (
+    t,
+  ) async {
+    final changes = <String>[];
+    await t.pumpWidget(_host(_segments(null)));
+    await t.tap(find.text('Global'));
+    await t.drag(find.byType(GlassSegments<String>), const Offset(120, 0));
+    await t.pumpAndSettle();
+    expect(changes, isEmpty);
+    await t.pumpWidget(_host(_segments(changes.add)));
+    await t.tap(find.text('Global'));
+    await t.pumpAndSettle();
+    expect(changes, ['global']);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('settings slider snaps taps and disabled slider ignores input', (
+    t,
+  ) async {
+    final changes = <double>[];
+    Widget slider(ValueChanged<double>? onChanged) => GlassSlider(
+      value: 0,
+      min: 0,
+      max: 10,
+      divisions: 10,
+      onChanged: onChanged,
+    );
+    await t.pumpWidget(_host(slider(changes.add)));
+    final rect = t.getRect(find.byType(GlassSlider));
+    await t.tapAt(Offset(rect.left + rect.width * 0.75, rect.center.dy));
+    await t.pumpAndSettle();
+    expect(changes.single, 8);
+    changes.clear();
+    await t.pumpWidget(_host(slider(null)));
+    await t.drag(find.byType(GlassSlider), const Offset(100, 0));
+    await t.tapAt(rect.center);
+    await t.pumpAndSettle();
+    expect(changes, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('vertical scrolling does not change the settings slider', (
+    t,
+  ) async {
+    final changes = <double>[];
+    await t.pumpWidget(
+      _host(GlassSlider(value: 5, min: 0, max: 10, onChanged: changes.add)),
+    );
+    final gesture = await t.startGesture(t.getCenter(find.byType(GlassSlider)));
+    await gesture.moveBy(const Offset(0, -80));
+    await gesture.up();
+    await t.pumpAndSettle();
+    expect(changes, isEmpty);
+    expect(t.takeException(), isNull);
+  });
+}

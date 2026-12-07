@@ -16,12 +16,24 @@ Future<void> pumpImportButton(
   Brightness brightness = Brightness.dark,
   bool enabled = true,
   bool supportsCamera = true,
+  bool inHeader = false,
   ValueChanged<ImportStart>? onSelected,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
   addTearDown(t.view.resetPhysicalSize);
   addTearDown(t.view.resetDevicePixelRatio);
+  if (inHeader) {
+    t.view.padding = const FakeViewPadding(top: 24, bottom: 24);
+    t.view.viewPadding = const FakeViewPadding(top: 24, bottom: 24);
+    addTearDown(t.view.resetPadding);
+    addTearDown(t.view.resetViewPadding);
+  }
+  final button = ProfileImportButton(
+    enabled: enabled,
+    supportsCamera: supportsCamera,
+    onSelected: onSelected ?? (_) {},
+  );
   await t.pumpWidget(
     MaterialApp(
       theme: buildMimoTheme(brightness),
@@ -32,12 +44,9 @@ Future<void> pumpImportButton(
         child: PrismBridge(child: child!),
       ),
       home: Scaffold(
+        appBar: inHeader ? AppBar(actions: [button]) : null,
         body: const SizedBox.expand(),
-        floatingActionButton: ProfileImportButton(
-          enabled: enabled,
-          supportsCamera: supportsCamera,
-          onSelected: onSelected ?? (_) {},
-        ),
+        floatingActionButton: inHeader ? null : button,
       ),
     ),
   );
@@ -45,6 +54,46 @@ Future<void> pumpImportButton(
 }
 
 void main() {
+  for (final (size, scale, english) in [
+    (const Size(360, 640), 1.0, false),
+    (const Size(320, 568), 2.0, true),
+  ]) {
+    testWidgets('header import keeps all sources reachable at $size / $scale', (
+      t,
+    ) async {
+      L10n.english = english;
+      addTearDown(() => L10n.english = false);
+      final selected = <ImportStart>[];
+      await pumpImportButton(
+        t,
+        size: size,
+        textScale: scale,
+        inHeader: true,
+        onSelected: selected.add,
+      );
+      await t.tap(find.byIcon(Icons.add_rounded));
+      await t.pumpAndSettle();
+      final scrollable = find.descendant(
+        of: find.byType(prism.PopupMenu),
+        matching: find.byType(Scrollable),
+      );
+      final viewport = t.getRect(scrollable);
+      expect(viewport.top, greaterThanOrEqualTo(24));
+      expect(viewport.bottom, lessThanOrEqualTo(size.height - 24));
+      await t.scrollUntilVisible(
+        find.text(tr('填写节点参数')),
+        120,
+        scrollable: scrollable,
+      );
+      await t.tap(find.text(tr('填写节点参数')));
+      await t.pumpAndSettle();
+      expect(selected, [ImportStart.form]);
+      expect(find.byType(prism.PopupMenu), findsNothing);
+      expect(find.byIcon(Icons.add_rounded).hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   testWidgets('pressing the plus starts unfolding before release', (t) async {
     await pumpImportButton(t);
     final gesture = await t.startGesture(

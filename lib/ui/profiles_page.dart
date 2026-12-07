@@ -16,6 +16,8 @@ import 'common.dart';
 import 'glass.dart';
 import 'prism_bar.dart';
 import 'profile_import_button.dart';
+import 'profile_picker.dart';
+import 'profile_panels.dart';
 import 'import_page.dart';
 import 'node_builder_page.dart';
 import 'node_form.dart';
@@ -30,12 +32,12 @@ import '../l10n/l10n.dart';
 import 'prism_bridge.dart';
 import 'prism_menu.dart';
 
-/// docs/M3.2.md R6 + docs/M3.3.md R5/R6: three parts — ① 节点库, ② 自建节点
-/// (each usable on its own), ③ 订阅. Tap a card to switch to it; expand it to
-/// see its nodes; long-press a node to drag it (reorder within its list, or
-/// drop on the library to add it there); "⋮" on a node edits it.
+/// Configuration sources first, followed by the node library and own nodes.
+/// Tap a card to select it; expand it to inspect nodes. Long-press a node to
+/// reorder it or add it to the library; its menu holds management actions.
 class ProfilesPage extends ConsumerStatefulWidget {
-  const ProfilesPage({super.key});
+  const ProfilesPage({super.key, this.standalone = false});
+  final bool standalone;
   @override
   ConsumerState<ProfilesPage> createState() => _ProfilesPageState();
 }
@@ -87,222 +89,191 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
     final m = Mimo.of(context);
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          FutureBuilder<_Info>(
-            future: _info,
-            builder: (context, snap) {
-              final info = snap.data;
-              _pickIds = info?.pickIds;
-              final own = lib == null
-                  ? const <Node>[]
-                  : info?.byProfile[lib.id] ?? const <Node>[];
-              return _TwoPane(
-                // 110 clears the import button; the dock floats below it.
-                padding: EdgeInsets.fromLTRB(
-                  16,
-                  4,
-                  16,
-                  110 + MediaQuery.paddingOf(context).bottom,
-                ),
+      appBar: widget.standalone
+          ? mimoBar(context, tr('配置'), actions: [_importButton(context, s)])
+          : null,
+      body: PrismBridge(
+        child: Column(
+          children: [
+            if (!widget.standalone)
+              PageHeader(
+                tr('配置'),
+                padding: const EdgeInsets.fromLTRB(20, 12, 16, 8),
+                actions: [_importButton(context, s)],
+              ),
+            Expanded(
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  _currentBar(context, s, lib, subs, info),
-                  _Section(
-                    tr('节点库'),
-                    icon: Icons.inventory_2_rounded,
-                    hint: tr('你自己的节点集合，规则可以自由选择；长按自建或订阅里的节点拖到这里即可加入'),
-                  ),
-                  if (lib != null) _libraryCard(context, s, lib, info),
-                  _Section(
-                    tr('自建节点'),
-                    icon: Icons.dns_rounded,
-                    hint: tr('单独导入的节点，点一下就只用这一个节点'),
-                    action: prism.TextButton.icon(
-                      onPressed: s.busy
-                          ? null
-                          : () => push(context, const ImportPage()),
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: Text(tr('添加')),
-                    ),
-                  ),
-                  if (lib != null)
-                    own.isEmpty
-                        ? PrismBridge(
-                            child: prism.Card(
-                              child: Text(
-                                tr(
-                                  '还没有自建节点。点「添加」粘贴 vless:// ss:// 等分享链接，或扫码导入。',
+                  FutureBuilder<_Info>(
+                    future: _info,
+                    builder: (context, snap) {
+                      final info = snap.data;
+                      _pickIds = info?.pickIds;
+                      final own = lib == null
+                          ? const <Node>[]
+                          : info?.byProfile[lib.id] ?? const <Node>[];
+                      return _TwoPane(
+                        padding: EdgeInsets.fromLTRB(
+                          16,
+                          4,
+                          16,
+                          24 + MediaQuery.paddingOf(context).bottom,
+                        ),
+                        children: [
+                          _currentBar(context, s, info),
+                          _Section(tr('订阅与本地配置')),
+                          if (subs.isEmpty)
+                            prism.Card(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(tr('还没有订阅或本地配置')),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    tr('点右上角「＋」导入订阅地址、分享链接或 Clash 配置。'),
+                                    style: TextStyle(
+                                      color: m.muted,
+                                      fontSize: 12.5,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          for (final (i, p) in subs.indexed)
+                            _RiseIn(
+                              key: ValueKey('rise-${p.id}'),
+                              index: i,
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: _SubscriptionCard(
+                                  s: s,
+                                  p: p,
+                                  nodes: info?.byProfile[p.id],
+                                  open: _open.contains('sub:${p.id}'),
+                                  onToggle: () => setState(
+                                    () => _open.contains('sub:${p.id}')
+                                        ? _open.remove('sub:${p.id}')
+                                        : _open.add('sub:${p.id}'),
+                                  ),
+                                  onDrag: (d) => setState(() => _dragging = d),
+                                  inLibrary: info?.pickIds,
                                 ),
-                                style: TextStyle(color: m.muted),
                               ),
                             ),
-                          )
-                        : PrismBridge(
-                            child: prism.Card(
-                              padding: EdgeInsets.zero,
-                              child: _NodeList(
-                                s: s,
-                                list: 'own',
-                                nodes: own,
-                                activeId: s.active?.id == lib.id
-                                    ? s.active?.soloNode
-                                    : null,
-                                inLibrary: info?.pickIds,
-                                onTap: (n) => s.activateNode(n.id),
-                                onReorder: (ids) => s.reorderNodes(ids),
-                                onDrag: (d) => setState(() => _dragging = d),
-                              ),
-                            ),
-                          ),
-                  // Wide: the library and own nodes on the left, the
-                  // subscriptions on the right.
-                  const _PaneBreak(),
-                  _Section(
-                    tr('订阅'),
-                    icon: Icons.cloud_download_rounded,
-                    hint: tr('机场订阅和本地 Clash 配置，点卡片切换'),
+                          // On wide layouts, sources stay left and node management right.
+                          const _PaneBreak(),
+                          _Section(tr('节点')),
+                          if (lib != null) _libraryCard(context, s, lib, info),
+                          _Section(tr('自建节点'), action: _AddNodeButton(s: s)),
+                          if (lib != null)
+                            own.isEmpty
+                                ? prism.Card(
+                                    child: Text(
+                                      tr('添加分享链接或扫码，单个节点也能直接使用。'),
+                                      style: TextStyle(
+                                        color: m.muted,
+                                        fontSize: 12.5,
+                                      ),
+                                    ),
+                                  )
+                                : prism.Card(
+                                    padding: EdgeInsets.zero,
+                                    child: _NodeList(
+                                      s: s,
+                                      list: 'own',
+                                      nodes: own,
+                                      activeId: s.active?.id == lib.id
+                                          ? s.active?.soloNode
+                                          : null,
+                                      inLibrary: info?.pickIds,
+                                      onTap: (n) => s.activateNode(n.id),
+                                      onReorder: (ids) => s.reorderNodes(ids),
+                                      onDrag: (d) =>
+                                          setState(() => _dragging = d),
+                                    ),
+                                  ),
+                        ],
+                      );
+                    },
                   ),
-                  if (subs.isEmpty)
-                    PrismBridge(
-                      child: prism.Card(
-                        child: Text(
-                          tr('还没有订阅。点右下角「导入」粘贴订阅地址、分享链接或整篇 Clash 配置。'),
-                        ),
-                      ),
-                    ),
-                  for (final (i, p) in subs.indexed)
-                    _RiseIn(
-                      key: ValueKey('rise-${p.id}'),
-                      index: i,
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: _SubscriptionCard(
-                          s: s,
-                          p: p,
-                          nodes: info?.byProfile[p.id],
-                          open: _open.contains('sub:${p.id}'),
-                          onToggle: () => setState(
-                            () => _open.contains('sub:${p.id}')
-                                ? _open.remove('sub:${p.id}')
-                                : _open.add('sub:${p.id}'),
+                  // While a node outside the library is dragged, a floating drop zone
+                  // keeps the library in reach. It is a solid pill with a shadow so it
+                  // never reads as part of the library card underneath.
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: 10,
+                    child: Center(
+                      child: IgnorePointer(
+                        ignoring: !_canDropOnLibrary(_dragging),
+                        child: AnimatedSlide(
+                          offset: _canDropOnLibrary(_dragging)
+                              ? Offset.zero
+                              : const Offset(0, -1.6),
+                          duration: const Duration(milliseconds: 260),
+                          curve: Curves.easeOutBack,
+                          child: AnimatedOpacity(
+                            curve: Curves.easeOutCubic,
+                            opacity: _canDropOnLibrary(_dragging) ? 1 : 0,
+                            duration: const Duration(milliseconds: 180),
+                            child: DragTarget<_Drag>(
+                              onWillAcceptWithDetails: (d) =>
+                                  _canDropOnLibrary(d.data),
+                              onAcceptWithDetails: (d) =>
+                                  _addToLibrary(context, s, d.data.node),
+                              builder: (context, cand, _) =>
+                                  _DropPill(hover: cand.isNotEmpty),
+                            ),
                           ),
-                          onDrag: (d) => setState(() => _dragging = d),
-                          inLibrary: info?.pickIds,
                         ),
                       ),
                     ),
+                  ),
                 ],
-              );
-            },
-          ),
-          // While a node outside the library is dragged, a floating drop zone
-          // keeps the library in reach. It is a solid pill with a shadow so it
-          // never reads as part of the library card underneath.
-          Positioned(
-            left: 0,
-            right: 0,
-            top: 10,
-            child: Center(
-              child: IgnorePointer(
-                ignoring: !_canDropOnLibrary(_dragging),
-                child: AnimatedSlide(
-                  offset: _canDropOnLibrary(_dragging)
-                      ? Offset.zero
-                      : const Offset(0, -1.6),
-                  duration: const Duration(milliseconds: 260),
-                  curve: Curves.easeOutBack,
-                  child: AnimatedOpacity(
-                    curve: Curves.easeOutCubic,
-                    opacity: _canDropOnLibrary(_dragging) ? 1 : 0,
-                    duration: const Duration(milliseconds: 180),
-                    child: DragTarget<_Drag>(
-                      onWillAcceptWithDetails: (d) => _canDropOnLibrary(d.data),
-                      onAcceptWithDetails: (d) =>
-                          _addToLibrary(context, s, d.data.node),
-                      builder: (context, cand, _) =>
-                          _DropPill(hover: cand.isNotEmpty),
-                    ),
-                  ),
-                ),
               ),
             ),
-          ),
-        ],
-      ),
-      // The dock floats over the page, so the button keeps its distance.
-      floatingActionButton: Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.paddingOf(context).bottom),
-        child: _importButton(context, s),
+          ],
+        ),
       ),
     );
   }
 
-  /// What is in use right now, always in reach above the lists.
-  Widget _currentBar(
-    BuildContext context,
-    AppState s,
-    Profile? lib,
-    List<Profile> subs,
-    _Info? info,
-  ) {
-    final m = Mimo.of(context);
+  /// The saved selection uses the same label and picker as the home page.
+  Widget _currentBar(BuildContext context, AppState s, _Info? info) {
     final active = s.active;
-    final nodes = active == null ? null : info?.byProfile[active.id]?.length;
+    final nodes = active == null
+        ? null
+        : active.soloNode != null
+        ? 1
+        : active.kind == 'library'
+        ? info?.picks.length
+        : info?.byProfile[active.id]?.length;
     return PrismBridge(
       child: prism.Card(
-        padding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
-        child: Row(
-          children: [
-            IconBadge(
-              active == null
-                  ? Icons.power_settings_new_rounded
-                  : Icons.check_circle_rounded,
-              size: 34,
-              filled: active != null,
+        padding: EdgeInsets.zero,
+        child: Semantics(
+          label: tr('切换配置'),
+          child: PrismTile(
+            leading: const IconBadge(Icons.layers_outlined, size: 34),
+            title: Text(
+              s.activeLabel,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w700),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    active?.name ?? tr('还没有选择配置'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  Text(
-                    active == null
-                        ? tr('在下面选一个订阅、本地配置或节点库')
-                        : [
-                            if (nodes != null) tr('{0} 个节点', [nodes]),
-                            active.ruleSource == null
-                                ? tr('应用内置规则')
-                                : ruleSourceLabel(s, active.ruleSource),
-                          ].join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: m.muted),
-                  ),
-                ],
-              ),
+            subtitle: Text(
+              s.busy
+                  ? tr('处理中…')
+                  : active == null
+                  ? tr('选择订阅、本地配置或节点')
+                  : [
+                      tr('已选择'),
+                      if (nodes != null) tr('{0} 个节点', [nodes]),
+                    ].join(' · '),
             ),
-            PrismMenuButton(
-              tooltip: tr('切换配置'),
-              icon: Icon(Icons.swap_horiz_rounded, color: m.muted),
-              items: () => [
-                for (final p in [?lib, ...subs])
-                  prism.PopupMenuItem(
-                    label: p.name,
-                    onPressed: () => s.setActive(p.id),
-                  ),
-              ],
-            ),
-          ],
+            trailing: const ProfilePickerButton(),
+          ),
         ),
       ),
     );
@@ -348,12 +319,11 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
     final m = Mimo.of(context);
     final whole = lib.isActive && lib.soloNode == null;
     final open = _open.contains('lib');
-    final ownCount = info?.picks.where((n) => n.ownerProfile == lib.id).length;
-    final subCount = info == null ? null : info.picks.length - ownCount!;
+    final count = info?.picks.length;
     return DragTarget<_Drag>(
       onWillAcceptWithDetails: (d) => _canDropOnLibrary(d.data),
       onAcceptWithDetails: (d) => _addToLibrary(context, s, d.data.node),
-      builder: (context, cand, _) => _ActiveBorder(
+      builder: (context, cand, _) => _ProfileCard(
         active: whole,
         highlight: cand.isNotEmpty,
         onTap: s.busy || whole ? null : () => s.setActive(lib.id),
@@ -364,9 +334,9 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
               padding: const EdgeInsets.fromLTRB(16, 14, 4, 6),
               child: Row(
                 children: [
-                  const IconBadge(
+                  IconBadge(
                     Icons.inventory_2_rounded,
-                    filled: true,
+                    color: m.muted,
                     size: 38,
                   ),
                   const SizedBox(width: 12),
@@ -382,7 +352,10 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                           ),
                         ),
                         Text(
-                          tr('规则：{0}', [ruleSourceLabel(s, lib.ruleSource)]),
+                          [
+                            if (count != null) tr('{0} 个节点', [count]),
+                            ruleSourceLabel(s, lib.ruleSource),
+                          ].join(' · '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 12, color: m.muted),
@@ -390,7 +363,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
                       ],
                     ),
                   ),
-                  if (whole) Tag(tr('当前')),
+                  if (whole) const _ProfileSelection(),
                   PrismMenuButton(
                     tooltip: tr('更多'),
                     icon: Icon(Icons.more_vert_rounded, color: m.muted),
@@ -415,22 +388,30 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 8, 6),
-              child: Row(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
                 children: [
-                  _Stat(tr('自建节点'), '${ownCount ?? '…'}'),
-                  _Stat(tr('从订阅挑选'), '${subCount ?? '…'}'),
-                  prism.TextButton.icon(
-                    onPressed: () => setState(
-                      () => open ? _open.remove('lib') : _open.add('lib'),
+                  ProfilePanelButton(
+                    enabled: !s.busy,
+                    label: tr('挑选节点'),
+                    icon: Icons.add_rounded,
+                    popupBuilder: (_) => ProfileLibraryPicker(origin: context),
+                  ),
+                  ProfilePanelButton(
+                    enabled: !s.busy,
+                    label: tr('查看节点'),
+                    icon: Icons.expand_more_rounded,
+                    popupBuilder: (_) => _ProfileNodesPanel(
+                      origin: context,
+                      profileId: lib.id,
+                      library: true,
+                      onInline: () => setState(
+                        () => open ? _open.remove('lib') : _open.add('lib'),
+                      ),
+                      inlineOpen: open,
                     ),
-                    icon: Icon(
-                      open
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 20,
-                    ),
-                    label: Text(open ? tr('收起') : tr('查看节点')),
                   ),
                 ],
               ),
@@ -456,6 +437,181 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _AddNodeButton extends StatelessWidget {
+  const _AddNodeButton({required this.s});
+  final AppState s;
+
+  @override
+  Widget build(BuildContext context) {
+    void openImport(ImportStart start) {
+      if (!context.mounted || s.busy) return;
+      push(
+        context,
+        start == ImportStart.form
+            ? const NodeBuilderPage()
+            : ImportPage(start: start),
+      );
+    }
+
+    return ProfilePanelButton(
+      enabled: !s.busy,
+      label: tr('添加'),
+      icon: Icons.add_rounded,
+      popupBuilder: (_) => prism.PopupMenu(
+        maxVisibleItems: (canScanCamera ? 6 : 4) * 3,
+        items: [
+          if (canScanCamera)
+            prism.PopupMenuItem(
+              label: tr('扫描二维码'),
+              subtitle: tr('用相机扫订阅或节点的二维码'),
+              onPressed: () => openImport(ImportStart.camera),
+            ),
+          if (canScanCamera)
+            prism.PopupMenuItem(
+              label: tr('识别图片二维码'),
+              subtitle: tr('从相册里的二维码图片识别'),
+              onPressed: () => openImport(ImportStart.image),
+            ),
+          prism.PopupMenuItem(
+            label: tr('从剪贴板导入'),
+            subtitle: tr('订阅地址、分享链接或整篇 Clash 配置'),
+            onPressed: () => openImport(ImportStart.clipboard),
+          ),
+          prism.PopupMenuItem(
+            label: tr('从文件导入'),
+            subtitle: tr('选择本地 YAML 或文本配置'),
+            onPressed: () => openImport(ImportStart.file),
+          ),
+          prism.PopupMenuItem(
+            label: tr('手动输入'),
+            subtitle: tr('粘贴一大段配置文本'),
+            onPressed: () => openImport(ImportStart.manual),
+          ),
+          prism.PopupMenuItem(
+            label: tr('填写节点参数'),
+            subtitle: tr('一项一项填节点信息'),
+            onPressed: () => openImport(ImportStart.form),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ProfileNodesPanel extends ConsumerStatefulWidget {
+  const _ProfileNodesPanel({
+    required this.origin,
+    required this.profileId,
+    required this.onInline,
+    required this.inlineOpen,
+    this.library = false,
+  });
+  final BuildContext origin;
+  final int profileId;
+  final bool library;
+  final VoidCallback onInline;
+  final bool inlineOpen;
+
+  @override
+  ConsumerState<_ProfileNodesPanel> createState() => _ProfileNodesPanelState();
+}
+
+class _ProfileNodesPanelState extends ConsumerState<_ProfileNodesPanel> {
+  Future<(List<Node>, Set<int>)>? _data;
+  int? _revision;
+
+  Future<(List<Node>, Set<int>)> _load(AppState s) async {
+    final ids = await s.repo.libraryPickIds();
+    final nodes = widget.library
+        ? <Node>[for (final id in ids) ?await s.repo.node(id)]
+        : await s.repo.nodesOf(widget.profileId);
+    return (nodes, ids.toSet());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(appStateProvider);
+    if (_data == null || _revision != s.dataRevision) {
+      _revision = s.dataRevision;
+      _data = _load(s);
+    }
+    return FutureBuilder(
+      future: _data,
+      builder: (context, snapshot) {
+        final data = snapshot.data;
+        final nodes = data?.$1;
+        return ProfilePanelFrame(
+          title: tr('节点'),
+          footer: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!widget.library)
+                DragTarget<_Drag>(
+                  onWillAcceptWithDetails: (d) =>
+                      !s.busy && !(data?.$2.contains(d.data.node.id) ?? true),
+                  onAcceptWithDetails: (d) => s.addLibraryPick(d.data.node.id),
+                  builder: (context, candidates, _) => Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: Text(
+                      candidates.isEmpty ? tr('拖到这里加入节点库') : tr('松手加入节点库'),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Theme.of(context).colorScheme.primary,
+                      ),
+                    ),
+                  ),
+                ),
+              prism.TextButton(
+                onPressed: s.busy || nodes == null
+                    ? null
+                    : () => closeProfilePanel(context, () {
+                        if (widget.origin.mounted) widget.onInline();
+                      }),
+                child: Text(
+                  widget.inlineOpen
+                      ? tr('收起')
+                      : tr('显示全部 {0} 个节点', [nodes?.length ?? 0]),
+                ),
+              ),
+            ],
+          ),
+          child: nodes == null
+              ? Center(
+                  child: snapshot.hasError
+                      ? Text('${snapshot.error}')
+                      : const prism.ActivityIndicator(),
+                )
+              : nodes.isEmpty
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Text(tr('{0} 个节点', [0])),
+                )
+              : _NodeList(
+                  s: s,
+                  list: widget.library ? 'lib' : 'sub:${widget.profileId}',
+                  nodes: nodes,
+                  lazy: true,
+                  panelOrigin: widget.origin,
+                  inLibrary: data!.$2,
+                  onReorder: (ids) {
+                    if (s.busy) return;
+                    if (widget.library) {
+                      s.setLibraryPicks(ids);
+                    } else {
+                      s.reorderNodes(ids);
+                    }
+                  },
+                  onRemove: widget.library
+                      ? (n) => s.removeLibraryPick(n.id)
+                      : null,
+                  onDrag: (_) {},
+                ),
+        );
+      },
     );
   }
 }
@@ -522,7 +678,11 @@ class _NodeList extends StatefulWidget {
     this.activeId,
     this.onRemove,
     this.inLibrary,
+    this.lazy = false,
+    this.panelOrigin,
   });
+  final bool lazy;
+  final BuildContext? panelOrigin;
   final AppState s;
   final String list;
   final List<Node> nodes;
@@ -548,8 +708,14 @@ class _NodeListState extends State<_NodeList> {
 
   @override
   Widget build(BuildContext context) {
-    final m = Mimo.of(context);
     final nodes = widget.nodes;
+    if (widget.lazy) {
+      return ListView.builder(
+        padding: const EdgeInsets.only(bottom: 8),
+        itemCount: nodes.length,
+        itemBuilder: (context, index) => _dragRow(context, nodes[index]),
+      );
+    }
     final shown = _all ? nodes : nodes.take(_cap).toList();
     return Column(
       children: [
@@ -559,60 +725,7 @@ class _NodeListState extends State<_NodeList> {
               padding: EdgeInsets.only(left: 60),
               child: prism.Divider(height: 1, thickness: 1),
             ),
-          DragTarget<_Drag>(
-            onWillAcceptWithDetails: (d) =>
-                d.data.list == widget.list && d.data.node.id != n.id,
-            onAcceptWithDetails: (d) {
-              final ids = [
-                for (final x in nodes)
-                  if (x.id != d.data.node.id) x.id,
-              ];
-              ids.insert(ids.indexOf(n.id), d.data.node.id);
-              widget.onReorder(ids);
-            },
-            builder: (context, cand, _) => LongPressDraggable<_Drag>(
-              data: _Drag(n, widget.list),
-              onDragStarted: () => widget.onDrag(_Drag(n, widget.list)),
-              onDragEnd: (_) => widget.onDrag(null),
-              feedback: prism.Surface(
-                elevation: 10,
-                shape: prism.AppShape.all(kRadiusSmall),
-                color: m.panelHigh,
-                child: SizedBox(
-                  width: 300,
-                  child: PrismTile(
-                    leading: const IconBadge(
-                      Icons.drag_indicator_rounded,
-                      size: 30,
-                      filled: true,
-                    ),
-                    title: Text(
-                      n.remark ?? n.upstreamName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                ),
-              ),
-              childWhenDragging: Opacity(
-                opacity: 0.35,
-                child: _row(context, n),
-              ),
-              child: Container(
-                decoration: BoxDecoration(
-                  border: cand.isNotEmpty
-                      ? Border(
-                          top: BorderSide(
-                            color: Theme.of(context).colorScheme.primary,
-                            width: 2.5,
-                          ),
-                        )
-                      : null,
-                ),
-                child: _row(context, n),
-              ),
-            ),
-          ),
+          _dragRow(context, n),
         ],
         if (!_all && nodes.length > _cap)
           InkWell(
@@ -633,93 +746,123 @@ class _NodeListState extends State<_NodeList> {
     );
   }
 
+  Widget _dragRow(BuildContext context, Node n) {
+    final m = Mimo.of(context);
+    final nodes = widget.nodes;
+    return DragTarget<_Drag>(
+      onWillAcceptWithDetails: (d) =>
+          !widget.s.busy &&
+          d.data.list == widget.list &&
+          d.data.node.id != n.id,
+      onAcceptWithDetails: (d) {
+        final ids = [
+          for (final x in nodes)
+            if (x.id != d.data.node.id) x.id,
+        ];
+        ids.insert(ids.indexOf(n.id), d.data.node.id);
+        widget.onReorder(ids);
+      },
+      builder: (context, cand, _) => LongPressDraggable<_Drag>(
+        maxSimultaneousDrags: widget.s.busy ? 0 : 1,
+        data: _Drag(n, widget.list),
+        onDragStarted: () => widget.onDrag(_Drag(n, widget.list)),
+        onDragEnd: (_) => widget.onDrag(null),
+        feedback: prism.Surface(
+          elevation: 10,
+          shape: prism.AppShape.all(kRadiusSmall),
+          color: m.panelHigh,
+          child: SizedBox(
+            width: 300,
+            child: PrismTile(
+              leading: const IconBadge(
+                Icons.drag_indicator_rounded,
+                size: 30,
+                filled: true,
+              ),
+              title: Text(
+                n.remark ?? n.upstreamName,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ),
+        childWhenDragging: Opacity(opacity: 0.35, child: _row(context, n)),
+        child: Container(
+          decoration: BoxDecoration(
+            border: cand.isNotEmpty
+                ? Border(
+                    top: BorderSide(
+                      color: Theme.of(context).colorScheme.primary,
+                      width: 2.5,
+                    ),
+                  )
+                : null,
+          ),
+          child: _row(context, n),
+        ),
+      ),
+    );
+  }
+
   Widget _row(BuildContext context, Node n) {
     final m = Mimo.of(context);
     final active = n.id == widget.activeId && widget.activeId != null;
     final inLib = widget.inLibrary?.contains(n.id);
-    // The node row'widget.s menu, once per row: the menu items only pick a value.
+    // The row's menu chooses an action after its own return animation.
+    final origin = widget.panelOrigin ?? context;
     Future<void> pick(String v) async {
-      switch (v) {
-        case 'edit':
-          if (n.mihomoSpec == null) {
-            await push(context, NodePage(nodeId: n.id));
-          } else {
-            await push(context, NodeFormPage(nodeId: n.id));
-            await widget.s.change(() async {});
-          }
-        case 'detail':
-          await push(context, NodePage(nodeId: n.id));
-        case 'lib':
-          await widget.s.addLibraryPick(n.id);
-          if (context.mounted) {
-            snack(context, tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]));
-          }
-        case 'remove':
-          widget.onRemove?.call(n);
-        case 'unlib':
-          await widget.s.removeLibraryPick(n.id);
-          if (context.mounted) {
-            snack(context, tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]));
-          }
-        case 'delete':
-          if (await confirm(
-            context,
-            tr('删除「{0}」？', [n.remark ?? n.upstreamName]),
-            tr('这个自建节点会被删除。'),
-            ok: tr('删除'),
-            danger: true,
-          )) {
-            await widget.s.editNodes(() => widget.s.repo.deleteNodes([n.id]));
-          }
+      Future<void> perform() async {
+        switch (v) {
+          case 'edit':
+            if (n.mihomoSpec == null) {
+              await push(origin, NodePage(nodeId: n.id));
+            } else {
+              await push(origin, NodeFormPage(nodeId: n.id));
+              await widget.s.change(() async {});
+            }
+          case 'detail':
+            await push(origin, NodePage(nodeId: n.id));
+          case 'lib':
+            await widget.s.addLibraryPick(n.id);
+            if (origin.mounted) {
+              snack(origin, tr('已加入节点库：{0}', [n.remark ?? n.upstreamName]));
+            }
+          case 'remove':
+            widget.onRemove?.call(n);
+          case 'unlib':
+            await widget.s.removeLibraryPick(n.id);
+            if (origin.mounted) {
+              snack(origin, tr('已移出节点库：{0}', [n.remark ?? n.upstreamName]));
+            }
+          case 'delete':
+            if (await confirm(
+              origin,
+              tr('删除「{0}」？', [n.remark ?? n.upstreamName]),
+              tr('这个自建节点会被删除。'),
+              ok: tr('删除'),
+              danger: true,
+            )) {
+              await widget.s.editNodes(() => widget.s.repo.deleteNodes([n.id]));
+            }
+        }
+      }
+
+      if (widget.panelOrigin == null) {
+        await perform();
+      } else {
+        await closeProfilePanel(context, () {
+          if (origin.mounted && !widget.s.busy) perform();
+        });
       }
     }
 
-    return PrismTile(
-      selected: active,
-      leading: IconBadge(
-        active ? Icons.radio_button_checked_rounded : Icons.dns_rounded,
-        size: 30,
-        color: n.stale ? m.muted : null,
-      ),
-      title: Text(
-        n.remark ?? n.upstreamName,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-          color: n.stale ? m.muted : null,
-        ),
-      ),
-      subtitle: Text(
-        [
-          n.type,
-          _server(n),
-          if (n.userPatch != null) tr('已修改'),
-        ].where((x) => x.isNotEmpty).join(' · '),
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          NodeTags(n),
-          if (widget.list == 'own' && inLib == false) ...[
-            const SizedBox(width: 4),
-            Tag(tr('不在库中'), color: m.muted),
-          ],
-          if (widget.list.startsWith('sub:') && inLib == true) ...[
-            const SizedBox(width: 4),
-            Icon(
-              Icons.inventory_2_rounded,
-              size: 15,
-              color: Theme.of(context).colorScheme.primary,
-            ),
-          ],
-          if (n.stale) ...[
-            const SizedBox(width: 4),
-            Tag(tr('已移除'), color: m.muted),
-          ],
-          PrismMenuButton(
+    final nodeMenu = widget.s.busy
+        ? prism.IconButton(
+            onPressed: null,
+            icon: const Icon(Icons.more_vert_rounded),
+          )
+        : PrismMenuButton(
             tooltip: tr('更多'),
             icon: Icon(Icons.more_vert_rounded, color: m.muted, size: 20),
             items: () => [
@@ -754,12 +897,101 @@ class _NodeListState extends State<_NodeList> {
                   onPressed: () => pick('delete'),
                 ),
             ],
-          ),
-        ],
+          );
+
+    return PrismTile(
+      selected: active,
+      leading: IconBadge(
+        active ? Icons.radio_button_checked_rounded : Icons.dns_rounded,
+        size: 30,
+        color: n.stale ? m.muted : null,
       ),
-      onTap: widget.onTap == null
-          ? () => push(context, NodePage(nodeId: n.id))
-          : () => widget.onTap!(n),
+      title: Text(
+        n.remark ?? n.upstreamName,
+        maxLines: widget.lazy ? 2 : 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+          color: n.stale ? m.muted : null,
+        ),
+      ),
+      subtitle: widget.lazy
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  [
+                    n.type,
+                    _server(n),
+                    if (n.userPatch != null) tr('已修改'),
+                    if (n.stale) tr('已移除'),
+                  ].where((v) => v.isNotEmpty).join(' · '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                NodeTags(n),
+                if (widget.list.startsWith('sub:') && inLib == true)
+                  Text(
+                    tr('节点库'),
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                      fontSize: 11,
+                    ),
+                  ),
+              ],
+            )
+          : Text(
+              [
+                n.type,
+                _server(n),
+                if (n.userPatch != null) tr('已修改'),
+              ].where((x) => x.isNotEmpty).join(' · '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+      trailing: widget.lazy
+          ? nodeMenu
+          : Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                NodeTags(n),
+                if (widget.list == 'own' && inLib == false) ...[
+                  const SizedBox(width: 4),
+                  Tag(tr('不在库中'), color: m.muted),
+                ],
+                if (widget.list.startsWith('sub:') && inLib == true) ...[
+                  const SizedBox(width: 4),
+                  Icon(
+                    Icons.inventory_2_rounded,
+                    size: 15,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ],
+                if (n.stale) ...[
+                  const SizedBox(width: 4),
+                  Tag(tr('已移除'), color: m.muted),
+                ],
+                nodeMenu,
+              ],
+            ),
+      onTap: widget.s.busy
+          ? null
+          : () {
+              void action() {
+                if (!origin.mounted || widget.s.busy) return;
+                if (widget.onTap == null) {
+                  push(origin, NodePage(nodeId: n.id));
+                } else {
+                  widget.onTap!(n);
+                }
+              }
+
+              if (widget.panelOrigin == null) {
+                action();
+              } else {
+                closeProfilePanel(context, action);
+              }
+            },
     );
   }
 
@@ -775,29 +1007,27 @@ class _NodeListState extends State<_NodeList> {
 }
 
 class _Section extends StatelessWidget {
-  const _Section(this.title, {this.hint, this.action, this.icon});
+  const _Section(this.title, {this.action});
   final String title;
-  final String? hint;
   final Widget? action;
-  final IconData? icon;
   @override
   Widget build(BuildContext context) {
-    return PrismBridge(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(8, 20, 8, 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            if (icon != null) ...[
-              IconBadge(icon!, size: 30),
-              const SizedBox(width: 10),
-            ],
-            Expanded(
-              child: prism.ListHeader(title: title, caption: hint),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 16, 0, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: TextStyle(
+                color: Mimo.of(context).muted,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            ?action,
-          ],
-        ),
+          ),
+          ?action,
+        ],
       ),
     );
   }
@@ -807,8 +1037,7 @@ class _Section extends StatelessWidget {
 class ProfilesPageRoute extends StatelessWidget {
   const ProfilesPageRoute({super.key});
   @override
-  Widget build(BuildContext context) =>
-      Scaffold(appBar: mimoBar(context, tr('配置')), body: const ProfilesPage());
+  Widget build(BuildContext context) => const ProfilesPage(standalone: true);
 }
 
 String ruleSourceLabel(AppState s, String? src) {
@@ -824,9 +1053,52 @@ String ruleSourceLabel(AppState s, String? src) {
   return tr('内置模板：绕过大陆');
 }
 
-/// A tappable panel with the accent outline when the profile is in use.
-class _ActiveBorder extends StatelessWidget {
-  const _ActiveBorder({
+class _ProfileAction extends StatelessWidget {
+  const _ProfileAction({
+    required this.onPressed,
+    required this.icon,
+    required this.label,
+  });
+
+  final VoidCallback? onPressed;
+  final Widget icon;
+  final Widget label;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = Mimo.of(context);
+    return prism.FilledButton.icon(
+      style: prism.ButtonStyle.from(
+        foregroundColor: Theme.of(context).colorScheme.onSurface
+            .withValues(alpha: 0.82),
+        backgroundColor: m.panelHigh,
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        minimumSize: const Size(0, 40),
+      ),
+      onPressed: onPressed,
+      icon: icon,
+      label: label,
+    );
+  }
+}
+
+class _ProfileSelection extends StatelessWidget {
+  const _ProfileSelection();
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tr('已选择'),
+    child: Icon(
+      Icons.check_circle_rounded,
+      color: Theme.of(context).colorScheme.primary,
+      size: 22,
+    ),
+  );
+}
+
+class _ProfileCard extends StatelessWidget {
+  const _ProfileCard({
     required this.active,
     required this.child,
     this.onTap,
@@ -839,49 +1111,26 @@ class _ActiveBorder extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final cs = Theme.of(context).colorScheme;
-    return AnimatedContainer(
-      curve: Curves.easeOutCubic,
-      duration: const Duration(milliseconds: 240),
-      decoration: BoxDecoration(
-        color: m.panel,
-        gradient: active || highlight ? m.accentSoft : null,
-        borderRadius: BorderRadius.circular(kRadius),
-        border: Border.all(
-          color: highlight
-              ? cs.primary
-              : (active ? cs.primary.withValues(alpha: 0.7) : m.border),
-          width: active || highlight ? 1.5 : 1,
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: prism.PressRegion(
-        onTap: onTap,
-        overlay: prism.PressRegion.pressOverlay,
-        child: child,
-      ),
-    );
-  }
-}
-
-class _Stat extends StatelessWidget {
-  const _Stat(this.label, this.value);
-  final String label, value;
-  @override
-  Widget build(BuildContext context) {
-    final m = Mimo.of(context);
-    return Expanded(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: TextStyle(fontSize: 11, color: m.muted)),
-          const SizedBox(height: 2),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w700),
+    return Semantics(
+      selected: active,
+      child: AnimatedContainer(
+        curve: Curves.easeOutCubic,
+        duration: const Duration(milliseconds: 240),
+        decoration: BoxDecoration(
+          color: m.panel,
+          gradient: highlight ? m.accentSoft : null,
+          borderRadius: BorderRadius.circular(kRadius),
+          border: Border.all(
+            color: highlight ? cs.primary : Colors.transparent,
+            width: 1.5,
           ),
-        ],
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: prism.PressRegion(
+          onTap: onTap,
+          overlay: prism.PressRegion.pressOverlay,
+          child: child,
+        ),
       ),
     );
   }
@@ -996,7 +1245,7 @@ class _SubscriptionCard extends StatelessWidget {
     }
     final leftColor = ratio != null && ratio > 0.9 ? m.bad : null;
 
-    return _ActiveBorder(
+    return _ProfileCard(
       active: p.isActive,
       onTap: s.busy || p.isActive ? null : () => s.setActive(p.id),
       child: Padding(
@@ -1011,7 +1260,7 @@ class _SubscriptionCard extends StatelessWidget {
                   child: IconBadge(
                     local ? Icons.description_rounded : Icons.cloud_rounded,
                     size: 34,
-                    color: local ? Mimo.cyan : null,
+                    color: m.muted,
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -1044,7 +1293,7 @@ class _SubscriptionCard extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (p.isActive) Tag(tr('当前')),
+                if (p.isActive) const _ProfileSelection(),
                 if (!local)
                   prism.IconButton(
                     tooltip: tr('更新'),
@@ -1169,28 +1418,33 @@ class _SubscriptionCard extends StatelessWidget {
                   style: TextStyle(color: cs.error, fontSize: 12),
                 ),
               ),
-            Row(
-              children: [
-                if (local)
-                  prism.TextButton.icon(
-                    onPressed: s.busy
-                        ? null
-                        : () => push(context, LocalProfilePage(profile: p)),
-                    icon: const Icon(Icons.edit_outlined, size: 18),
-                    label: Text(tr('编辑')),
+            Padding(
+              padding: const EdgeInsets.only(top: 8, right: 12, bottom: 6),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  if (local)
+                    _ProfileAction(
+                      onPressed: s.busy
+                          ? null
+                          : () => push(context, LocalProfilePage(profile: p)),
+                      icon: const Icon(Icons.edit_outlined, size: 18),
+                      label: Text(tr('编辑')),
+                    ),
+                  ProfilePanelButton(
+                    enabled: !s.busy,
+                    label: tr('查看节点'),
+                    icon: Icons.expand_more_rounded,
+                    popupBuilder: (_) => _ProfileNodesPanel(
+                      origin: context,
+                      profileId: p.id,
+                      onInline: onToggle,
+                      inlineOpen: open,
+                    ),
                   ),
-                const Spacer(),
-                prism.TextButton.icon(
-                  onPressed: onToggle,
-                  icon: Icon(
-                    open
-                        ? Icons.expand_less_rounded
-                        : Icons.expand_more_rounded,
-                    size: 20,
-                  ),
-                  label: Text(open ? tr('收起') : tr('查看节点')),
-                ),
-              ],
+                ],
+              ),
             ),
             if (open && nodes != null)
               Padding(

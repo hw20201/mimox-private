@@ -29,9 +29,9 @@ class ProfileImportButton extends StatelessWidget {
           tooltip: tr('导入'),
           icon: const Icon(Icons.add_rounded),
           style: prism.ButtonStyle.from(
-            fixedSize: const Size.square(56),
+            fixedSize: const Size.square(44),
             padding: EdgeInsets.zero,
-            iconSize: 26,
+            iconSize: 24,
             foregroundColor: cs.primary,
             disabledForegroundColor: cs.onSurface.withValues(alpha: 0.38),
             backgroundColor: Colors.transparent,

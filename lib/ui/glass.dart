@@ -1,6 +1,10 @@
 import 'dart:ui' show ImageFilter;
 
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
+
+import 'dock/navigation_dock.dart' as dock;
+import 'prism_bridge.dart';
 
 import 'theme.dart';
 
@@ -106,10 +110,8 @@ class GlassSegment<T> {
   final IconData? icon;
 }
 
-/// A segmented control made of one frosted track and a lens that springs to
-/// the chosen segment: the labels fade between muted and lit, and the lens
-/// overshoots a hair before settling.
-class GlassSegments<T> extends StatefulWidget {
+/// Adapts mode values to the same control used by the navigation dock.
+class GlassSegments<T> extends StatelessWidget {
   const GlassSegments({
     super.key,
     required this.segments,
@@ -126,123 +128,82 @@ class GlassSegments<T> extends StatefulWidget {
   final ValueChanged<T>? onChanged;
   final double height;
   final bool onDark;
-
-  /// The lens colour when the choice is live; a neutral pane otherwise.
   final Color? accent;
   final double fontSize;
 
   @override
-  State<GlassSegments<T>> createState() => _GlassSegmentsState<T>();
+  Widget build(BuildContext context) {
+    if (segments.isEmpty) return const SizedBox.shrink();
+    final enabled = onChanged != null;
+    final index = segments.indexWhere((segment) => segment.value == selected);
+    return Semantics(
+      enabled: enabled,
+      child: ExcludeFocus(
+        excluding: !enabled,
+        child: IgnorePointer(
+          ignoring: !enabled,
+          child: Opacity(
+            opacity: enabled ? 1 : 0.45,
+            child: SizedBox(
+              height: height,
+              child: dock.FloatingNavigationBar(
+                key: ValueKey(enabled),
+                destinations: [
+                  for (final segment in segments)
+                    dock.NavigationDockDestination.text(
+                      label: segment.label,
+                      icon: segment.icon,
+                    ),
+                ],
+                selectedIndex: index < 0 ? 0 : index,
+                labelSize: fontSize,
+                onSelected: (index) {
+                  final value = segments[index].value;
+                  if (value != selected) onChanged?.call(value);
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
-class _GlassSegmentsState<T> extends State<GlassSegments<T>> {
-  int _last = 0;
+class _ControlGlass extends StatelessWidget {
+  const _ControlGlass({
+    required this.child,
+    this.lens = false,
+    this.pressed = false,
+  });
+  final Widget child;
+  final bool lens;
+  final bool pressed;
 
   @override
   Widget build(BuildContext context) {
-    final n = widget.segments.length;
-    final i = widget.segments.indexWhere((x) => x.value == widget.selected);
-    if (i >= 0) _last = i;
-    final pad = widget.height >= 48 ? 4.0 : 3.0;
-    final r = BorderRadius.circular(widget.height / 2);
-    return SizedBox(
-      height: widget.height,
-      child: GlassSurface(
-        radius: widget.height / 2,
-        onDark: widget.onDark,
-        blur: 20,
-        padding: EdgeInsets.all(pad),
-        child: Stack(
-          children: [
-            AnimatedAlign(
-              duration: const Duration(milliseconds: 340),
-              curve: Curves.easeOutBack,
-              alignment: Alignment(n <= 1 ? 0 : -1 + 2 * _last / (n - 1), 0),
-              child: FractionallySizedBox(
-                widthFactor: 1 / n,
-                heightFactor: 1,
-                child: AnimatedOpacity(
-                  duration: const Duration(milliseconds: 180),
-                  opacity: i >= 0 ? 1 : 0,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 240),
-                    curve: Curves.easeOut,
-                    decoration: BoxDecoration(
-                      borderRadius: r,
-                      color: widget.onDark
-                          ? Colors.white.withValues(alpha: 0.14)
-                          : Colors.white.withValues(alpha: 0.85),
-                      border: Border.all(
-                        color: (widget.accent ?? Colors.white).withValues(
-                          alpha: widget.onDark ? 0.35 : 0.25,
-                        ),
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: (widget.accent ?? Mimo.violet).withValues(
-                            alpha: 0.25,
-                          ),
-                          blurRadius: 12,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final (k, x) in widget.segments.indexed)
-                  Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onChanged == null
-                          ? null
-                          : () => widget.onChanged!(x.value),
-                      child: TweenAnimationBuilder<Color?>(
-                        tween: ColorTween(
-                          end: k == i
-                              ? (widget.onDark ? Colors.white : Colors.black)
-                              : (widget.onDark
-                                    ? Colors.white.withValues(alpha: 0.45)
-                                    : Colors.black.withValues(alpha: 0.45)),
-                        ),
-                        duration: const Duration(milliseconds: 240),
-                        curve: Curves.easeOut,
-                        builder: (context, color, _) => Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            if (x.icon != null) ...[
-                              Icon(
-                                x.icon,
-                                size: widget.fontSize + 2,
-                                color: color,
-                              ),
-                              const SizedBox(width: 5),
-                            ],
-                            Flexible(
-                              child: Text(
-                                x.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.fade,
-                                softWrap: false,
-                                style: TextStyle(
-                                  fontSize: widget.fontSize,
-                                  fontWeight: FontWeight.w700,
-                                  color: color,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ],
+    final scheme = prismSchemeOf(context);
+    if (!prism.LiquidGlassScope.of(context)) {
+      return GlassSurface(
+        radius: 40,
+        onDark: Theme.of(context).brightness == Brightness.dark,
+        pressed: pressed,
+        child: child,
+      );
+    }
+    return prism.LiquidGlass(
+      style: lens
+          ? prism.LiquidGlassStyle.lens(scheme)
+          : prism.LiquidGlassStyle.pill(scheme),
+      pressed: pressed,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: lens
+              ? scheme.onSurface.withValues(alpha: 0.10)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(40),
         ),
+        child: child,
       ),
     );
   }
@@ -423,7 +384,14 @@ class GlassSlider extends StatefulWidget {
 class _GlassSliderState extends State<GlassSlider> {
   bool _dragging = false;
 
+  @override
+  void didUpdateWidget(covariant GlassSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onChanged == null) _dragging = false;
+  }
+
   double _snap(double v) {
+    if (widget.max <= widget.min) return widget.min;
     final t = (v - widget.min).clamp(0.0, widget.max - widget.min);
     final d = widget.divisions;
     if (d == null || d <= 0) return widget.min + t;
@@ -452,83 +420,120 @@ class _GlassSliderState extends State<GlassSlider> {
           widget.onChanged!(_snap(v));
         }
 
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: (_) => setState(() => _dragging = true),
-          onHorizontalDragUpdate: (d) => update(d.localPosition),
-          onHorizontalDragEnd: (_) => setState(() => _dragging = false),
-          onTapDown: (d) => update(d.localPosition),
-          child: SizedBox(
-            height: 40,
-            child: Stack(
-              alignment: Alignment.centerLeft,
-              children: [
-                Container(
-                  height: 6,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(3),
-                    color: (widget.onDark ? Colors.white : Colors.black)
-                        .withValues(alpha: 0.10),
-                  ),
-                ),
-                FractionallySizedBox(
-                  widthFactor: frac,
-                  child: Container(
+        final enabled = widget.onChanged != null && span > 0;
+        final steps = (widget.divisions ?? 0) > 0 ? widget.divisions! : 100;
+        return Semantics(
+          enabled: enabled,
+          label: widget.label,
+          value: widget.value.toStringAsFixed(1),
+          increasedValue: enabled
+              ? _snap(widget.value + span / steps).toStringAsFixed(1)
+              : null,
+          decreasedValue: enabled
+              ? _snap(widget.value - span / steps).toStringAsFixed(1)
+              : null,
+          onIncrease: enabled
+              ? () => widget.onChanged!(_snap(widget.value + span / steps))
+              : null,
+          onDecrease: enabled
+              ? () => widget.onChanged!(_snap(widget.value - span / steps))
+              : null,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onHorizontalDragStart: enabled
+                ? (_) => setState(() => _dragging = true)
+                : null,
+            onHorizontalDragUpdate: enabled
+                ? (d) {
+                    if (d.delta.dx != 0) update(d.localPosition);
+                  }
+                : null,
+            onHorizontalDragEnd: enabled
+                ? (_) => setState(() => _dragging = false)
+                : null,
+            onHorizontalDragCancel: enabled
+                ? () => setState(() => _dragging = false)
+                : null,
+            onTapUp: enabled ? (d) => update(d.localPosition) : null,
+            child: SizedBox(
+              height: 40,
+              child: Stack(
+                alignment: Alignment.centerLeft,
+                children: [
+                  Container(
                     height: 6,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(3),
-                      gradient: LinearGradient(
-                        colors: [accent.withValues(alpha: 0.55), accent],
+                      color: (widget.onDark ? Colors.white : Colors.black)
+                          .withValues(alpha: 0.10),
+                    ),
+                  ),
+                  FractionallySizedBox(
+                    widthFactor: frac,
+                    child: Container(
+                      height: 6,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(3),
+                        gradient: LinearGradient(
+                          colors: [accent.withValues(alpha: 0.55), accent],
+                        ),
                       ),
                     ),
                   ),
-                ),
-                AnimatedPositioned(
-                  duration: _dragging
-                      ? Duration.zero
-                      : const Duration(milliseconds: 260),
-                  curve: Curves.easeOutBack,
-                  left: (w - knob) * frac,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 150),
-                    width: knob,
-                    height: knob,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: widget.onDark ? Colors.white : Colors.white,
-                      border: Border.all(
-                        color: accent.withValues(alpha: 0.5),
-                        width: 1.5,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: accent.withValues(
-                            alpha: _dragging ? 0.45 : 0.25,
+                  AnimatedPositioned(
+                    duration: _dragging
+                        ? Duration.zero
+                        : const Duration(milliseconds: 260),
+                    curve: Curves.easeOutBack,
+                    left: (w - knob) * frac,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      width: knob,
+                      height: knob,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _dragging ? Colors.transparent : Colors.white,
+                        border: Border.all(
+                          color: accent.withValues(alpha: 0.5),
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: accent.withValues(
+                              alpha: _dragging ? 0.45 : 0.25,
+                            ),
+                            blurRadius: _dragging ? 16 : 8,
                           ),
-                          blurRadius: _dragging ? 16 : 8,
-                        ),
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.20),
-                          blurRadius: 4,
-                          offset: const Offset(0, 1),
-                        ),
-                      ],
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.20),
+                            blurRadius: 4,
+                            offset: const Offset(0, 1),
+                          ),
+                        ],
+                      ),
+                      child: _dragging
+                          ? const _ControlGlass(
+                              lens: true,
+                              pressed: true,
+                              child: SizedBox.expand(),
+                            )
+                          : null,
                     ),
                   ),
-                ),
-                if (widget.label != null)
-                  Positioned(
-                    right: 0,
-                    child: Text(
-                      widget.label!,
-                      style: TextStyle(
-                        color: m.muted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
+                  if (widget.label != null)
+                    Positioned(
+                      right: 0,
+                      child: Text(
+                        widget.label!,
+                        style: TextStyle(
+                          color: m.muted,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         );

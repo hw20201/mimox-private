@@ -317,7 +317,7 @@ class _EarthPageState extends ConsumerState<EarthPage> {
         focus: _focus,
         showArc: s.running,
         overlayOpacity: overlay,
-        onPinTap: (id) => _openRegion(s, regions.firstWhere((r) => r.id == id)),
+        popupBuilder: (context, id) => _RegionPopup(regionId: id),
       ),
     );
     // Panels re-enter on any arrangement change (side by side, stacked,
@@ -947,10 +947,59 @@ class _SidePanel extends StatelessWidget {
   }
 }
 
+/// The same native platter/resting-glass handoff used by prism's PopupMenu.
+/// The route owns the bending pane during both morph directions.
+class _RegionPopup extends StatefulWidget {
+  const _RegionPopup({required this.regionId});
+  final String regionId;
+
+  @override
+  State<_RegionPopup> createState() => _RegionPopupState();
+}
+
+class _RegionPopupState extends State<_RegionPopup> {
+  // Keep the lazy viewport and its scroll offset while its glass hands back
+  // to the native morph platter during dismissal.
+  final _contentKey = GlobalKey();
+
+  @override
+  Widget build(BuildContext context) {
+    final animation = ModalRoute.of(context)!.animation!;
+    return PrismBridge(
+      // Popup routes sit above the page's Material text defaults.
+      child: DefaultTextStyle(
+        style: Theme.of(context).textTheme.bodyMedium!
+            .copyWith(color: Theme.of(context).colorScheme.onSurface),
+        child: Builder(
+          builder: (context) => AnimatedBuilder(
+            animation: animation,
+            builder: (context, child) {
+              if (!animation.isCompleted) return child!;
+              return prism.LiquidGlass(
+                style: prism.LiquidGlassStyle.menu(prismSchemeOf(context)),
+                borderRadius: BorderRadius.circular(prism.AppCorner.xl),
+                child: child,
+              );
+            },
+            child: KeyedSubtree(
+              key: _contentKey,
+              child: SizedBox(
+                width: 380,
+                child: _RegionSheet(regionId: widget.regionId, popup: true),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Nodes of one region; tap to use it as the exit.
 class _RegionSheet extends ConsumerWidget {
-  const _RegionSheet({required this.regionId});
+  const _RegionSheet({required this.regionId, this.popup = false});
   final String regionId;
+  final bool popup;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -965,100 +1014,127 @@ class _RegionSheet extends ConsumerWidget {
     if (r == null) return const SizedBox(height: 120);
     final chain = g == null ? const <String>[] : s.chainOf(g.name);
     final leaf = chain.isEmpty ? null : chain.last;
-    final h = MediaQuery.sizeOf(context).height;
+    final media = MediaQuery.of(context);
+    final h =
+        media.size.height - media.padding.vertical - media.viewInsets.bottom;
     return PrismBridge(
-      child: ConstrainedBox(
-        // Leave most of the globe visible so its turn to the region shows.
-        constraints: BoxConstraints(maxHeight: h * 0.42),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
-              child: Row(
-                children: [
-                  _CodeBadge(r.region?.code ?? '?', size: 40),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          r.name,
-                          style: prism.AppTextStyle.title3.of(context),
-                        ),
-                        Text(
-                          tr('{0} 个节点', [r.nodes.length]),
-                          style: prism.AppTextStyle.footnote
-                              .of(context)
-                              .copyWith(color: m.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  prism.TextButton.icon(
-                    onPressed: () => s.testMany(r.nodes),
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: Text(tr('测速')),
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
-                itemCount: r.nodes.length,
-                itemBuilder: (context, i) {
-                  final n = r.nodes[i];
-                  final sel = n == leaf;
-                  final node = s.nodeByName[n];
-                  return PrismTile(
-                    selected: sel,
-                    leading: Icon(
-                      sel
-                          ? Icons.radio_button_checked_rounded
-                          : Icons.radio_button_off_rounded,
-                      size: 20,
-                      color: sel
-                          ? Theme.of(context).colorScheme.primary
-                          : m.muted,
-                    ),
-                    title: Text(
-                      n,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: node == null
-                        ? null
-                        : Row(
-                            children: [
-                              Text(
-                                node.type,
-                                style: TextStyle(
-                                  color: m.muted,
-                                  fontSize: 11.5,
+      child: LayoutBuilder(
+        builder: (context, constraints) => SizedBox(
+          height: math.min(constraints.maxHeight, h * (popup ? 0.60 : 0.42)),
+          child: CustomScrollView(
+            slivers: [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          _CodeBadge(r.region?.code ?? '?', size: 40),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  r.name,
+                                  style: prism.AppTextStyle.title3.of(context),
                                 ),
-                              ),
-                              const SizedBox(width: 6),
-                              NodeTags(node),
-                            ],
+                                Text(
+                                  tr('{0} 个节点', [r.nodes.length]),
+                                  style: prism.AppTextStyle.footnote
+                                      .of(context)
+                                      .copyWith(color: m.muted),
+                                ),
+                              ],
+                            ),
                           ),
-                    trailing: DelayPill(
-                      s.delays[n],
-                      testing: s.testing.contains(n),
-                      onTap: () => s.testOne(n),
-                    ),
-                    onTap: () async {
-                      await s.selectLeaf(n);
-                      if (context.mounted) Navigator.pop(context);
-                    },
-                  );
-                },
+                        ],
+                      ),
+                      Wrap(
+                        alignment: WrapAlignment.end,
+                        children: [
+                          prism.TextButton.icon(
+                            onPressed: s.busy
+                                ? null
+                                : () => s.testMany(r.nodes),
+                            icon: const Icon(Icons.bolt_rounded, size: 18),
+                            label: Text(tr('测速')),
+                          ),
+                          if (popup)
+                            prism.TextButton.icon(
+                              onPressed: () => Navigator.pop(context),
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              label: Text(
+                                MaterialLocalizations.of(context)
+                                    .closeButtonLabel,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ),
-          ],
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
+                sliver: SliverList.builder(
+                  itemCount: r.nodes.length,
+                  itemBuilder: (context, i) {
+                    final n = r.nodes[i];
+                    final sel = n == leaf;
+                    final node = s.nodeByName[n];
+                    return PrismTile(
+                      selected: sel,
+                      leading: Icon(
+                        sel
+                            ? Icons.radio_button_checked_rounded
+                            : Icons.radio_button_off_rounded,
+                        size: 20,
+                        color: sel
+                            ? Theme.of(context).colorScheme.primary
+                            : m.muted,
+                      ),
+                      title: Text(
+                        n,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: node == null
+                          ? null
+                          : Wrap(
+                              spacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  node.type,
+                                  style: TextStyle(
+                                    color: m.muted,
+                                    fontSize: 11.5,
+                                  ),
+                                ),
+                                NodeTags(node),
+                              ],
+                            ),
+                      trailing: DelayPill(
+                        s.delays[n],
+                        testing: s.testing.contains(n),
+                        onTap: s.busy ? null : () => s.testOne(n),
+                      ),
+                      onTap: s.busy
+                          ? null
+                          : () async {
+                              if (s.busy) return;
+                              await s.selectLeaf(n);
+                              if (context.mounted) Navigator.pop(context);
+                            },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1085,12 +1161,7 @@ class _EarthMode extends StatelessWidget {
         ],
         selected: cur,
         accent: Theme.of(context).colorScheme.primary,
-        // The control has no disabled state: while the core is switching,
-        // tapping does nothing instead.
-        onChanged: (id) {
-          if (s.busy || id == cur) return;
-          s.setRunMode(id);
-        },
+        onChanged: s.busy ? null : (id) => s.setRunMode(id),
       ),
     );
   }

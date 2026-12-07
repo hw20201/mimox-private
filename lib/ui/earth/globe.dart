@@ -11,7 +11,9 @@ import 'dart:ui' show PointMode;
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
+import '../prism_bridge.dart';
 import '../theme.dart';
 import 'world_land.dart';
 
@@ -45,6 +47,7 @@ class Globe extends StatefulWidget {
     this.onPinTap,
     this.showArc = true,
     this.overlayOpacity,
+    this.popupBuilder,
   });
   final List<GlobePin> pins;
 
@@ -55,6 +58,9 @@ class Globe extends StatefulWidget {
   final ({double lat, double lon})? focus;
   final ValueChanged<String>? onPinTap;
   final bool showArc;
+
+  /// Built only when a projected country capsule opens its native popup.
+  final Widget Function(BuildContext context, String id)? popupBuilder;
 
   @override
   State<Globe> createState() => _GlobeState();
@@ -95,7 +101,12 @@ Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
       _asset('assets/earth/night.jpg'),
       _asset('assets/earth/clouds.jpg'),
     ]);
-    return _gpuReady = _Gpu(program.fragmentShader(), imgs[0], imgs[1], imgs[2]);
+    return _gpuReady = _Gpu(
+      program.fragmentShader(),
+      imgs[0],
+      imgs[1],
+      imgs[2],
+    );
   } catch (e) {
     debugPrint('earth shader unavailable: $e');
     return null;
@@ -143,6 +154,79 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
   double _idleFor = 10; // seconds since the last interaction
   double _spinLon = 0; // inertia after a fling, degrees per second
   ({double lon, double lat, double fromLon, double fromLat, double p})? _anim;
+  String? _popupPin;
+  List<GlobePin>? _heldPins;
+  Map<String, Rect>? _heldBoxes;
+  Map<String, Rect> _labelBoxes = {};
+  final _openers = <String, VoidCallback>{};
+  bool _focusPending = false;
+  ModalRoute<dynamic>? _popupRoute;
+
+  void _checkOpening(String id) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      // Back can remove a route before its lazy builder ever runs.
+      if (mounted && _popupPin == id && _popupRoute == null) _release();
+    });
+  }
+
+  void _hold(String id) {
+    if (_popupPin != null) return;
+    // A target's inner Listener runs before PopupAnchor's press recognizer.
+    // Freeze before the native route reads or snapshots its source rectangle.
+    _popupPin = id;
+    _heldPins = List.of(widget.pins);
+    _heldBoxes = Map.of(_labelBoxes);
+    _dragging = false;
+    _spinLon = 0;
+  }
+
+  void _release() {
+    if (!mounted) return;
+    setState(() {
+      _popupPin = null;
+      _popupRoute = null;
+      _heldPins = null;
+      _heldBoxes = null;
+      _idleFor = 0;
+      if (_focusPending) {
+        _focusPending = false;
+        _turnToFocus();
+      }
+    });
+  }
+
+  Widget _popup(BuildContext context, String id) {
+    final route = ModalRoute.of(context)!;
+    // completed includes reverse morph and its landing on the actual source.
+    if (_popupRoute != route) {
+      _popupRoute = route;
+      route.completed.whenComplete(() {
+        if (_popupRoute == route) _release();
+      });
+    }
+    return widget.popupBuilder!(context, id);
+  }
+
+  void _turnToFocus() {
+    final f = widget.focus;
+    if (f == null) return;
+    var to = f.lon;
+    while (to - _v.lon > 180) {
+      to -= 360;
+    }
+    while (to - _v.lon < -180) {
+      to += 360;
+    }
+    _anim = (
+      lon: to,
+      lat: (f.lat * 0.75).clamp(-55.0, 55.0),
+      fromLon: _v.lon,
+      fromLat: _v.lat,
+      p: 0,
+    );
+    _idleFor = 0;
+    _spinLon = 0;
+  }
 
   @override
   void initState() {
@@ -177,29 +261,18 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
     super.didUpdateWidget(old);
     final f = widget.focus;
     if (f != null && (old.focus?.lat != f.lat || old.focus?.lon != f.lon)) {
-      // Take the short way round.
-      var to = f.lon;
-      while (to - _v.lon > 180) {
-        to -= 360;
+      if (_popupPin != null) {
+        _focusPending = true;
+      } else {
+        _turnToFocus();
       }
-      while (to - _v.lon < -180) {
-        to += 360;
-      }
-      _anim = (
-        lon: to,
-        lat: (f.lat * 0.75).clamp(-55.0, 55.0),
-        fromLon: _v.lon,
-        fromLat: _v.lat,
-        p: 0,
-      );
-      _idleFor = 0;
-      _spinLon = 0;
     }
   }
 
   void _onTick(Duration now) {
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
+    if (_popupPin != null) return;
     _v.t += dt;
     if (_gpu != null) {
       // The arrival starts when the earth can actually be drawn: while the
@@ -256,7 +329,152 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
         best = p;
       }
     }
-    if (best != null) widget.onPinTap?.call(best.id);
+    if (best == null) return;
+    if (widget.popupBuilder == null) {
+      widget.onPinTap?.call(best.id);
+      return;
+    }
+    if ((widget.overlayOpacity?.value ?? 1) < 1 || _popupPin != null) return;
+    final id = best.id;
+    _hold(id);
+    // A collision-hidden label is promoted before opening so even a marker
+    // tap morphs from a real country capsule rather than an unrelated sheet.
+    if (!_labelBoxes.containsKey(id)) {
+      _heldBoxes = null;
+      setState(() {});
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _popupPin != id) return;
+        _heldBoxes = Map.of(_labelBoxes);
+        final open = _openers[id];
+        if (open == null || !_labelBoxes.containsKey(id)) {
+          _release();
+        } else {
+          open();
+        }
+      });
+    } else {
+      final open = _openers[id];
+      if (open == null) {
+        _release();
+      } else {
+        open();
+      }
+    }
+  }
+
+  Widget _capsule(GlobePin pin, TextStyle style) => PrismBridge(
+    child: Builder(
+      builder: (context) => prism.PopupAnchor(
+        key: ValueKey('region-anchor-${pin.id}'),
+        targetBuilder: (open) {
+          void begin() {
+            _hold(pin.id);
+            open();
+            _checkOpening(pin.id);
+          }
+
+          _openers[pin.id] = begin;
+          final enabled = widget.popupBuilder != null;
+          return Listener(
+            onPointerDown: enabled
+                ? (_) {
+                    _hold(pin.id);
+                    _checkOpening(pin.id);
+                  }
+                : null,
+            child: prism.PressSurface(
+              fill: Colors.transparent,
+              shape: const StadiumBorder(),
+              minimum: const BoxConstraints(),
+              tapTarget: Size.zero,
+              textStyle: style,
+              selected: pin.selected,
+              onPressed: enabled ? begin : null,
+              child: prism.LiquidGlass(
+                style: prism.LiquidGlassStyle.regular(prismSchemeOf(context)),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 3,
+                  ),
+                  child: Text(
+                    pin.label,
+                    key: ValueKey('region-capsule-${pin.id}'),
+                    style: style,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+        popupBuilder: (context) => _popup(context, pin.id),
+      ),
+    ),
+  );
+
+  Map<String, Rect> _placeLabels(
+    Size size,
+    List<GlobePin> pins,
+    Map<String, Size> sizes,
+  ) {
+    final c = size.center(Offset.zero);
+    final r = _radius(size) * _v.zoom;
+    final visible = <(GlobePin, Offset, double)>[];
+    for (final pin in pins) {
+      final q = _project(pin.lat, pin.lon, _v.lon, _v.lat);
+      if (q.z < 0.05) continue;
+      visible.add((pin, Offset(c.dx + r * q.x, c.dy - r * q.y), q.z));
+    }
+    visible.sort((a, b) {
+      if ((a.$1.id == _popupPin) != (b.$1.id == _popupPin)) {
+        return a.$1.id == _popupPin ? -1 : 1;
+      }
+      return a.$1.selected != b.$1.selected
+          ? (a.$1.selected ? -1 : 1)
+          : b.$3.compareTo(a.$3);
+    });
+    final placed = <Rect>[
+      for (final (_, o, _) in visible) Rect.fromCircle(center: o, radius: 5),
+    ];
+    final bounds = Offset.zero & size;
+    final result = <String, Rect>{};
+    for (final (pin, o, _) in visible) {
+      final w = sizes[pin.id]!.width, h = sizes[pin.id]!.height;
+      final candidates = [
+        Rect.fromLTWH(o.dx + 10, o.dy - h / 2, w, h),
+        Rect.fromLTWH(o.dx - 10 - w, o.dy - h / 2, w, h),
+        Rect.fromLTWH(o.dx - w / 2, o.dy - 10 - h, w, h),
+        Rect.fromLTWH(o.dx - w / 2, o.dy + 10, w, h),
+      ];
+      final mine = Rect.fromCircle(center: o, radius: 5);
+      Rect? box;
+      for (final candidate in candidates) {
+        if (!bounds.contains(candidate.topLeft) ||
+            !bounds.contains(candidate.bottomRight)) {
+          continue;
+        }
+        if (placed.any((r) => r != mine && r.overlaps(candidate.inflate(2)))) {
+          continue;
+        }
+        box = candidate;
+        break;
+      }
+      if (box == null && (pin.selected || pin.id == _popupPin)) {
+        final first = candidates.first;
+        box = Rect.fromLTWH(
+          first.left.clamp(0.0, math.max(0, size.width - w)),
+          first.top.clamp(0.0, math.max(0, size.height - h)),
+          w,
+          h,
+        );
+      }
+      if (box == null) continue;
+      placed.add(box);
+      result[pin.id] = box;
+    }
+    return result;
   }
 
   @override
@@ -268,16 +486,47 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
         // One gesture arena for both: a finger spins the globe, two pinch
         // it a little closer (the sphere is capped, it never fills the
         // window).
+        final pins = _heldPins ?? widget.pins;
+        final scaler = MediaQuery.textScalerOf(context);
+        final styles = {
+          for (final pin in pins)
+            pin.id: TextStyle(
+              color: Colors.white,
+              fontSize: pin.selected ? 12.5 : 11,
+              fontWeight: pin.selected ? FontWeight.w700 : FontWeight.w600,
+            ),
+        };
+        final sizes = <String, Size>{};
+        // Measure only when the pin data/text scale changes, not on globe ticks.
+        for (final pin in pins) {
+          final text = TextPainter(
+            text: TextSpan(text: pin.label, style: styles[pin.id]),
+            textDirection: Directionality.of(context),
+            textScaler: scaler,
+            maxLines: 1,
+            ellipsis: '…',
+          )..layout(maxWidth: math.max(1, size.width - 24));
+          sizes[pin.id] = Size(
+            math.min(size.width, text.width + 12),
+            text.height + 6,
+          );
+          text.dispose();
+        }
+        final capsules = {
+          for (final pin in pins) pin.id: _capsule(pin, styles[pin.id]!),
+        };
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapUp: (d) => _tap(d.localPosition, size),
           onScaleStart: (_) {
+            if (_popupPin != null) return;
             _dragging = true;
             _anim = null;
             _spinLon = 0;
             _zoomAtStart = _v.zoom;
           },
           onScaleUpdate: (d) {
+            if (_popupPin != null) return;
             if (d.pointerCount > 1) {
               _v.zoom = (_zoomAtStart * d.scale).clamp(1.0, 2.5);
               return;
@@ -287,24 +536,65 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
             _v.lat = (_v.lat + d.focalPointDelta.dy * k).clamp(-70.0, 70.0);
           },
           onScaleEnd: (d) {
+            if (_popupPin != null) return;
             _dragging = false;
             _idleFor = 0;
-            _spinLon = d.velocity.pixelsPerSecond.dx *
+            _spinLon =
+                d.velocity.pixelsPerSecond.dx *
                 180 /
                 (math.pi * _radius(size) * _v.zoom);
           },
-          child: CustomPaint(
-            size: size,
-            painter: _GlobePainter(
-              _v,
-              widget.pins,
-              widget.home,
-              widget.showArc,
-              m,
-              _gpu,
-              widget.overlayOpacity,
-              loading: _gpuLoading,
-            ),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              CustomPaint(
+                size: size,
+                painter: _GlobePainter(
+                  _v,
+                  pins,
+                  widget.home,
+                  widget.showArc,
+                  m,
+                  _gpu,
+                  widget.overlayOpacity,
+                  loading: _gpuLoading,
+                ),
+              ),
+              AnimatedBuilder(
+                animation: Listenable.merge([_v, widget.overlayOpacity]),
+                builder: (context, _) {
+                  final opacity = widget.overlayOpacity?.value ?? 1;
+                  final layout = _heldBoxes ?? _placeLabels(size, pins, sizes);
+                  _labelBoxes = layout;
+                  return Stack(
+                    children: [
+                      for (final pin in pins)
+                        if (layout[pin.id] case final box?)
+                          Positioned.fromRect(
+                            key: ValueKey('region-position-${pin.id}'),
+                            rect: box,
+                            child: IgnorePointer(
+                              ignoring: opacity < 1,
+                              child: Opacity(
+                                opacity:
+                                    opacity *
+                                    (0.45 +
+                                            _project(
+                                              pin.lat,
+                                              pin.lon,
+                                              _v.lon,
+                                              _v.lat,
+                                            ).z)
+                                        .clamp(0.0, 1.0),
+                                child: capsules[pin.id]!,
+                              ),
+                            ),
+                          ),
+                    ],
+                  );
+                },
+              ),
+            ],
           ),
         );
       },
@@ -642,24 +932,11 @@ class _GlobePainter extends CustomPainter {
       if (q.z < 0.05) continue;
       visible.add((pin, Offset(c.dx + r * q.x, c.dy - r * q.y), q.z));
     }
-    // Dots back to front, then labels: the selected one first, then by
-    // closeness to the viewer; a label that would overlap one already placed
-    // tries the other sides and is left out if none is free.
+    // Marker dots remain painted back to front. Country labels use widgets
+    // above this painter, sharing the same projection and depth threshold.
     visible.sort((a, b) => a.$3.compareTo(b.$3));
     for (final (pin, o, z) in visible) {
       _dot(canvas, pin, o, z);
-    }
-    final order = [...visible]
-      ..sort(
-        (a, b) => a.$1.selected != b.$1.selected
-            ? (a.$1.selected ? -1 : 1)
-            : b.$3.compareTo(a.$3),
-      );
-    final placed = <Rect>[
-      for (final (_, o, _) in visible) Rect.fromCircle(center: o, radius: 5),
-    ];
-    for (final (pin, o, z) in order) {
-      _label(canvas, pin, o, z, placed);
     }
   }
 
@@ -790,60 +1067,6 @@ class _GlobePainter extends CustomPainter {
           alpha: alpha,
         ),
     );
-  }
-
-  void _label(
-    Canvas canvas,
-    GlobePin pin,
-    Offset o,
-    double z,
-    List<Rect> placed,
-  ) {
-    final alpha = (0.45 + z).clamp(0.0, 1.0);
-    final tp = TextPainter(
-      text: TextSpan(
-        text: pin.label,
-        style: TextStyle(
-          color: Colors.white.withValues(alpha: alpha),
-          fontSize: pin.selected ? 12.5 : 11,
-          fontWeight: pin.selected ? FontWeight.w700 : FontWeight.w600,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    final w = tp.width + 12, h = tp.height + 6;
-    final candidates = [
-      Rect.fromLTWH(o.dx + 10, o.dy - h / 2, w, h),
-      Rect.fromLTWH(o.dx - 10 - w, o.dy - h / 2, w, h),
-      Rect.fromLTWH(o.dx - w / 2, o.dy - 10 - h, w, h),
-      Rect.fromLTWH(o.dx - w / 2, o.dy + 10, w, h),
-    ];
-    final mine = Rect.fromCircle(center: o, radius: 5);
-    Rect? box;
-    for (final cand in candidates) {
-      if (placed.any((r) => r != mine && r.overlaps(cand.inflate(2)))) continue;
-      box = cand;
-      break;
-    }
-    if (box == null) {
-      if (!pin.selected) return;
-      box = candidates.first;
-    }
-    placed.add(box);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(box, const Radius.circular(8)),
-      Paint()
-        ..color = (pin.selected ? Mimo.violet : const Color(0xFF0B1030))
-            .withValues(alpha: (pin.selected ? 0.92 : 0.7) * alpha),
-    );
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(box, const Radius.circular(8)),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.8
-        ..color = Colors.white.withValues(alpha: 0.18 * alpha),
-    );
-    tp.paint(canvas, Offset(box.left + 6, box.top + 3));
   }
 
   @override
