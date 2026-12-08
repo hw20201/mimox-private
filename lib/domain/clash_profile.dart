@@ -81,6 +81,11 @@ ClashProfile clashProfileFromMap(Map<String, Object?> m, {bool nodesOnly = false
     // 机场策略在解析前丢弃，避免 relay 转换和无效组影响正常节点。
     m = {'proxies': m['proxies'], if (m['proxy-providers'] != null) 'proxy-providers': m['proxy-providers']};
   }
+  for (final key in const ['proxies', 'proxy-groups', 'rules']) {
+    if (m[key] != null && m[key] is! List) {
+      throw FormatException('$key is not a list');
+    }
+  }
 
   final proxies = <ProxyMap>[];
   final seenNames = <String>{};
@@ -140,6 +145,7 @@ ClashProfile clashProfileFromMap(Map<String, Object?> m, {bool nodesOnly = false
 /// keep working and the original A/B/C are left untouched for other groups.
 void convertRelayGroups(ClashProfile p) {
   final proxyByName = {for (final x in p.proxies) x['name'] as String: x};
+  final taken = {for (final x in [...p.proxies, ...p.groups]) '${x['name']}'};
   for (final g in p.groups) {
     if (g['type'] != 'relay') continue;
     final name = g['name'] as String;
@@ -154,7 +160,11 @@ void convertRelayGroups(ClashProfile p) {
         throw FormatException(
             'relay group "$name": "$hop" is a group or provider, which cannot be chained with dialer-proxy');
       }
-      final copyName = '$name » $hop';
+      final baseName = '$name » $hop';
+      var copyName = baseName;
+      for (var i = 2; !taken.add(copyName); i++) {
+        copyName = '$baseName ($i)';
+      }
       final copy = Map<String, Object?>.of(src)
         ..['name'] = copyName
         ..['dialer-proxy'] = prev;

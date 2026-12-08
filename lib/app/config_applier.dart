@@ -275,6 +275,7 @@ class ConfigApplier {
     while (left() > Duration.zero) {
       try {
         if (!controller) controller = await _controllerUp(api, left());
+        if (!controller) throw StateError('controller unavailable');
         if (mixedPort != null) {
           final s = await Socket.connect(InternetAddress.loopbackIPv4, mixedPort, timeout: left());
           s.destroy();
