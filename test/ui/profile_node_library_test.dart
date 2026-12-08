@@ -10,9 +10,13 @@ import 'package:mimox/app/app_state.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
 import 'package:mimox/core_bridge/mihomo_api.dart';
+import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/l10n/l10n.dart';
+import 'package:mimox/ui/local_profile_page.dart';
+import 'package:mimox/ui/node_form.dart';
+import 'package:mimox/ui/node_page.dart';
 import 'package:mimox/ui/prism_l10n.dart';
 import 'package:mimox/ui/prism_menu.dart';
 import 'package:mimox/ui/prism_tiles.dart';
@@ -44,12 +48,45 @@ class _Core extends CoreController {
 }
 
 final _library = find.byKey(const ValueKey('profile-node-library'));
+final _panel = find.byType(ProfilePanelFrame);
 Finder _inLibrary(Finder finder) =>
     find.descendant(of: _library, matching: finder);
+Finder _inPanel(Finder finder) => find.descendant(of: _panel, matching: finder);
 Finder _row(String name) => find.ancestor(
-  of: _inLibrary(find.text(name)),
+  of: _inPanel(find.text(name)),
   matching: find.byType(PrismTile),
 );
+
+Future<void> _openLibrary(WidgetTester t, AppState state) async {
+  final view = _inLibrary(find.text(tr('查看节点')));
+  await t.ensureVisible(view);
+  await t.tap(view);
+  await _pumpInfo(t, state);
+  expect(_panel, findsOneWidget);
+}
+
+Future<void> _openSource(WidgetTester t, AppState state, int id) async {
+  final source = find.byKey(ValueKey('profile-source-$id'));
+  final view = find.descendant(of: source, matching: find.text(tr('查看节点')));
+  await t.ensureVisible(view);
+  await t.tap(view);
+  await _pumpInfo(t, state);
+  expect(_panel, findsOneWidget);
+}
+
+Future<void> _closePanel(WidgetTester t, AppState state) async {
+  await t.tap(_inPanel(find.byIcon(Icons.close_rounded)));
+  await _pumpInfo(t, state);
+  expect(_panel, findsNothing);
+}
+
+Future<void> _openNodeMenu(WidgetTester t, String name) async {
+  await t.ensureVisible(_row(name));
+  await t.tap(
+    find.descendant(of: _row(name), matching: find.byType(PrismMenuButton)),
+  );
+  await t.pumpAndSettle();
+}
 
 class _Fixture {
   _Fixture(this.state, this.own, this.sub);
@@ -213,14 +250,26 @@ void main() {
       final f = await _pump(t);
       expect(_library, findsOneWidget);
       for (final name in ['Own included', 'Own only', 'Sub A', 'Sub B']) {
-        expect(_inLibrary(find.text(name)), findsOneWidget);
+        expect(find.text(name), findsNothing);
       }
-      expect(_inLibrary(find.text(tr('自建节点'))), findsNWidgets(2));
-      expect(find.text(tr('自建节点')), findsNWidgets(2));
-      expect(_inLibrary(find.text(tr('订阅挑选'))), findsNWidgets(2));
-      expect(_inLibrary(find.text(tr('不在库中'))), findsOneWidget);
       expect(_inLibrary(find.text(tr('添加'))), findsOneWidget);
       expect(_inLibrary(find.text(tr('挑选节点'))), findsOneWidget);
+      expect(_inLibrary(find.text(tr('查看节点'))), findsOneWidget);
+      expect(_inLibrary(find.byType(PrismMenuButton)), findsNothing);
+      expect(_inLibrary(find.textContaining(tr('应用内置分流'))), findsOneWidget);
+      expect(find.text(tr('规则来源')), findsNothing);
+      await _openLibrary(t, f.state);
+      for (final name in ['Own included', 'Own only', 'Sub A', 'Sub B']) {
+        expect(_inPanel(find.text(name)), findsOneWidget);
+        expect(_inLibrary(find.text(name)), findsNothing);
+      }
+      expect(_inPanel(find.text(tr('自建节点'))), findsNWidgets(2));
+      expect(_inPanel(find.text(tr('订阅挑选'))), findsNWidgets(2));
+      expect(_inPanel(find.text(tr('不在库中'))), findsOneWidget);
+      expect(_inPanel(find.text(tr('查看节点'))), findsNothing);
+      expect(_inPanel(find.text(tr('收起'))), findsNothing);
+      await _closePanel(t, f.state);
+      expect(find.text('Own only'), findsNothing);
       final picks = await t.runAsync(() => f.state.repo.libraryPickIds());
       expect(picks, [f.sub[0].id, f.own[0], f.sub[1].id]);
       expect(f.state.active?.kind, 'subscription');
@@ -232,14 +281,19 @@ void main() {
     'own row selects a single node and library title restores the collection',
     (t) async {
       final f = await _pump(t);
+      await _openLibrary(t, f.state);
       await t.ensureVisible(_row('Own only'));
       await _change(
         t,
         f.state,
-        () => t.tap(_inLibrary(find.text('Own only'))),
+        () => t.tap(_inPanel(find.text('Own only'))),
         () => !f.state.busy && f.state.active?.soloNode == f.own[1],
       );
+      expect(_panel, findsNothing);
+      expect(_inLibrary(find.text('Own only')), findsNothing);
+      await _openLibrary(t, f.state);
       expect(t.widget<PrismTile>(_row('Own only')).selected, isTrue);
+      await _closePanel(t, f.state);
       await t.ensureVisible(_inLibrary(find.text(tr('节点库'))));
       await _change(
         t,
@@ -250,6 +304,7 @@ void main() {
             f.state.active?.kind == 'library' &&
             f.state.active?.soloNode == null,
       );
+      await _openLibrary(t, f.state);
       expect(t.widget<PrismTile>(_row('Own only')).selected, isFalse);
       expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
         f.sub[0].id,
@@ -262,9 +317,10 @@ void main() {
 
   testWidgets('mixed library members remain freely reorderable', (t) async {
     final f = await _pump(t);
+    await _openLibrary(t, f.state);
     await t.ensureVisible(_row('Sub B'));
-    final from = t.getCenter(_inLibrary(find.text('Sub B')));
-    final to = t.getCenter(_inLibrary(find.text('Sub A')));
+    final from = t.getCenter(_inPanel(find.text('Sub B')));
+    final to = t.getCenter(_inPanel(find.text('Sub A')));
     final revision = f.state.dataRevision;
     await _change(t, f.state, () async {
       final gesture = await t.startGesture(from);
@@ -278,7 +334,8 @@ void main() {
       f.sub[0].id,
       f.own[0],
     ]);
-    expect(_inLibrary(find.text('Own only')), findsOneWidget);
+    expect(_inPanel(find.text('Own only')), findsOneWidget);
+    expect(_inLibrary(find.text('Sub B')), findsNothing);
     expect(t.takeException(), isNull);
   });
 
@@ -286,14 +343,8 @@ void main() {
     t,
   ) async {
     final f = await _pump(t);
-    await t.ensureVisible(_row('Own included'));
-    await t.tap(
-      find.descendant(
-        of: _row('Own included'),
-        matching: find.byType(PrismMenuButton),
-      ),
-    );
-    await t.pumpAndSettle();
+    await _openLibrary(t, f.state);
+    await _openNodeMenu(t, 'Own included');
     expect(find.text(tr('修改参数')), findsOneWidget);
     expect(find.text(tr('删除')), findsOneWidget);
     final revision = f.state.dataRevision;
@@ -307,8 +358,24 @@ void main() {
       f.sub[0].id,
       f.sub[1].id,
     ]);
-    expect(_inLibrary(find.text('Own included')), findsOneWidget);
-    expect(_inLibrary(find.text(tr('不在库中'))), findsNWidgets(2));
+    expect(_panel, findsNothing);
+    expect(_inLibrary(find.text('Own included')), findsNothing);
+    await _openLibrary(t, f.state);
+    expect(_inPanel(find.text('Own included')), findsOneWidget);
+    expect(_inPanel(find.text(tr('不在库中'))), findsNWidgets(2));
+    await _openNodeMenu(t, 'Own included');
+    await t.tap(find.text(tr('修改参数')));
+    for (
+      var i = 0;
+      i < 100 && find.byType(NodeFormPage).evaluate().isEmpty;
+      i++
+    ) {
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump(const Duration(milliseconds: 32));
+    }
+    expect(find.byType(NodeFormPage), findsOneWidget);
+    expect(_panel, findsNothing);
+    expect(await t.runAsync(() => f.state.repo.node(f.own[0])), isNotNull);
     expect(t.takeException(), isNull);
   });
 
@@ -316,9 +383,10 @@ void main() {
     t,
   ) async {
     final f = await _pump(t);
+    await _openLibrary(t, f.state);
     await t.ensureVisible(_row('Own only'));
     final gesture = await t.startGesture(
-      t.getCenter(_inLibrary(find.text('Own only'))),
+      t.getCenter(_inPanel(find.text('Own only'))),
     );
     await t.pump(kLongPressTimeout + const Duration(milliseconds: 100));
     await gesture.up();
@@ -328,7 +396,7 @@ void main() {
       f.own[0],
       f.sub[1].id,
     ]);
-    expect(_inLibrary(find.text(tr('不在库中'))), findsOneWidget);
+    expect(_inPanel(find.text(tr('不在库中'))), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
@@ -336,10 +404,7 @@ void main() {
     'library popup keeps a long mixed collection lazy and scrollable',
     (t) async {
       final f = await _pump(t, extraNodes: 140);
-      final view = _inLibrary(find.text(tr('查看节点')));
-      await t.ensureVisible(view);
-      await t.tap(view);
-      await _pumpInfo(t, f.state);
+      await _openLibrary(t, f.state);
       final panel = find.byType(ProfilePanelFrame);
       expect(panel, findsOneWidget);
       final rows = find.descendant(of: panel, matching: find.byType(PrismTile));
@@ -367,6 +432,75 @@ void main() {
     },
   );
 
+  testWidgets(
+    'subscription nodes only appear in their popup and retain details',
+    (t) async {
+      final f = await _pump(t);
+      expect(find.text('Sub A'), findsNothing);
+      await _openSource(t, f.state, f.sub.first.ownerProfile);
+      expect(_inPanel(find.text('Sub A')), findsOneWidget);
+      expect(_inPanel(find.text('Sub B')), findsOneWidget);
+      expect(_inPanel(find.text(tr('显示全部 {0} 个节点', [2]))), findsNothing);
+      await _closePanel(t, f.state);
+      expect(find.text('Sub A'), findsNothing);
+      await _openSource(t, f.state, f.sub.first.ownerProfile);
+      await t.tap(_inPanel(find.text('Sub A')));
+      for (
+        var i = 0;
+        i < 100 && find.byType(NodePage).evaluate().isEmpty;
+        i++
+      ) {
+        await t.runAsync(() => Future<void>.delayed(Duration.zero));
+        await t.pump(const Duration(milliseconds: 32));
+      }
+      expect(find.byType(NodePage), findsOneWidget);
+      expect(_panel, findsNothing);
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
+        f.sub[0].id,
+        f.own[0],
+        f.sub[1].id,
+      ]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('local source editing is reached inside its nodes popup', (
+    t,
+  ) async {
+    final f = await _pump(t);
+    late int id;
+    const yaml = '''
+proxies:
+  - {name: Local node, type: trojan, server: local.example, port: 443, password: test}
+''';
+    await t.runAsync(() async {
+      id = await f.state.repo.createLocalProfile('Test local', yaml);
+      await f.state.refreshProfiles();
+    });
+    await _pumpInfo(t, f.state);
+    final source = find.byKey(ValueKey('profile-source-$id'));
+    expect(
+      find.descendant(of: source, matching: find.text(tr('编辑原文'))),
+      findsNothing,
+    );
+    expect(find.text('Local node'), findsNothing);
+    await _openSource(t, f.state, id);
+    expect(_inPanel(find.text('Local node')), findsOneWidget);
+    await t.tap(_inPanel(find.text(tr('编辑原文'))));
+    for (
+      var i = 0;
+      i < 100 && find.byType(LocalProfilePage).evaluate().isEmpty;
+      i++
+    ) {
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump(const Duration(milliseconds: 32));
+    }
+    expect(find.byType(LocalProfilePage), findsOneWidget);
+    expect(_panel, findsNothing);
+    expect(await t.runAsync(() => f.state.repo.rawText(id)), yaml);
+    expect(t.takeException(), isNull);
+  });
+
   for (final size in [const Size(320, 568), const Size(1100, 700)]) {
     testWidgets('unified node card fits English at 2x text in $size', (
       t,
@@ -380,7 +514,44 @@ void main() {
       await _pumpInfo(t, f.state);
       await t.ensureVisible(_inLibrary(find.text(tr('添加'))));
       await t.pumpAndSettle();
-      expect(_inLibrary(find.text(tr('自建节点'))), findsNWidgets(2));
+      expect(_inLibrary(find.text('Own only')), findsNothing);
+      final controls = [
+        _inLibrary(find.text(tr('添加'))),
+        _inLibrary(find.text(tr('挑选节点'))),
+        _inLibrary(find.text(tr('查看节点'))),
+      ];
+      final buttons = [
+        for (final control in controls)
+          t.getRect(
+            find.ancestor(
+              of: control,
+              matching: find.byType(ProfilePanelButton),
+            ),
+          ),
+      ];
+      expect(buttons[0].top, closeTo(buttons[1].top, .1));
+      expect(buttons[1].top, closeTo(buttons[2].top, .1));
+      expect(buttons[0].right, lessThan(buttons[1].left));
+      expect(buttons[1].right, lessThan(buttons[2].left));
+      expect(buttons.last.right, lessThanOrEqualTo(t.getRect(_library).right));
+      await _openLibrary(t, f.state);
+      await t.scrollUntilVisible(
+        _inPanel(find.text('Own only')),
+        180,
+        scrollable: find
+            .descendant(
+              of: find.descendant(
+                of: _panel,
+                matching: find.byType(CustomScrollView),
+              ),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+        maxScrolls: 20,
+      );
+      await t.pumpAndSettle();
+      expect(_inPanel(find.text('Own only')).hitTestable(), findsOneWidget);
+      expect(_inPanel(find.text(tr('自建节点'))), findsWidgets);
       expect(t.takeException(), isNull);
     });
   }
@@ -388,10 +559,16 @@ void main() {
   testWidgets(
     'empty library keeps add and subscription pick controls together',
     (t) async {
-      await _pump(t, empty: true);
-      expect(_inLibrary(find.text(tr('添加自建节点，或从订阅中挑选节点。'))), findsOneWidget);
+      final f = await _pump(t, empty: true);
+      expect(_inLibrary(find.text(tr('添加自建节点，或从订阅中挑选节点。'))), findsNothing);
       expect(_inLibrary(find.text(tr('添加'))), findsOneWidget);
       expect(_inLibrary(find.text(tr('挑选节点'))), findsOneWidget);
+      expect(_inLibrary(find.text(tr('查看节点'))), findsOneWidget);
+      expect(_inLibrary(find.byType(PrismMenuButton)), findsNothing);
+      expect(_inLibrary(find.textContaining(tr('应用内置分流'))), findsOneWidget);
+      expect(find.text(tr('规则来源')), findsNothing);
+      await _openLibrary(t, f.state);
+      expect(_inPanel(find.text(tr('添加自建节点，或从订阅中挑选节点。'))), findsOneWidget);
       expect(t.takeException(), isNull);
     },
   );

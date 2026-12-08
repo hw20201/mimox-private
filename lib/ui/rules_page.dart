@@ -14,6 +14,7 @@ import '../data/db.dart';
 import '../domain/clash_profile.dart';
 import '../domain/member_ref.dart';
 import 'common.dart';
+import 'borrow_page.dart';
 import 'earth/earth_page.dart' show reloadGeoIpFromFile;
 import '../l10n/l10n.dart';
 import 'prism_bar.dart';
@@ -105,12 +106,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
       unawaited(reloadGeoIpFromFile(s.geodataFile('geoip.metadb')));
       if (mounted) {
         setState(() => _geodata = updated);
-        snack(
-          context,
-          s.running
-              ? tr('GeoData 已更新并重新加载')
-              : tr('GeoData 已更新'),
-        );
+        snack(context, s.running ? tr('GeoData 已更新并重新加载') : tr('GeoData 已更新'));
       }
     } catch (e) {
       if (mounted) snack(context, tr('GeoData 更新失败：{0}', [e]));
@@ -142,7 +138,24 @@ class _RulesPageState extends ConsumerState<RulesPage> {
     return DefaultTabController(
       length: 3,
       child: Scaffold(
-        appBar: mimoBar(context, tr('规则'),
+        appBar: mimoBar(
+          context,
+          tr('规则'),
+          actions: [
+            if (s.libraryId != null)
+              prism.TextButton(
+                onPressed: s.busy
+                    ? null
+                    : () async {
+                        await push(
+                          context,
+                          BorrowPage(profileId: s.libraryId!),
+                        );
+                        if (mounted) await _load();
+                      },
+                child: Text(tr('节点库分流')),
+              ),
+          ],
           bottom: TabBar(
             tabs: [
               Tab(text: tr('我的规则')),
@@ -153,9 +166,11 @@ class _RulesPageState extends ConsumerState<RulesPage> {
         ),
         floatingActionButton: FloatingActionButton(
           tooltip: tr('添加规则'),
-          onPressed: () async {
-            if (await showRuleDialog(context, s) != null) await _load();
-          },
+          onPressed: s.active == null
+              ? null
+              : () async {
+                  if (await showRuleDialog(context, s) != null) await _load();
+                },
           child: const Icon(Icons.add),
         ),
         body: TabBarView(
@@ -166,6 +181,9 @@ class _RulesPageState extends ConsumerState<RulesPage> {
   }
 
   Widget _mineTab(AppState s) {
+    if (s.active == null) {
+      return Empty(Icons.rule, tr('请先在配置页选择一个配置'));
+    }
     final mine = _mine;
     if (mine == null) {
       return const Center(child: prism.ActivityIndicator());
@@ -173,7 +191,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
     if (mine.isEmpty) {
       return Empty(
         Icons.rule,
-        tr('还没有自己的规则。\n自己的规则叠加在订阅规则上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。'),
+        tr('还没有自己的规则。\n自己的规则叠加在当前配置上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。'),
       );
     }
     return ReorderableListView.builder(
@@ -196,14 +214,14 @@ class _RulesPageState extends ConsumerState<RulesPage> {
           ),
           subtitle: Text(
             [
-              r.position == 'prepend' ? tr('放在订阅规则之前') : tr('放在 MATCH 之前'),
+              r.position == 'prepend' ? tr('放在配置规则之前') : tr('放在 MATCH 之前'),
               r.profileId == null ? tr('全部配置') : tr('仅当前配置'),
             ].join(' · '),
           ),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              prism.Switch(
+              MimoSwitch(
                 value: r.enabled,
                 onChanged: (v) =>
                     _change(() => s.repo.updateUserRule(r.id, enabled: v)),
@@ -310,7 +328,8 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                   children: [
                     Text(tr('离线地理库（GeoData）'), style: tt.titleSmall),
                     Text(
-                      _geoProgress ?? tr('来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256'),
+                      _geoProgress ??
+                          tr('来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256'),
                       style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                     ),
                   ],
@@ -396,7 +415,9 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                               try {
                                 await s.api?.updateRuleProvider(p.name);
                               } catch (e) {
-                                if (mounted) snack(context, tr('更新失败：{0}', [e]));
+                                if (mounted) {
+                                  snack(context, tr('更新失败：{0}', [e]));
+                                }
                               }
                               _updating.remove(p.name);
                               await _load();
@@ -548,10 +569,7 @@ Future<String?> showRuleDialog(
                   value: 'append',
                   child: Text(tr('最后一条 MATCH 之前')),
                 ),
-                DropdownMenuItem(
-                  value: 'prepend',
-                  child: Text(tr('所有订阅规则之前')),
-                ),
+                DropdownMenuItem(value: 'prepend', child: Text(tr('所有配置规则之前'))),
               ],
               onChanged: (v) => set(() => position = v!),
             ),

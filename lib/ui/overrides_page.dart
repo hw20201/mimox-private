@@ -112,7 +112,7 @@ class _OverridesPageState extends ConsumerState<OverridesPage> {
                         subtitle: Text(
                           '${overrideKindLabel(OverrideKind.byId(o.kind))} · ${o.profileId == null ? tr('全部配置') : tr('仅「{0}」', [names[o.profileId] ?? '?'])}',
                         ),
-                        trailing: prism.Switch(
+                        trailing: MimoSwitch(
                           value: o.enabled,
                           onChanged: (v) =>
                               _change(() => s.repo.setOverrideEnabled(o.id, v)),
@@ -321,7 +321,9 @@ class _OverrideEditPageState extends ConsumerState<OverrideEditPage> {
     final s = ref.watch(appStateProvider);
     final profiles = [for (final p in s.profiles) p];
     return Scaffold(
-      appBar: mimoBar(context, widget.existing == null ? tr('新建覆写') : tr('编辑覆写'),
+      appBar: mimoBar(
+        context,
+        widget.existing == null ? tr('新建覆写') : tr('编辑覆写'),
         actions: [
           if (widget.existing != null)
             prism.IconButton(

@@ -1,5 +1,5 @@
 // Adapted from prism_ui 0.1.3 navigation_dock.dart on 2026-12-06.
-// Local changes: inline text, label size, and inline vertical-scroll cancel.
+// Local changes: inline labels, scroll cancellation, and continuous lens tint.
 // Rendering and spring motion are shared by navigation and mode controls.
 // Source and GPL-3.0 license: see UPSTREAM.md and LICENSE.
 // Preserve upstream private-field constructors for a small rebase delta.
@@ -27,6 +27,7 @@ import 'package:prism_ui/typography.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:prism_ui/liquid_glass.dart';
+import '../glass_style.dart';
 
 const double _barHeight = 62;
 const double _barPadding = 4;
@@ -1298,7 +1299,7 @@ class _FloatingNavigationBarState extends State<FloatingNavigationBar>
         LiquidGlassScope.qualityOf(context) == LiquidGlassQuality.ultra;
     final bar = _DockSurface(
       glass: glass,
-      style: LiquidGlassStyle.pill(colorScheme),
+      style: glassPill(colorScheme),
       glow: _touchGlow,
       child: Surface(
         color: glass
@@ -1488,9 +1489,9 @@ class _Lens extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final lifted = lift.clamp(0.0, 1.0);
-    final tone = colorScheme.brightness == Brightness.dark ? 4.0 : 90.0;
-    final secondary = Hct.fromInt(colorScheme.secondary.toARGB32());
-    final hct = Hct.from(secondary.hue, secondary.chroma, tone);
+    final tone = colorScheme.brightness == Brightness.dark ? 12.0 : 90.0;
+    final accent = Hct.fromInt(colorScheme.primary.toARGB32());
+    final hct = Hct.from(accent.hue, math.min(8, accent.chroma), tone);
     final platter = Color(hct.toInt()).withValues(alpha: 0.85);
     return PositionedDirectional(
       start: rect.left,
@@ -1693,18 +1694,12 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
   Widget build(BuildContext context) {
     final colorScheme = context.colorScheme;
     final color = colorScheme.onSurfaceVariant;
-    var tint = colorScheme.primary;
-    if (widget.part == _LensPart.inside &&
-        LiquidGlassScope.qualityOf(context) == LiquidGlassQuality.standard) {
-      // Without a pane of its own the copy takes the light that one adds.
-      final brightness = LiquidGlassStyle.lensContent(colorScheme).brightness;
-      tint = Color.from(
-        alpha: tint.a,
-        red: math.min(tint.r * brightness, 1),
-        green: math.min(tint.g * brightness, 1),
-        blue: math.min(tint.b * brightness, 1),
-      );
-    }
+    final tint = colorScheme.primary;
+    final liftedBrightness =
+        widget.part == _LensPart.inside &&
+            LiquidGlassScope.qualityOf(context) == LiquidGlassQuality.standard
+        ? LiquidGlassStyle.lensContent(colorScheme).brightness
+        : 1.0;
     final content = _LensTint(
       part: widget.part,
       lens: widget.lens,
@@ -1714,6 +1709,7 @@ class _FloatingBarItemState extends State<_FloatingBarItem> {
       parallax: widget.parallax,
       index: widget.index,
       color: tint,
+      liftedBrightness: liftedBrightness,
       textDirection: Directionality.of(context),
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: _labelInset),
@@ -1810,6 +1806,7 @@ class _LensTint extends SingleChildRenderObjectWidget {
     required this.parallax,
     required this.index,
     required this.color,
+    required this.liftedBrightness,
     required this.textDirection,
     super.child,
   });
@@ -1822,6 +1819,7 @@ class _LensTint extends SingleChildRenderObjectWidget {
   final ValueListenable<double> parallax;
   final int index;
   final Color color;
+  final double liftedBrightness;
   final TextDirection textDirection;
 
   @override
@@ -1835,6 +1833,7 @@ class _LensTint extends SingleChildRenderObjectWidget {
       parallax: parallax,
       index: index,
       color: color,
+      liftedBrightness: liftedBrightness,
       textDirection: textDirection,
     );
   }
@@ -1850,6 +1849,7 @@ class _LensTint extends SingleChildRenderObjectWidget {
       ..parallax = parallax
       ..index = index
       ..color = color
+      ..liftedBrightness = liftedBrightness
       ..textDirection = textDirection;
   }
 }
@@ -1864,6 +1864,7 @@ class _RenderLensTint extends RenderProxyBox {
     required ValueListenable<double> parallax,
     required int index,
     required Color color,
+    required double liftedBrightness,
     required TextDirection textDirection,
   }) : _part = part,
        _lens = lens,
@@ -1873,6 +1874,7 @@ class _RenderLensTint extends RenderProxyBox {
        _parallax = parallax,
        _index = index,
        _color = color,
+       _liftedBrightness = liftedBrightness,
        _textDirection = textDirection;
 
   final _outside = LayerHandle<ClipPathLayer>();
@@ -1966,6 +1968,13 @@ class _RenderLensTint extends RenderProxyBox {
       return;
     }
     _color = value;
+    markNeedsPaint();
+  }
+
+  double _liftedBrightness;
+  set liftedBrightness(double value) {
+    if (value == _liftedBrightness) return;
+    _liftedBrightness = value;
     markNeedsPaint();
   }
 
@@ -2141,7 +2150,17 @@ class _RenderLensTint extends RenderProxyBox {
     Rect lensBounds,
     Matrix4? motion,
   ) {
-    final filter = ColorFilter.mode(_color, BlendMode.srcIn);
+    // Standard glass has no content shader: fade its light boost with the
+    // actual lift so the last lifted frame matches the resting label.
+    final brightness =
+        1 + (_liftedBrightness - 1) * _lift.value.clamp(0.0, 1.0);
+    final color = Color.from(
+      alpha: _color.a,
+      red: math.min(_color.r * brightness, 1),
+      green: math.min(_color.g * brightness, 1),
+      blue: math.min(_color.b * brightness, 1),
+    );
+    final filter = ColorFilter.mode(color, BlendMode.srcIn);
     if (needsCompositing) {
       _tint.layer = context.pushColorFilter(
         offset,

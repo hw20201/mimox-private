@@ -8,7 +8,9 @@ import '../app/providers.dart';
 import '../data/db.dart';
 import '../domain/geo_region.dart';
 import '../l10n/l10n.dart';
+import 'capsule/popup.dart' as capsule;
 import 'prism_bridge.dart';
+import 'glass_style.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -31,33 +33,45 @@ class ProfilePanelButton extends StatelessWidget {
     required this.label,
     required this.icon,
     required this.popupBuilder,
+    this.compact = false,
   });
 
   final bool enabled;
   final String label;
   final IconData icon;
   final WidgetBuilder popupBuilder;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) => PrismBridge(
-    child: prism.PopupAnchor(
+    child: capsule.PopupAnchor(
       targetBuilder: (open) => prism.TextButton(
         onPressed: enabled ? open : null,
         style: prism.ButtonStyle.from(
-          foregroundColor: Theme.of(context).colorScheme.onSurface,
+          foregroundColor: prismSchemeOf(context).onSurface,
           backgroundColor: Colors.transparent,
           backgroundBuilder: prism.LiquidGlass.buttonBackground(
-            (_) => prism.LiquidGlassStyle.regular(prismSchemeOf(context)),
+            (_) => glassControl(prismSchemeOf(context)),
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 8 : 12,
+            vertical: 8,
+          ),
+          textStyle: compact
+              ? prism.AppTextStyle.subheadline
+                    .of(context, emphasized: true)
+                    .copyWith(fontSize: 12)
+              : null,
           minimumSize: const Size(0, 40),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 18),
-            const SizedBox(width: 6),
-            Flexible(child: Text(label)),
+            Icon(icon, size: compact ? 16 : 18),
+            SizedBox(width: compact ? 4 : 6),
+            Flexible(
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
           ],
         ),
       ),
@@ -87,7 +101,7 @@ class ProfilePanelFrame extends StatelessWidget {
       // supplies prism theme data, but does not install DefaultTextStyle.
       child: DefaultTextStyle(
         style: Theme.of(context).textTheme.bodyMedium!
-            .copyWith(color: Theme.of(context).colorScheme.onSurface),
+            .copyWith(color: prismSchemeOf(context).onSurface),
         child: LayoutBuilder(
           builder: (context, constraints) => SizedBox(
             width: math.min(480.0, constraints.maxWidth),
@@ -143,21 +157,7 @@ class _ProfilePanelGlass extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final animation = ModalRoute.of(context)?.animation;
-    Widget surface(bool settled) => prism.LiquidGlass(
-      style: prism.LiquidGlassStyle.menu(prismSchemeOf(context))
-          .scale(settled ? 1 : 0),
-      borderRadius: BorderRadius.circular(20),
-      child: ClipRRect(borderRadius: BorderRadius.circular(20), child: child),
-    );
-    if (animation == null) return surface(true);
-    return AnimatedBuilder(
-      animation: animation,
-      builder: (context, _) =>
-          surface(animation.status == AnimationStatus.completed),
-    );
-  }
+  Widget build(BuildContext context) => capsule.PopupPanelSurface(child: child);
 }
 
 class _PickSource {

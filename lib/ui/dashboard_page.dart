@@ -60,7 +60,12 @@ class _Phone extends StatelessWidget {
     final p = s.active;
     return ListView(
       // The dock floats over the page: keep the last row above it.
-      padding: EdgeInsets.fromLTRB(16, 8, 16, 24 + MediaQuery.paddingOf(context).bottom),
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 8, 0, 16),
@@ -354,10 +359,10 @@ class _ModeSwitch extends StatelessWidget {
       radius: 18,
       fontSize: 14,
       segments: [
-          Segment('rule', tr('规则'), icon: Icons.alt_route_rounded),
-          Segment('global', tr('全局'), icon: Icons.public_rounded),
-          Segment('direct', tr('直连'), icon: Icons.east_rounded),
-        ],
+        Segment('rule', tr('规则'), icon: Icons.alt_route_rounded),
+        Segment('global', tr('全局'), icon: Icons.public_rounded),
+        Segment('direct', tr('直连'), icon: Icons.east_rounded),
+      ],
       selected: cur,
       onChanged: s.busy ? null : (id) => id == cur ? null : s.setRunMode(id),
     );
@@ -554,9 +559,7 @@ class _WarningsTile extends StatelessWidget {
     child: ExpansionTile(
       leading: Icon(Icons.info_outline_rounded, color: Mimo.of(context).fair),
       title: Text(tr('{0} 条提示', [s.lastWarnings.length])),
-      children: [
-        for (final w in s.lastWarnings) PrismTile(title: Text(w)),
-      ],
+      children: [for (final w in s.lastWarnings) PrismTile(title: Text(w))],
     ),
   );
 }
@@ -602,7 +605,7 @@ class _SysProxyTile extends StatelessWidget {
               ],
             ),
           ),
-          prism.Switch(value: want, onChanged: s.busy ? null : s.setSystemProxy),
+          MimoSwitch(value: want, onChanged: s.busy ? null : s.setSystemProxy),
         ],
       ),
     );
@@ -688,7 +691,10 @@ class _Desktop extends StatelessWidget {
                 if (TunService.supported)
                   SizedBox(
                     width: w,
-                    child: _Titled(tr('接管方式'), Panel(child: TakeoverModes(s: s))),
+                    child: _Titled(
+                      tr('接管方式'),
+                      Panel(child: TakeoverModes(s: s)),
+                    ),
                   )
                 else if (s.supportsSystemProxy)
                   SizedBox(
@@ -716,7 +722,8 @@ class _Desktop extends StatelessWidget {
         if (s.settings.uiMode == UiMode.advanced) ...[
           const SizedBox(height: 24),
           LayoutBuilder(
-            builder: (context, c) => ProDashboard(s: s, columns: c.maxWidth >= 1100 ? 4 : 3),
+            builder: (context, c) =>
+                ProDashboard(s: s, columns: c.maxWidth >= 1100 ? 4 : 3),
           ),
         ],
       ],

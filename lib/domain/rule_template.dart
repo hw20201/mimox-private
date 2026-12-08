@@ -5,8 +5,21 @@ import 'subscription_nodes.dart';
 /// 应用内置规则；订阅使用单一地图出口，本地配置可显式选择其他模板。
 enum RuleTemplate { map, bypassCn, fine, global }
 
+/// The library uses app-managed routing; legacy local-rule borrowing remains
+/// an explicit advanced customization. Resolve old backups without rewriting
+/// their stored source or deleting group mappings.
+String libraryRuleSource(String? storedSource, {bool solo = false}) =>
+    !solo && (storedSource?.startsWith('borrow:') ?? false)
+    ? storedSource!
+    : 'template:map';
+
 class TemplateOutput {
-  const TemplateOutput(this.groups, this.rules, this.ruleProviders, {this.extra = const {}});
+  const TemplateOutput(
+    this.groups,
+    this.rules,
+    this.ruleProviders, {
+    this.extra = const {},
+  });
   final Map<String, Object?> extra;
   final List<GenGroup> groups;
   final List<String> rules;
@@ -24,23 +37,24 @@ const directGroup = '国内直连';
 
 /// DustinWin/ruleset_geodata (mihomo-ruleset branch, updated daily, ~20 MB repo
 /// well under jsDelivr's 150 MB cap). Binary `.mrs` keeps memory usage minimal.
-const _dustinWinBase = 'https://fastly.jsdelivr.net/gh/DustinWin/ruleset_geodata@mihomo-ruleset';
+const _dustinWinBase =
+    'https://fastly.jsdelivr.net/gh/DustinWin/ruleset_geodata@mihomo-ruleset';
 
 Map<String, Object?> _dwProvider(String name, {required bool ip}) => {
-      'type': 'http',
-      'behavior': ip ? 'ipcidr' : 'domain',
-      'format': 'mrs',
-      'url': '$_dustinWinBase/$name.mrs',
-      'path': './ruleset/dw-$name.mrs',
-      'interval': 86400,
-    };
+  'type': 'http',
+  'behavior': ip ? 'ipcidr' : 'domain',
+  'format': 'mrs',
+  'url': '$_dustinWinBase/$name.mrs',
+  'path': './ruleset/dw-$name.mrs',
+  'interval': 86400,
+};
 
 RuleTemplate parseRuleTemplate(String? ruleSource) => switch (ruleSource) {
-      'template:map' => RuleTemplate.map,
-      'template:global' => RuleTemplate.global,
-      'template:fine' => RuleTemplate.fine,
-      _ => RuleTemplate.bypassCn,
-    };
+  'template:map' => RuleTemplate.map,
+  'template:global' => RuleTemplate.global,
+  'template:fine' => RuleTemplate.fine,
+  _ => RuleTemplate.bypassCn,
+};
 
 TemplateOutput buildTemplate(
   RuleTemplate t,
@@ -51,24 +65,41 @@ TemplateOutput buildTemplate(
 }) {
   // Stale nodes stay selectable by hand but never join automatic groups (SPEC §3.5).
   final all = [for (final n in nodes) NodeRef(n.id)];
-  final live = [for (final n in nodes) if (!n.stale) NodeRef(n.id)];
+  final live = [
+    for (final n in nodes)
+      if (!n.stale) NodeRef(n.id),
+  ];
   final hasAuto = live.isNotEmpty;
 
   final baseGroups = <GenGroup>[
-    GenGroup(name: mainGroup, spec: const {'type': 'select'}, members: [
-      if (hasAuto) const GroupRef(autoGroup),
-      if (hasAuto) const GroupRef(fallbackGroup),
-      ...all,
-      const BuiltinRef('DIRECT'),
-    ]),
+    GenGroup(
+      name: mainGroup,
+      spec: const {'type': 'select'},
+      members: [
+        if (hasAuto) const GroupRef(autoGroup),
+        if (hasAuto) const GroupRef(fallbackGroup),
+        ...all,
+        const BuiltinRef('DIRECT'),
+      ],
+    ),
     if (hasAuto)
       GenGroup(
         name: autoGroup,
-        spec: {'type': 'url-test', 'url': testUrl, 'interval': 300, 'tolerance': 50, 'lazy': true},
+        spec: {
+          'type': 'url-test',
+          'url': testUrl,
+          'interval': 300,
+          'tolerance': 50,
+          'lazy': true,
+        },
         members: live,
       ),
     if (hasAuto)
-      GenGroup(name: fallbackGroup, spec: {'type': 'fallback', 'url': testUrl, 'interval': 300}, members: live),
+      GenGroup(
+        name: fallbackGroup,
+        spec: {'type': 'fallback', 'url': testUrl, 'interval': 300},
+        members: live,
+      ),
   ];
 
   switch (t) {
@@ -82,7 +113,8 @@ TemplateOutput buildTemplate(
             spec: {
               'type': 'select',
               if (proxyProviders.isNotEmpty) 'use': proxyProviders,
-              if (proxyProviders.isNotEmpty) 'exclude-filter': '(?i)$subscriptionInfoPattern',
+              if (proxyProviders.isNotEmpty)
+                'exclude-filter': '(?i)$subscriptionInfoPattern',
             },
             members: all,
           ),
@@ -137,38 +169,54 @@ TemplateOutput buildTemplate(
       // Template 1: Offline built-in MetaCubeX GeoSite.dat + geoip.metadb
       // (zero external CDN dependency; GEOSITE,google covers Google Translate,
       // google.cn, googleapis.cn, and Play Store APK download CDNs).
-      return TemplateOutput(
-        baseGroups,
-        const [
-          'GEOSITE,private,DIRECT',
-          'GEOIP,private,DIRECT,no-resolve',
-          'DOMAIN-SUFFIX,google.cn,$mainGroup',
-          'DOMAIN-SUFFIX,g.cn,$mainGroup',
-          'GEOSITE,google,$mainGroup',
-          'GEOSITE,geolocation-!cn,$mainGroup',
-          'GEOSITE,cn,DIRECT',
-          'GEOIP,cn,DIRECT',
-          'MATCH,$mainGroup',
-        ],
-        const {},
-      );
+      return TemplateOutput(baseGroups, const [
+        'GEOSITE,private,DIRECT',
+        'GEOIP,private,DIRECT,no-resolve',
+        'DOMAIN-SUFFIX,google.cn,$mainGroup',
+        'DOMAIN-SUFFIX,g.cn,$mainGroup',
+        'GEOSITE,google,$mainGroup',
+        'GEOSITE,geolocation-!cn,$mainGroup',
+        'GEOSITE,cn,DIRECT',
+        'GEOIP,cn,DIRECT',
+        'MATCH,$mainGroup',
+      ], const {});
     case RuleTemplate.fine:
       // Template 2: Fine-grained DustinWin `.mrs` rulesets with dedicated
       // AI, Google, Media, Telegram, and Direct policy groups.
       List<MemberRef> subGroupMembers() => [
-            const GroupRef(mainGroup),
-            if (hasAuto) const GroupRef(autoGroup),
-            if (hasAuto) const GroupRef(fallbackGroup),
-            ...all,
-            const BuiltinRef('DIRECT'),
-          ];
+        const GroupRef(mainGroup),
+        if (hasAuto) const GroupRef(autoGroup),
+        if (hasAuto) const GroupRef(fallbackGroup),
+        ...all,
+        const BuiltinRef('DIRECT'),
+      ];
       final groups = <GenGroup>[
         ...baseGroups,
-        GenGroup(name: aiGroup, spec: const {'type': 'select'}, members: subGroupMembers()),
-        GenGroup(name: googleGroup, spec: const {'type': 'select'}, members: subGroupMembers()),
-        GenGroup(name: mediaGroup, spec: const {'type': 'select'}, members: subGroupMembers()),
-        GenGroup(name: telegramGroup, spec: const {'type': 'select'}, members: subGroupMembers()),
-        const GenGroup(name: directGroup, spec: {'type': 'select'}, members: [BuiltinRef('DIRECT'), GroupRef(mainGroup)]),
+        GenGroup(
+          name: aiGroup,
+          spec: const {'type': 'select'},
+          members: subGroupMembers(),
+        ),
+        GenGroup(
+          name: googleGroup,
+          spec: const {'type': 'select'},
+          members: subGroupMembers(),
+        ),
+        GenGroup(
+          name: mediaGroup,
+          spec: const {'type': 'select'},
+          members: subGroupMembers(),
+        ),
+        GenGroup(
+          name: telegramGroup,
+          spec: const {'type': 'select'},
+          members: subGroupMembers(),
+        ),
+        const GenGroup(
+          name: directGroup,
+          spec: {'type': 'select'},
+          members: [BuiltinRef('DIRECT'), GroupRef(mainGroup)],
+        ),
       ];
       return TemplateOutput(
         groups,
@@ -206,8 +254,14 @@ TemplateOutput buildTemplate(
 
 /// 节点启动解析走直连，海外业务 DNS 明确经过地图出口，避免解析出口自身时循环。
 Map<String, Object?> mapDns({bool ipv6 = true}) {
-  const direct = ['https://223.5.5.5/dns-query#DIRECT', 'https://1.12.12.12/dns-query#DIRECT'];
-  const proxy = ['https://1.1.1.1/dns-query#$mainGroup', 'https://8.8.8.8/dns-query#$mainGroup'];
+  const direct = [
+    'https://223.5.5.5/dns-query#DIRECT',
+    'https://1.12.12.12/dns-query#DIRECT',
+  ];
+  const proxy = [
+    'https://1.1.1.1/dns-query#$mainGroup',
+    'https://8.8.8.8/dns-query#$mainGroup',
+  ];
   final defaults = defaultDns(ipv6: ipv6);
   return {
     'enable': true,

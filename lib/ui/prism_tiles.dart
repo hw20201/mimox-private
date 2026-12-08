@@ -37,7 +37,8 @@ class PrismTile extends StatelessWidget {
     );
     final marked = selected
         ? ColoredBox(
-            color: Theme.of(context).colorScheme.primary.withValues(alpha: 0.10),
+            color: Theme.of(context).colorScheme.primary
+                .withValues(alpha: 0.10),
             child: row,
           )
         : row;
@@ -53,6 +54,47 @@ class PrismTile extends StatelessWidget {
   }
 }
 
+/// The app's two-state control, shared by settings and inline rule toggles.
+/// Only the boolean value decides whether its track has the accent colour.
+class MimoSwitch extends StatelessWidget {
+  const MimoSwitch({super.key, required this.value, required this.onChanged});
+
+  final bool value;
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    // The space palette's surface colours carry a blue tint; off stays neutral.
+    final offTrack = dark ? const Color(0xFF494949) : const Color(0xFFE0E0E0);
+    final offThumb = dark ? const Color(0xFFCACACA) : const Color(0xFF737373);
+    return Switch(
+      value: value,
+      onChanged: onChanged,
+      trackColor: WidgetStateProperty.resolveWith((states) {
+        final color = states.contains(WidgetState.selected)
+            ? colors.primary
+            : offTrack;
+        return states.contains(WidgetState.disabled)
+            ? color.withValues(alpha: 0.38)
+            : color;
+      }),
+      thumbColor: WidgetStateProperty.resolveWith((states) {
+        final color = states.contains(WidgetState.selected)
+            ? colors.onPrimary
+            : offThumb;
+        return states.contains(WidgetState.disabled)
+            ? color.withValues(alpha: 0.38)
+            : color;
+      }),
+      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+    );
+  }
+}
+
 /// [PrismTile] with a switch on the trailing edge.
 class PrismSwitchTile extends StatelessWidget {
   const PrismSwitchTile({
@@ -62,6 +104,7 @@ class PrismSwitchTile extends StatelessWidget {
     this.subtitle,
     required this.value,
     required this.onChanged,
+    this.onLongPress,
   });
 
   final Widget? leading, subtitle;
@@ -69,22 +112,37 @@ class PrismSwitchTile extends StatelessWidget {
   final bool value;
   final ValueChanged<bool>? onChanged;
 
+  /// Reset an explicit advanced override separately from the two-state toggle.
+  final VoidCallback? onLongPress;
+
   @override
   Widget build(BuildContext context) {
+    final toggle = onChanged;
     final row = prism.ListRow(
       leading: leading,
       title: title,
       subtitle: subtitle,
-      trailing: prism.Switch(value: value, onChanged: onChanged),
+      trailing: ExcludeFocus(
+        child: MimoSwitch(value: value, onChanged: toggle),
+      ),
     );
-    // Material's SwitchListTile toggles from anywhere on the row; prism's
-    // switch is only the control it draws, so the row carries the tap.
-    final toggle = onChanged;
-    return toggle == null
+    Widget interactive = toggle == null
         ? row
         : prism.PressRegion(
             onTap: () => toggle(!value),
+            overlay: prism.PressRegion.focusOverlay,
             child: row,
           );
+    if (toggle != null && onLongPress != null) {
+      interactive = GestureDetector(
+        onLongPress: onLongPress,
+        child: interactive,
+      );
+    }
+    // Like SwitchListTile: one labelled semantic control and one tab stop.
+    // The switch's own gesture wins over the row tap, including thumb drags.
+    return MergeSemantics(
+      child: Semantics(enabled: toggle != null, child: interactive),
+    );
   }
 }

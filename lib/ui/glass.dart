@@ -5,6 +5,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'dock/navigation_dock.dart' as dock;
 import 'prism_bridge.dart';
+import 'glass_style.dart';
 
 import 'theme.dart';
 
@@ -142,26 +143,24 @@ class GlassSegments<T> extends StatelessWidget {
         excluding: !enabled,
         child: IgnorePointer(
           ignoring: !enabled,
-          child: Opacity(
-            opacity: enabled ? 1 : 0.45,
-            child: SizedBox(
-              height: height,
-              child: dock.FloatingNavigationBar(
-                key: ValueKey(enabled),
-                destinations: [
-                  for (final segment in segments)
-                    dock.NavigationDockDestination.text(
-                      label: segment.label,
-                      icon: segment.icon,
-                    ),
-                ],
-                selectedIndex: index < 0 ? 0 : index,
-                labelSize: fontSize,
-                onSelected: (index) {
-                  final value = segments[index].value;
-                  if (value != selected) onChanged?.call(value);
-                },
-              ),
+          // A mode apply temporarily blocks input; keep the same lens and ink
+          // while its in-flight spring lands instead of dimming or remounting it.
+          child: SizedBox(
+            height: height,
+            child: dock.FloatingNavigationBar(
+              destinations: [
+                for (final segment in segments)
+                  dock.NavigationDockDestination.text(
+                    label: segment.label,
+                    icon: segment.icon,
+                  ),
+              ],
+              selectedIndex: index < 0 ? 0 : index,
+              labelSize: fontSize,
+              onSelected: (index) {
+                final value = segments[index].value;
+                if (value != selected) onChanged?.call(value);
+              },
             ),
           ),
         ),
@@ -194,7 +193,7 @@ class _ControlGlass extends StatelessWidget {
     return prism.LiquidGlass(
       style: lens
           ? prism.LiquidGlassStyle.lens(scheme)
-          : prism.LiquidGlassStyle.pill(scheme),
+          : glassPill(scheme),
       pressed: pressed,
       child: DecoratedBox(
         decoration: BoxDecoration(

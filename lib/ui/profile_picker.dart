@@ -9,7 +9,9 @@ import '../l10n/l10n.dart';
 import 'card_panel.dart';
 import 'common.dart';
 import 'import_page.dart';
+import 'capsule/popup.dart' as capsule;
 import 'prism_bridge.dart';
+import 'glass_style.dart';
 import 'prism_tiles.dart';
 import 'profile_panels.dart';
 import 'profiles_page.dart';
@@ -35,7 +37,7 @@ class ProfilePickerButton extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final busy = ref.watch(appStateProvider.select((s) => s.busy));
     return PrismBridge(
-      child: prism.PopupAnchor(
+      child: capsule.PopupAnchor(
         targetBuilder: (open) => prism.IconButton(
           onPressed: busy ? null : open,
           tooltip: tr('切换配置'),
@@ -45,7 +47,7 @@ class ProfilePickerButton extends ConsumerWidget {
             padding: EdgeInsets.zero,
             backgroundColor: Colors.transparent,
             backgroundBuilder: prism.LiquidGlass.buttonBackground(
-              (_) => prism.LiquidGlassStyle.regular(prismSchemeOf(context)),
+              (_) => glassControl(prismSchemeOf(context)),
             ),
           ),
         ),

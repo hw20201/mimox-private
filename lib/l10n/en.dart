@@ -3,8 +3,7 @@
 const en = <String, String>{
   '订阅与本地配置': 'Subscriptions & local profiles',
   '还没有订阅或本地配置': 'No subscriptions or local profiles yet',
-  '点右上角「＋」导入订阅地址、分享链接或 Clash 配置。':
-      'Tap + at the top right to import a subscription URL, share link or Clash config.',
+  '点右上角「＋」导入订阅地址、分享链接或 Clash 配置。': 'Tap + at the top right to import a subscription URL, share link or Clash config.',
   '选择订阅、本地配置或节点': 'Choose a subscription, local profile or node',
   '已选择': 'Selected',
   '处理中…': 'Working…',
@@ -17,11 +16,19 @@ const en = <String, String>{
   '内核、嗅探与日志': 'Core, sniffing & logs',
   '加密备份与恢复': 'Encrypted backup & restore',
   '登录后在托盘启动': 'Start in the tray after sign-in',
-  '地图出口': 'Map exit',
   '应用内置规则': 'App rules',
-  '内置模板：地图出口': 'Built-in template: map exit',
-  '私网与国内直连，广告拦截，其余流量使用地图选中的节点':
-      'Private and mainland traffic goes direct, ads are blocked, and other traffic uses the node selected on the map',
+  '应用内置分流': 'App routing',
+  '节点库使用应用内置分流': 'The node library uses app routing',
+  '节点库分流': 'Library routing',
+  '分流方式': 'Routing',
+  '自定义规则': 'Custom rules',
+  '在应用规则上叠加自己的分流规则': 'Add your own routing rules on top of the app rules',
+  '无法读取当前配置': 'Could not read the current config',
+  '选择配置后才能读取继承的开关状态。': 'Select a config to read inherited switch states.',
+  '读取中': 'Loading',
+  '未读取': 'Not loaded',
+  '请先在配置页选择一个配置': 'Select a profile on the Profiles page first',
+  '私网与国内直连，广告拦截，其余流量使用地图选中的节点': 'Private and mainland traffic goes direct, ads are blocked, and other traffic uses the node selected on the map',
   '订阅使用应用内置规则': 'Subscriptions use the app rules',
   '只能借用带规则的本地配置': 'Only local profiles with rules can be borrowed',
   '原规则来源已不可用，改用内置模板「地图出口」': 'The previous rule source is unavailable; using the built-in map exit template',
@@ -36,23 +43,27 @@ const en = <String, String>{
   '这个备份已加密，需要口令': 'This backup is encrypted; a passphrase is required',
   '口令不对，或者文件已损坏': 'Wrong passphrase, or the file is damaged',
   '不是有效的备份文件': 'Not a valid backup file',
-  '不是 MimoX 备份（缺少 manifest.json）': 'Not a MimoX backup (manifest.json is missing)',
+  '不是 MimoX 备份（缺少 manifest.json）':
+      'Not a MimoX backup (manifest.json is missing)',
   '不是 MimoX 备份': 'Not a MimoX backup',
-  '备份来自更新版本的 MimoX，请先升级': 'This backup comes from a newer MimoX; please update first',
+  '备份来自更新版本的 MimoX，请先升级':
+      'This backup comes from a newer MimoX; please update first',
   '备份里有不安全的路径：{0}': 'The backup contains an unsafe path: {0}',
   '备份里有不认识的数据表：{0}': 'The backup contains unknown tables: {0}',
   '内核检查': 'Core check',
   '控制端点不可用': 'The controller endpoint is not available',
   '内核启动后 5 秒内没有响应': 'The core did not respond within 5 seconds after starting',
   '应用': 'Apply',
-  '{0}；重新连接原配置控制端点失败：{1}': '{0}; reconnecting the previous config controller failed: {1}',
+  '{0}；重新连接原配置控制端点失败：{1}':
+      '{0}; reconnecting the previous config controller failed: {1}',
   '{0}；恢复原配置失败：{1}。连接已停止': '{0}; restoring the previous config failed: {1}. The connection has stopped',
-  '{0}；恢复原配置失败：{1}。当前连接状态无法确认，请手动断开':
-      '{0}; restoring the previous config failed: {1}. Connection state is unconfirmed; please disconnect manually',
-  '找不到当前配置的成功快照，已取消应用': 'No successful snapshot of the current config was found; apply cancelled',
+  '{0}；恢复原配置失败：{1}。当前连接状态无法确认，请手动断开': '{0}; restoring the previous config failed: {1}. Connection state is unconfirmed; please disconnect manually',
+  '找不到当前配置的成功快照，已取消应用':
+      'No successful snapshot of the current config was found; apply cancelled',
   '当前配置的成功快照文件缺失，已取消应用': 'The successful snapshot file of the current config is missing; apply cancelled',
   '记录应用失败状态时出错：{0}': 'Could not record the failed apply: {0}',
-  '内核已停止，无法恢复原配置': 'The core has stopped; the previous config could not be restored',
+  '内核已停止，无法恢复原配置':
+      'The core has stopped; the previous config could not be restored',
   '内核没有确认停止': 'The core did not confirm stopping',
   '停止内核失败：{0}': 'Failed to stop the core: {0}',
   '{0}；恢复配置选择失败：{1}': '{0}; restoring the selected profile failed: {1}',
@@ -62,12 +73,12 @@ const en = <String, String>{
   '内核启动失败': 'The core failed to start',
   '没有获得 VPN 权限': 'VPN permission was not granted',
   '内核启动超时': 'The core took too long to start',
-  '允许局域网连接时必须设置用户名和密码': 'A username and password are required when LAN connections are allowed',
+  '允许局域网连接时必须设置用户名和密码':
+      'A username and password are required when LAN connections are allowed',
   '只有本地配置可以直接编辑原文': 'Only local profiles can be edited as source text',
 
   // ---- profile repo / subscriptions
-  '匹配 {0} · 新增 {1} · 删除 {2} · 已移除保留 {3} · 待确认 {4} · 重复 {5}':
-      'Matched {0} · New {1} · Deleted {2} · Removed but kept {3} · To review {4} · Duplicates {5}',
+  '匹配 {0} · 新增 {1} · 删除 {2} · 已移除保留 {3} · 待确认 {4} · 重复 {5}': 'Matched {0} · New {1} · Deleted {2} · Removed but kept {3} · To review {4} · Duplicates {5}',
   '订阅内容里没有可用的节点': 'The subscription contains no usable nodes',
   '策略组「{0}」引用了不存在的「{1}」': 'Group "{0}" refers to "{1}", which does not exist',
   '内核校验失败：{0}': 'Core validation failed: {0}',
@@ -87,22 +98,22 @@ const en = <String, String>{
   '下载订阅失败：{0}': 'Downloading the subscription failed: {0}',
 
   // ---- domain
-  '{0} 原本按名称或 provider 选机场节点，借用时去掉了这些条件':
-      '{0} picked provider nodes by name or provider; those conditions were removed when borrowing',
-  '{0} 条规则直接指向机场节点，已改为「{1}」': '{0} rule(s) pointed straight at provider nodes and now use "{1}"',
-  '策略组「{0}」原为 relay（mihomo 已弃用），已转换为 dialer-proxy 链：{1}':
-      'Group "{0}" was a relay (deprecated in mihomo) and was converted to a dialer-proxy chain: {1}',
+  '{0} 原本按名称或 provider 选机场节点，借用时去掉了这些条件': '{0} picked provider nodes by name or provider; those conditions were removed when borrowing',
+  '{0} 条规则直接指向机场节点，已改为「{1}」':
+      '{0} rule(s) pointed straight at provider nodes and now use "{1}"',
+  '策略组「{0}」原为 relay（mihomo 已弃用），已转换为 dialer-proxy 链：{1}': 'Group "{0}" was a relay (deprecated in mihomo) and was converted to a dialer-proxy chain: {1}',
   '用户层': 'User layer',
-  '{0} 个加入的节点所在的策略组已不存在，暂时放进「{1}」，请重新选择目标组':
-      'The group of {0} added node(s) no longer exists; they are in "{1}" for now, please choose a new group',
-  '{0} 个加入的节点所在的策略组已不存在，且没有可用的手选组':
-      'The group of {0} added node(s) no longer exists and there is no select group to put them in',
+  '{0} 个加入的节点所在的策略组已不存在，暂时放进「{1}」，请重新选择目标组': 'The group of {0} added node(s) no longer exists; they are in "{1}" for now, please choose a new group',
+  '{0} 个加入的节点所在的策略组已不存在，且没有可用的手选组': 'The group of {0} added node(s) no longer exists and there is no select group to put them in',
   '订阅层': 'Subscription layer',
-  '策略组「{0}」引用的节点 #{1} 已不存在，已跳过': 'Group "{0}" refers to node #{1}, which no longer exists; skipped',
-  '策略组「{0}」引用了不存在的策略组「{1}」': 'Group "{0}" refers to group "{1}", which does not exist',
+  '策略组「{0}」引用的节点 #{1} 已不存在，已跳过':
+      'Group "{0}" refers to node #{1}, which no longer exists; skipped',
+  '策略组「{0}」引用了不存在的策略组「{1}」':
+      'Group "{0}" refers to group "{1}", which does not exist',
   '策略组「{0}」为空': 'Group "{0}" is empty',
   '规则 #{0}「{1}」的目标「{2}」不存在': 'Rule #{0} "{1}": target "{2}" does not exist',
-  'MATCH 之后还有 {0} 条规则，它们永远不会命中': '{0} rule(s) come after MATCH and can never match',
+  'MATCH 之后还有 {0} 条规则，它们永远不会命中':
+      '{0} rule(s) come after MATCH and can never match',
   '托管层': 'Managed layer',
   '允许局域网连接时必须设置认证（SPEC F-SET-1）': 'Authentication is required when LAN connections are allowed (SPEC F-SET-1)',
   '名称「{0}」重复': 'The name "{0}" is used twice',
@@ -116,7 +127,8 @@ const en = <String, String>{
   'YAML 格式错误：{0}': 'YAML error: {0}',
   '内容必须是键值对（映射）': 'The content must be a mapping (key: value)',
   '可视化覆写：不认识的键「{0}」已忽略': 'Visual override: unknown key "{0}" ignored',
-  '可视化覆写：要修改的策略组「{0}」不存在': 'Visual override: group "{0}" to patch does not exist',
+  '可视化覆写：要修改的策略组「{0}」不存在':
+      'Visual override: group "{0}" to patch does not exist',
 
   // ---- backup page
   '保存备份': 'Save backup',
@@ -124,11 +136,9 @@ const en = <String, String>{
   '备份已保存': 'Backup saved',
   '备份失败：{0}': 'Backup failed: {0}',
   '备份': 'Backup',
-  '备份里有订阅地址、节点密码和私钥，请妥善保管。':
-      'The backup contains subscription URLs, node passwords and private keys. Keep it safe.',
+  '备份里有订阅地址、节点密码和私钥，请妥善保管。': 'The backup contains subscription URLs, node passwords and private keys. Keep it safe.',
   '加密（推荐）': 'Encrypt (recommended)',
-  'AES-256-GCM，口令经 Argon2id 派生；忘记口令就无法恢复':
-      'AES-256-GCM with an Argon2id-derived key; a forgotten passphrase cannot be recovered',
+  'AES-256-GCM，口令经 Argon2id 派生；忘记口令就无法恢复': 'AES-256-GCM with an Argon2id-derived key; a forgotten passphrase cannot be recovered',
   '口令': 'Passphrase',
   '再输一次': 'Repeat passphrase',
   '不加密的备份任何人拿到都能读取全部节点和订阅。': 'Anyone who gets an unencrypted backup can read all your nodes and subscriptions.',
@@ -140,15 +150,13 @@ const en = <String, String>{
   '输入备份口令': 'Backup passphrase',
   '解密': 'Decrypt',
   '用这个备份替换现在的全部数据？': 'Replace all current data with this backup?',
-  '备份时间：{0}\n配置 {1} 个 · 节点 {2} 个 · 覆写 {3} 个 · 规则 {4} 条\n\n现在的配置、节点、覆写和设置都会被替换，连接会断开。':
-      'Created: {0}\n{1} profile(s) · {2} node(s) · {3} override(s) · {4} rule(s)\n\nYour current profiles, nodes, overrides and settings will be replaced, and the connection will stop.',
+  '备份时间：{0}\n配置 {1} 个 · 节点 {2} 个 · 覆写 {3} 个 · 规则 {4} 条\n\n现在的配置、节点、覆写和设置都会被替换，连接会断开。': 'Created: {0}\n{1} profile(s) · {2} node(s) · {3} override(s) · {4} rule(s)\n\nYour current profiles, nodes, overrides and settings will be replaced, and the connection will stop.',
   '恢复': 'Restore',
   '已恢复，可以重新连接': 'Restored. You can connect again.',
   '恢复失败：{0}': 'Restore failed: {0}',
   '备份与恢复': 'Backup & restore',
   '导出备份': 'Export a backup',
-  '配置、节点、覆写、规则、订阅原文、规则集缓存和设置':
-      'Profiles, nodes, overrides, rules, subscription sources, rule-set caches and settings',
+  '配置、节点、覆写、规则、订阅原文、规则集缓存和设置': 'Profiles, nodes, overrides, rules, subscription sources, rule-set caches and settings',
   '从备份恢复': 'Restore from a backup',
   '支持加密（.mimoxbak）和未加密（.zip）的备份；可以在全新安装上恢复':
       'Encrypted (.mimoxbak) or plain (.zip) backups; works on a fresh install',
@@ -159,7 +167,6 @@ const en = <String, String>{
   '跟随主组': 'Follow main group',
   '指定节点': 'Chosen nodes',
   '{0} · 规则来源': '{0} · Rule source',
-  '内置模板': 'Built-in templates',
   '绕过大陆': 'Bypass mainland China',
   '内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店': 'Offline built-in MetaCubeX GeoSite/GeoIP with zero CDN dependency; covers Google, Translate, and Play Store',
   '精细分流（DustinWin）': 'Fine-grained routing (DustinWin)',
@@ -168,11 +175,10 @@ const en = <String, String>{
   '全部走「节点选择」': 'Everything uses "节点选择"',
   '借用：{0}': 'Borrowed: {0}',
   '组映射（{0} 个组 · {1} 条规则）': 'Group mapping ({0} groups · {1} rules)',
-  '主组：{0}。机场节点不会出现在你的配置里；每个组按下面的方式换成你的节点。{1}':
-      "Main group: {0}. The provider's nodes never appear in your config; each group is filled with your nodes as set below.{1}",
-  '\n⚠ 你还没有节点，连接会失败。': "\n⚠ You don't have any nodes yet; connecting will fail.",
-  '「{0}」原本按名称或 provider 筛选机场节点，借用时去掉了筛选条件。':
-      '"{0}" filtered provider nodes by name or provider; the filters were removed when borrowing.',
+  '主组：{0}。机场节点不会出现在你的配置里；每个组按下面的方式换成你的节点。{1}': "Main group: {0}. The provider's nodes never appear in your config; each group is filled with your nodes as set below.{1}",
+  '\n⚠ 你还没有节点，连接会失败。':
+      "\n⚠ You don't have any nodes yet; connecting will fail.",
+  '「{0}」原本按名称或 provider 筛选机场节点，借用时去掉了筛选条件。': '"{0}" filtered provider nodes by name or provider; the filters were removed when borrowing.',
   '」「': '", "',
   '主组': 'Main',
   '（为避免循环改为「{0}」）': ' (changed to "{0}" to avoid a loop)',
@@ -204,8 +210,7 @@ const en = <String, String>{
   '已把 {0} 个节点加入「{1}」': 'Added {0} node(s) to "{1}"',
   '「{0}」的加入节点': 'Nodes added to "{0}"',
   '从其他来源加入': 'Add from other sources',
-  '可以把节点库或其他订阅里的节点加入这个配置的策略组。\n它们仍然跟随各自的来源更新。':
-      "Add nodes from the node library or other subscriptions to this profile's groups.\nThey keep following their own source's updates.",
+  '可以把节点库或其他订阅里的节点加入这个配置的策略组。\n它们仍然跟随各自的来源更新。': "Add nodes from the node library or other subscriptions to this profile's groups.\nThey keep following their own source's updates.",
   '已删除的节点': 'Deleted node',
   '来自 {0}': 'From {0}',
   '目标组「{0}」已不存在，请重新选择': 'Group "{0}" no longer exists; please choose another',
@@ -247,11 +252,13 @@ const en = <String, String>{
 
   // ---- DNS / TUN
   'DNS 设置必须是键值对': 'DNS settings must be a mapping',
-  'enable: false 会让 Android 无法解析域名': 'enable: false would stop Android from resolving names',
+  'enable: false 会让 Android 无法解析域名':
+      'enable: false would stop Android from resolving names',
   '已保存': 'Saved',
   'DNS 与 TUN': 'DNS & TUN',
   '总是使用下面的 DNS': 'Always use the DNS below',
-  '替换本地配置的 DNS；订阅始终使用应用 DNS': 'Replace local profile DNS; subscriptions always use app DNS',
+  '替换本地配置的 DNS；订阅始终使用应用 DNS':
+      'Replace local profile DNS; subscriptions always use app DNS',
   '订阅使用应用 DNS；本地配置自带 DNS 时保留原设置': 'Subscriptions use app DNS; local profiles keep their own DNS when present',
   'dns（YAML）': 'dns (YAML)',
   '更多': 'More',
@@ -259,12 +266,12 @@ const en = <String, String>{
   '保存 DNS': 'Save DNS',
   '嗅探': 'Sniffing',
   '域名嗅探': 'Domain sniffing',
-  '从 TLS / HTTP / QUIC 里识别域名，让按域名的规则对直连 IP 的应用也生效；本地配置自带 sniffer 时以本地为准':
-      "Reads domains from TLS / HTTP / QUIC so domain rules also apply to apps that connect by IP; a local profile's own sniffer wins",
+  '从 TLS / HTTP / QUIC 里识别域名，让按域名的规则对直连 IP 的应用也生效；本地配置自带 sniffer 时以本地为准': "Reads domains from TLS / HTTP / QUIC so domain rules also apply to apps that connect by IP; a local profile's own sniffer wins",
   '协议栈': 'Stack',
   'TCP 拥塞控制': 'TCP congestion control',
   'TUN 内 TCP 连接的拥塞算法，修改后重新连接生效': 'Congestion algorithm for TCP inside the TUN; takes effect after reconnecting',
-  'Concord 内核自带的协议栈，固定使用，不再区分 gVisor / Mixed / System': 'Concord\'s own stack, fixed; gVisor / Mixed / System no longer apply',
+  'Concord 内核自带的协议栈，固定使用，不再区分 gVisor / Mixed / System':
+      'Concord\'s own stack, fixed; gVisor / Mixed / System no longer apply',
   ' · 修改后重新连接生效': ' · applies after reconnecting',
   'MTU（1280–9000）': 'MTU (1280–9000)',
   'MTU 要在 1280 到 9000 之间': 'MTU must be between 1280 and 9000',
@@ -285,7 +292,8 @@ const en = <String, String>{
   '订阅地址（确认后才会下载）': 'Subscription URL (downloaded only after you confirm)',
   '作为 HTTP 代理节点': 'As an HTTP proxy node',
   '作为订阅地址': 'As a subscription URL',
-  '整篇 Clash 配置：可以保存为本地配置': 'A whole Clash config: can be saved as a local profile',
+  '整篇 Clash 配置：可以保存为本地配置':
+      'A whole Clash config: can be saved as a local profile',
   '保存为本地配置': 'Save as local profile',
   '确认导入（{0}）': 'Import ({0})',
   '扫描二维码': 'Scan QR code',
@@ -344,7 +352,8 @@ const en = <String, String>{
   'Reality 公钥': 'Reality public key',
   '高级': 'Advanced',
   'IP 版本': 'IP version',
-  'YAML 不是一个有效的节点（需要 type 等字段）': 'The YAML is not a valid node (it needs type and other fields)',
+  'YAML 不是一个有效的节点（需要 type 等字段）':
+      'The YAML is not a valid node (it needs type and other fields)',
   '请填写「{0}」': 'Please fill in "{0}"',
   '（不设置）': '(not set)',
   '新建节点': 'New node',
@@ -363,31 +372,31 @@ const en = <String, String>{
   '备注': 'Remark',
   '未设置（显示原名「{0}」）': 'Not set (shows the original name "{0}")',
   '链接': 'Link',
-  '链接里放不下这些字段，对方导入后会缺失：{0}。需要完整信息请用 YAML。':
-      'These fields do not fit in a link and will be missing after import: {0}. Use YAML for the full node.',
+  '链接里放不下这些字段，对方导入后会缺失：{0}。需要完整信息请用 YAML。': 'These fields do not fit in a link and will be missing after import: {0}. Use YAML for the full node.',
   '二维码': 'QR code',
-  '这种节点没有通用的分享链接格式，可以导出 YAML': 'This node type has no common share link format; export it as YAML',
+  '这种节点没有通用的分享链接格式，可以导出 YAML':
+      'This node type has no common share link format; export it as YAML',
   '复制为 YAML': 'Copy as YAML',
   '编辑': 'Edit',
   '编辑参数': 'Edit parameters',
   '直接修改节点': 'Edit the node directly',
-  '修改会单独保存，订阅更新后依然生效': 'Edits are stored separately and survive subscription updates',
+  '修改会单独保存，订阅更新后依然生效':
+      'Edits are stored separately and survive subscription updates',
   '还原为订阅原始值': "Revert to the subscription's values",
   '删除': 'Delete',
   '删除节点？': 'Delete node?',
-  '它在各个策略组里的引用和选择也会删除。': 'Its uses and selections in every group are deleted too.',
+  '它在各个策略组里的引用和选择也会删除。':
+      'Its uses and selections in every group are deleted too.',
 
   // ---- nodes page
   '{0} 的节点': 'Nodes of {0}',
   '清理已移除的节点？': 'Clean up removed nodes?',
-  '{0} 个节点已不在订阅里。清理后，它们的备注、选择和加入的组都会一起删除。':
-      '{0} node(s) are no longer in the subscription. Cleaning up also deletes their remarks, selections and group additions.',
+  '{0} 个节点已不在订阅里。清理后，它们的备注、选择和加入的组都会一起删除。': '{0} node(s) are no longer in the subscription. Cleaning up also deletes their remarks, selections and group additions.',
   '清理': 'Clean up',
   '清理已移除（{0}）': 'Clean up removed ({0})',
   '搜索名称或协议': 'Search name or protocol',
   '待确认': 'To review',
-  '订阅更新后无法确定这些节点变成了哪一个（例如两个同名节点同时变化）。你的数据还在它们身上，请指定去向。':
-      'After the update it is unclear which node these became (e.g. two nodes with the same name both changed). Your data is still on them; please say where it goes.',
+  '订阅更新后无法确定这些节点变成了哪一个（例如两个同名节点同时变化）。你的数据还在它们身上，请指定去向。': 'After the update it is unclear which node these became (e.g. two nodes with the same name both changed). Your data is still on them; please say where it goes.',
   '{0} 个节点': '{0} node(s)',
   '还没有节点': 'No nodes yet',
   '原名 {0}': 'Originally {0}',
@@ -402,10 +411,8 @@ const en = <String, String>{
   'YAML 合并': 'YAML merge',
   'JS 脚本': 'JS script',
   '新建覆写': 'New override',
-  '覆写会在每次生效时叠加到配置上，订阅更新后也不会丢。\n支持 Clash Verge Rev 的 Merge（YAML）和 Script（JS）写法。':
-      "Overrides are layered onto the config every time it is applied and survive subscription updates.\nClash Verge Rev's Merge (YAML) and Script (JS) formats work as they are.",
-  '执行顺序：可视化 → YAML 合并 → JS 脚本；同类按列表顺序（可拖动）。端口、控制端点、TUN 开关等由 App 管理，覆写改不了。':
-      'Order: visual → YAML merge → JS script; within a kind, list order (drag to change). Ports, the controller and the TUN switch belong to the app and cannot be overridden.',
+  '覆写会在每次生效时叠加到配置上，订阅更新后也不会丢。\n支持 Clash Verge Rev 的 Merge（YAML）和 Script（JS）写法。': "Overrides are layered onto the config every time it is applied and survive subscription updates.\nClash Verge Rev's Merge (YAML) and Script (JS) formats work as they are.",
+  '执行顺序：可视化 → YAML 合并 → JS 脚本；同类按列表顺序（可拖动）。端口、控制端点、TUN 开关等由 App 管理，覆写改不了。': 'Order: visual → YAML merge → JS script; within a kind, list order (drag to change). Ports, the controller and the TUN switch belong to the app and cannot be overridden.',
   '全部配置': 'All profiles',
   '仅「{0}」': 'Only "{0}"',
   '未命名': 'Untitled',
@@ -439,11 +446,11 @@ const en = <String, String>{
   '更新': 'Update',
   '更新失败，仍在使用旧数据': 'Update failed; still using the old data',
   '订阅地址': 'Subscription URL',
-  '\n\n{0}正在借用它的规则，删除后会改用内置模板「绕过大陆」。':
-      '\n\n{0} borrow its rules and will switch to the built-in "Bypass mainland China" template.',
+  '\n\n{0}正在借用它的规则，删除后会改用内置模板「绕过大陆」。': '\n\n{0} borrow its rules and will switch to the built-in "Bypass mainland China" template.',
   '「{0}」': '"{0}"',
   '删除「{0}」？': 'Delete "{0}"?',
-  '订阅的节点、你对它们的备注和修改都会删除。{0}': 'Its nodes and your remarks and edits on them are deleted.{0}',
+  '订阅的节点、你对它们的备注和修改都会删除。{0}':
+      'Its nodes and your remarks and edits on them are deleted.{0}',
   'clash.meta（推荐）': 'clash.meta (recommended)',
   'v2rayN（只返回链接）': 'v2rayN (links only)',
   '自定义': 'Custom',
@@ -465,8 +472,7 @@ const en = <String, String>{
   '连接后显示策略组': 'Groups appear once connected',
   '连接': 'Connect',
   '固定到此节点？': 'Pin this node?',
-  '「{0}」会一直使用「{1}」，不再自动切换。之后可以点「恢复自动」。':
-      '"{0}" will keep using "{1}" and stop switching automatically. Tap "Back to auto" to undo.',
+  '「{0}」会一直使用「{1}」，不再自动切换。之后可以点「恢复自动」。': '"{0}" will keep using "{1}" and stop switching automatically. Tap "Back to auto" to undo.',
   '固定': 'Pin',
   '已固定': 'Pinned',
   '策略组': 'Group',
@@ -477,9 +483,8 @@ const en = <String, String>{
   '生效规则': 'Effective',
   '规则集': 'Rule sets',
   '添加规则': 'Add rule',
-  '还没有自己的规则。\n自己的规则叠加在订阅规则上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。':
-      "No rules of your own yet.\nYour rules are layered on the subscription's and survive updates;\nby default they go just before the final MATCH.",
-  '放在订阅规则之前': "Before the subscription's rules",
+  '还没有自己的规则。\n自己的规则叠加在当前配置上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。': 'No rules of your own yet.\nYour rules apply on top of the current config and survive subscription updates;\nby default they go just before the final MATCH.',
+  '放在配置规则之前': 'Before the config rules',
   '放在 MATCH 之前': 'Before MATCH',
   '仅当前配置': 'Current profile only',
   '没有可用的配置': 'No usable config',
@@ -497,7 +502,7 @@ const en = <String, String>{
   'no-resolve（不为匹配而解析域名）': 'no-resolve (do not resolve domains just to match)',
   '位置': 'Position',
   '最后一条 MATCH 之前': 'Before the final MATCH',
-  '所有订阅规则之前': "Before all of the subscription's rules",
+  '所有配置规则之前': 'Before all config rules',
   '用于全部配置': 'Use for all profiles',
 
   // ---- settings
@@ -506,8 +511,7 @@ const en = <String, String>{
   '跟随系统': 'System',
   '中文': '中文',
   '自动更新订阅': 'Auto-update subscriptions',
-  'App 打开时按每个订阅的间隔检查；失败时保留旧数据':
-      "Checked at each subscription's interval while the app is open; failures keep the old data",
+  'App 打开时按每个订阅的间隔检查；失败时保留旧数据': "Checked at each subscription's interval while the app is open; failures keep the old data",
   '测速地址': 'Delay test URL',
   '超时（毫秒）': 'Timeout (ms)',
   '本地端口（HTTP + SOCKS）': 'Local port (HTTP + SOCKS)',
@@ -530,15 +534,18 @@ const en = <String, String>{
   '每个连接命中的规则和实际出口': 'The rule each connection matched and its real exit',
   '内核日志；复制时自动脱敏': 'Core logs; redacted when copied',
   '自己的规则、生效规则、规则集更新': 'Your rules, effective rules, rule-set updates',
-  'YAML 合并 / JS 脚本 / 可视化，兼容 Clash Verge Rev': 'YAML merge / JS script / visual, Clash Verge Rev compatible',
+  'YAML 合并 / JS 脚本 / 可视化，兼容 Clash Verge Rev':
+      'YAML merge / JS script / visual, Clash Verge Rev compatible',
   '分应用代理': 'Per-app proxy',
   '全部应用走代理': 'All apps use the proxy',
   '黑名单：{0} 个应用不走代理': 'Deny list: {0} app(s) bypass the proxy',
   '白名单：只有 {0} 个应用走代理': 'Allow list: only {0} app(s) use the proxy',
   '查看生效配置': 'Running config',
-  '只读；密码、UUID、密钥默认打码': 'Read-only; passwords, UUIDs and keys are masked by default',
+  '只读；密码、UUID、密钥默认打码':
+      'Read-only; passwords, UUIDs and keys are masked by default',
   '诊断': 'Diagnostics',
-  '导出脱敏诊断包、配置生效记录和错误': 'Export redacted diagnostics bundle, recent applies and errors',
+  '导出脱敏诊断包、配置生效记录和错误':
+      'Export redacted diagnostics bundle, recent applies and errors',
   'M0 平台验证页': 'M0 platform probe',
   '用手写配置直接启动内核（开发用）': 'Start the core with a hand-written config (development)',
   '白名单至少要选一个应用': 'The allow list needs at least one app',
@@ -567,7 +574,8 @@ const en = <String, String>{
   '曾经使用': 'Used before',
   '已校验（未运行）': 'Validated (not run)',
   '系统代理：{0}': 'System proxy: {0}',
-  '点击右上角切换配置，点击开关连接': 'Switch profiles at the top right, tap the button to connect',
+  '点击右上角切换配置，点击开关连接':
+      'Switch profiles at the top right, tap the button to connect',
   '流量正在经过 MimoX': 'Traffic is going through MimoX',
   '轻点右侧按钮开始': 'Tap the button to start',
   '上传': 'Upload',
@@ -602,7 +610,7 @@ const en = <String, String>{
   '出口': 'Exit',
   '我自己的规则': 'My own rules',
   '本地配置里的规则和策略组': 'Rules and groups from this local config',
-  '把你自己写的规则（整篇 Clash YAML）在「导入」里保存为本地配置，它就会出现在这里。「工具 → 规则 → 我的规则」在任何规则来源上都会叠加生效。': 'Save your own rules (a whole Clash YAML) as a local config in Import and it shows up here. Tools → Rules → My rules apply on top of any rule source.',
+  '需要完整自定义分流时，在「导入」里把 Clash YAML 保存为本地配置，再在这里选择。单条规则在「设置 → 高级设置 → 自定义规则」中管理，并叠加在当前配置上。': 'For full custom routing, save a Clash YAML as a local config in Import, then select it here. Manage individual rules in Settings → Advanced settings → Custom rules; they apply on top of the current config.',
   '本次流量': 'This session',
   '本次上传': 'Session up',
   '本次下载': 'Session down',
@@ -640,10 +648,12 @@ const en = <String, String>{
   '地球贴图': 'Earth imagery',
   'NASA Blue Marble / Black Marble（公有领域）· 云图：Solar System Scope（CC BY 4.0）': 'NASA Blue Marble / Black Marble (public domain) · clouds: Solar System Scope (CC BY 4.0)',
   '统一延迟': 'Unified delay',
-  '测速时扣除握手往返，各协议的延迟可以直接比较': 'Excludes handshake round trips so delays compare across protocols',
+  '测速时扣除握手往返，各协议的延迟可以直接比较':
+      'Excludes handshake round trips so delays compare across protocols',
   '关': 'Off',
   'TCP 并发连接': 'Concurrent TCP',
-  '域名解析出多个 IP 时同时连接，用最快的那个': 'Connect to all resolved IPs at once and keep the fastest',
+  '域名解析出多个 IP 时同时连接，用最快的那个':
+      'Connect to all resolved IPs at once and keep the fastest',
   '全局 TLS 指纹': 'Global TLS fingerprint',
   '没有单独设置指纹的节点使用它（uTLS）': 'Used by nodes without their own fingerprint (uTLS)',
   '不伪装': 'None',
@@ -652,17 +662,20 @@ const en = <String, String>{
   'Keep-Alive 空闲（秒）': 'Keep-alive idle (s)',
   '连接空闲多久后开始保活探测': 'Idle time before keep-alive probes start',
   '关闭 TCP Keep-Alive': 'Disable TCP keep-alive',
-  '省电，但部分网络下长连接可能被中断': 'Saves power, but long connections may drop on some networks',
+  '省电，但部分网络下长连接可能被中断':
+      'Saves power, but long connections may drop on some networks',
   '进程匹配': 'Process matching',
   'PROCESS-NAME 规则需要；strict 只在有进程规则时查找': 'Needed by PROCESS-NAME rules; strict looks up only when such rules exist',
   '出口网卡': 'Outbound interface',
-  '所有出站连接绑定到这块网卡（如 eth0、WLAN）': 'Bind all outbound connections to this interface (e.g. eth0, WLAN)',
+  '所有出站连接绑定到这块网卡（如 eth0、WLAN）':
+      'Bind all outbound connections to this interface (e.g. eth0, WLAN)',
   'Routing Mark': 'Routing mark',
   'Linux 出站连接打的 fwmark': 'fwmark set on outbound connections (Linux)',
   '无': 'None',
   'DNS': 'DNS',
   '启用内置 DNS': 'Built-in DNS',
-  '关闭后使用系统 DNS（不建议，分流可能失效）': 'When off the system DNS is used (not recommended; routing may break)',
+  '关闭后使用系统 DNS（不建议，分流可能失效）':
+      'When off the system DNS is used (not recommended; routing may break)',
   '开': 'On',
   '增强模式': 'Enhanced mode',
   'fake-ip 更快、防污染；redir-host 返回真实 IP，兼容性更好': 'fake-ip is faster and pollution-proof; redir-host returns real IPs for better compatibility',
@@ -672,10 +685,12 @@ const en = <String, String>{
   '关闭后只返回 IPv4 地址': 'When off only IPv4 addresses are returned',
   '跟随 IPv6 设置': 'Follows IPv6 setting',
   '默认 DNS': 'Default DNS',
-  '只用来解析其他 DNS 服务器的域名，必须是 IP': 'Only resolves the other DNS servers\' names; must be IPs',
+  '只用来解析其他 DNS 服务器的域名，必须是 IP':
+      'Only resolves the other DNS servers\' names; must be IPs',
   '订阅或模板': 'Subscription or template',
   '远程 DNS': 'Remote DNS',
-  '主要的 DNS 服务器，可写 https:// tls:// 等': 'Main DNS servers; https:// tls:// and others allowed',
+  '主要的 DNS 服务器，可写 https:// tls:// 等':
+      'Main DNS servers; https:// tls:// and others allowed',
   '直连 DNS': 'Direct DNS',
   '直连出站的域名用它解析（国内 DNS）': 'Resolves domains that go direct (domestic DNS)',
   '节点域名 DNS': 'Proxy server DNS',
@@ -707,7 +722,8 @@ const en = <String, String>{
   '除混合端口外再开一个只收 SOCKS5 的端口': 'A SOCKS5-only port besides the mixed port',
   'TUN': 'TUN',
   '端点无关 NAT': 'Endpoint-independent NAT',
-  '改善部分游戏和 P2P 的 UDP 连通性，略增开销': 'Better UDP connectivity for some games and P2P, slightly more overhead',
+  '改善部分游戏和 P2P 的 UDP 连通性，略增开销':
+      'Better UDP connectivity for some games and P2P, slightly more overhead',
   'UDP 会话超时（秒）': 'UDP session timeout (s)',
   'UDP 会话多久没有数据就关闭': 'Close a UDP session after this long without data',
   'GEO 数据': 'GEO data',
@@ -727,7 +743,8 @@ const en = <String, String>{
   '内核日志级别': 'Core log level',
   'debug 会产生大量日志': 'debug produces a lot of logs',
   '保存策略组选择': 'Store group selections',
-  '内核自己记住选择（App 也会记住）': 'The core remembers selections too (the app always does)',
+  '内核自己记住选择（App 也会记住）':
+      'The core remembers selections too (the app always does)',
   '保存 Fake-IP 映射': 'Store fake-IP mapping',
   '重启后 fake-ip 地址不变': 'Fake IPs stay the same across restarts',
   '重新连接后生效': 'Takes effect after reconnecting',
@@ -735,11 +752,13 @@ const en = <String, String>{
   '全部恢复默认？': 'Reset everything to default?',
   '这里的设置全部清除，改用订阅或内核自己的值。': 'All settings here are cleared; the subscription\'s or the core\'s own values are used.',
   '全部恢复默认': 'Reset all',
-  '未设置的项使用订阅或内核自己的值；设置后在覆写之前生效，覆写仍可修改它们。长按一项恢复默认。': 'Unset items use the subscription\'s or the core\'s values; set ones apply before overrides, which can still change them. Long-press an item to reset it.',
+  '开关只有开和关；未设置时显示当前配置的值。长按恢复继承，覆写仍可修改最终结果。': 'Switches have two states. Unset switches show the current config value. Long-press to restore inheritance; overrides can still change the final result.',
   '允许通过 IPv6 连接': 'Allow connecting over IPv6',
-  '整段 DNS 配置、域名嗅探模板、TUN 协议栈和 MTU': 'Whole DNS config, sniffer template, TUN stack and MTU',
+  '整段 DNS 配置、域名嗅探模板、TUN 协议栈和 MTU':
+      'Whole DNS config, sniffer template, TUN stack and MTU',
   '同时测速的节点数': 'Parallel delay tests',
-  '地区和全部测速时同时进行的数量': 'How many nodes are tested at once when testing a region or all',
+  '地区和全部测速时同时进行的数量':
+      'How many nodes are tested at once when testing a region or all',
   '默认': 'Default',
   '默认（{0}）': 'Default ({0})',
   '留空 = 默认': 'Empty = default',
@@ -749,7 +768,6 @@ const en = <String, String>{
   '松手加入节点库': 'Release to add to the library',
   '已加入节点库：{0}': 'Added to the library: {0}',
   '全部自建节点': 'All own nodes',
-  '收起': 'Collapse',
   '识别图片二维码': 'QR code from image',
   '从剪贴板导入': 'From clipboard',
   '从文件导入': 'From file',
@@ -766,14 +784,18 @@ const en = <String, String>{
   'Xray 节点「{0}」没有分配本地端口': 'Xray node "{0}" has no local port',
   '这份 Xray 配置里没有可用的代理出站': 'This Xray config has no usable proxy outbound',
   'Xray 插件不运行 {0}:// 节点': 'The Xray plugin does not run {0}:// nodes',
-  'Xray 插件不支持带 {0} 插件的 Shadowsocks': 'The Xray plugin does not support Shadowsocks with the {0} plugin',
-  'Xray 已不支持 mKCP 的 headerType / seed（已改为 finalmask）': 'Xray no longer supports mKCP headerType / seed (moved to finalmask)',
+  'Xray 插件不支持带 {0} 插件的 Shadowsocks':
+      'The Xray plugin does not support Shadowsocks with the {0} plugin',
+  'Xray 已不支持 mKCP 的 headerType / seed（已改为 finalmask）':
+      'Xray no longer supports mKCP headerType / seed (moved to finalmask)',
   'Xray 不支持传输方式 {0}': 'Xray does not support the {0} transport',
-  'Xray 已不支持跳过证书验证（allowInsecure）': 'Xray no longer supports skipping certificate checks (allowInsecure)',
+  'Xray 已不支持跳过证书验证（allowInsecure）':
+      'Xray no longer supports skipping certificate checks (allowInsecure)',
   'Xray 不支持安全层 {0}': 'Xray does not support the {0} security layer',
   '{0}：只在 Xray 里有意义，没有导入': '{0}: only meaningful inside Xray, not imported',
   '{0}：不是代理出站': '{0}: not a proxy outbound',
-  '{0}：经由其他出站转发（链式），没有导入': '{0}: goes through another outbound (chain), not imported',
+  '{0}：经由其他出站转发（链式），没有导入':
+      '{0}: goes through another outbound (chain), not imported',
   '{0}：仅 Xray 可运行': '{0}: Xray only',
   '{0}：Xray 与 mihomo 都可运行': '{0}: runs on Xray and mihomo',
   '{0} 节点 · 仅 Xray 可运行': '{0} node · Xray only',
@@ -781,22 +803,27 @@ const en = <String, String>{
   '已提取：{0}': 'Extracted: {0}',
   '已忽略：{0}': 'Ignored: {0}',
   '由 Xray 运行': 'Runs on Xray',
-  '这个 Xray 出站放不进分享链接，可以复制它的 JSON': 'This Xray outbound doesn\'t fit a share link; copy its JSON instead',
+  '这个 Xray 出站放不进分享链接，可以复制它的 JSON':
+      'This Xray outbound doesn\'t fit a share link; copy its JSON instead',
   '复制 Xray 出站 JSON': 'Copy Xray outbound JSON',
   '编辑 Xray 出站': 'Edit Xray outbound',
   '这个节点只有 Xray 能运行，按 JSON 编辑': 'Only Xray can run this node; edit it as JSON',
-  '只改 Xray 运行时用的出站，mihomo 的参数不变': 'Changes only the outbound Xray runs; the mihomo settings stay',
+  '只改 Xray 运行时用的出站，mihomo 的参数不变':
+      'Changes only the outbound Xray runs; the mihomo settings stay',
   '运行引擎': 'Engine',
   'Xray 插件': 'Xray plugin',
-  'mihomo 不能运行这个节点，只能由 Xray 插件运行': 'mihomo can\'t run this node; only the Xray plugin can',
+  'mihomo 不能运行这个节点，只能由 Xray 插件运行':
+      'mihomo can\'t run this node; only the Xray plugin can',
   '也让 Xray 能运行它': 'Let Xray run it too',
   '按节点参数生成一份 Xray 出站，之后可以切换引擎': 'Builds an Xray outbound from the node settings; then you can switch engines',
   '不是有效的 JSON：{0}': 'Not valid JSON: {0}',
-  '需要一个代理出站：protocol 为 {0} 之一': 'Needs a proxy outbound: protocol must be one of {0}',
+  '需要一个代理出站：protocol 为 {0} 之一':
+      'Needs a proxy outbound: protocol must be one of {0}',
   'Xray 出站': 'Xray outbound',
   // Import page rework
   '已导入 {0} 个自建节点': 'Imported {0} own node(s)',
-  '已导入 {0} 个自建节点，并加入节点库': 'Imported {0} own node(s) and added them to the node library',
+  '已导入 {0} 个自建节点，并加入节点库':
+      'Imported {0} own node(s) and added them to the node library',
   '同时加入节点库': 'Also add to the node library',
   '不开就只保存为自建节点': 'Off: saved as an own node only',
   '剪贴板里没有内容': 'The clipboard is empty',
@@ -814,12 +841,15 @@ const en = <String, String>{
   '保存为自建节点，点一下就能单独使用': 'Saved as own nodes; tap one to use it on its own',
   '导入并加入节点库': 'Import and add to the node library',
   '同时放进节点库，和库里的其他节点一起按节点库的规则使用': 'Also put them in the node library, used with its other nodes under its rules',
-  '确认后下载节点，使用应用内置规则和 DNS': 'Confirm to download nodes and use the app’s built-in rules and DNS',
+  '确认后下载节点，使用应用内置规则和 DNS':
+      'Confirm to download nodes and use the app’s built-in rules and DNS',
   // Auto engine (F-PRX-12)
   '「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行': '"{0}" could not connect on mihomo, so it now runs on the Xray core automatically',
   '你选了 Xray：mihomo 把这个节点的流量交给本机的 Xray 进程。': 'You chose Xray: mihomo hands this node\'s traffic to a local Xray process.',
-  '你选了 mihomo：不会自动换成 Xray。': 'You chose mihomo: it won\'t switch to Xray by itself.',
-  '自动：mihomo 连不上这个节点，Xray 可以，所以改由 Xray 运行。': 'Auto: mihomo couldn\'t reach this node but Xray could, so Xray runs it.',
+  '你选了 mihomo：不会自动换成 Xray。':
+      'You chose mihomo: it won\'t switch to Xray by itself.',
+  '自动：mihomo 连不上这个节点，Xray 可以，所以改由 Xray 运行。':
+      'Auto: mihomo couldn\'t reach this node but Xray could, so Xray runs it.',
   '自动：这个节点用 xhttp 传输，由 Xray 运行更可靠。': 'Auto: this node uses the xhttp transport, which runs more reliably on Xray.',
   '自动：由 mihomo 运行（更省电）。测速或连接时 mihomo 连不上，会自动试 Xray。': 'Auto: mihomo runs it (saves battery). If mihomo can\'t reach it during a test or when connecting, Xray is tried automatically.',
   '当前由 {0} 运行': 'Running on {0}',
@@ -832,12 +862,15 @@ const en = <String, String>{
   '端口要在 1–65535 之间': 'The port must be 1–65535',
   'UUID 格式不对': 'The UUID is not valid',
   '请填写密码': 'Fill in the password',
-  '{0} 的密码要是 {1} 字节密钥的 Base64': '{0} needs a Base64 key of {1} bytes as the password',
+  '{0} 的密码要是 {1} 字节密钥的 Base64':
+      '{0} needs a Base64 key of {1} bytes as the password',
   'REALITY 公钥应是 43 位 Base64URL（32 字节 X25519 公钥）': 'The REALITY public key must be 43 Base64URL characters (32-byte X25519 key)',
-  'Short ID 是 0–16 位偶数长度的十六进制': 'The Short ID is hex, 0–16 characters, even length',
+  'Short ID 是 0–16 位偶数长度的十六进制':
+      'The Short ID is hex, 0–16 characters, even length',
   'REALITY 需要填写 SNI（伪装的网站域名）': 'REALITY needs an SNI (the site it imitates)',
   '证书指纹应为 SHA-256 十六进制': 'The certificate fingerprint is a SHA-256 hex string',
-  '跳跃端口写成 20000-30000 或 443,8443（范围 1–65535）': 'Write hop ports as 20000-30000 or 443,8443 (range 1–65535)',
+  '跳跃端口写成 20000-30000 或 443,8443（范围 1–65535）':
+      'Write hop ports as 20000-30000 or 443,8443 (range 1–65535)',
   '混淆密码至少 4 个字节': 'The obfs password needs at least 4 bytes',
   '跳跃间隔至少 5 秒': 'The hop interval is at least 5 seconds',
   '带宽写成 100 或 100 Mbps': 'Write bandwidth as 100 or 100 Mbps',
@@ -863,7 +896,8 @@ const en = <String, String>{
   '十六进制，可不填': 'Hex, optional',
   '可不填，默认 h3': 'Optional; defaults to h3',
   '可不填，如 h2,http/1.1': 'Optional, e.g. h2,http/1.1',
-  '证书指纹 SHA-256（自签证书用）': 'Certificate SHA-256 fingerprint (for self-signed certificates)',
+  '证书指纹 SHA-256（自签证书用）':
+      'Certificate SHA-256 fingerprint (for self-signed certificates)',
   '跳过证书验证': 'Skip certificate check',
   '不安全；Xray 已不支持，只能用 mihomo 运行。自签证书请改填证书指纹': 'Insecure; Xray no longer supports it, so only mihomo can run the node. For a self-signed certificate, fill in its fingerprint instead',
   '不安全，只在自签证书又不知道指纹时用': 'Insecure; only for a self-signed certificate whose fingerprint you don\'t know',
@@ -874,11 +908,14 @@ const en = <String, String>{
   '下行带宽（可不填）': 'Download bandwidth (optional)',
   'UDP 转发模式': 'UDP relay mode',
   '推荐': 'Recommended',
-  'XHTTP 是 Xray 自己的传输方式，用 Xray 运行更可靠': 'XHTTP is Xray\'s own transport; it runs more reliably on Xray',
+  'XHTTP 是 Xray 自己的传输方式，用 Xray 运行更可靠':
+      'XHTTP is Xray\'s own transport; it runs more reliably on Xray',
   '两个内核都能运行，mihomo 更省电': 'Both cores can run it; mihomo saves battery',
   '运行内核': 'Core',
-  '内置内核，省电，支持的协议最多': 'Built-in core: saves battery, supports the most protocols',
-  '由 Xray 插件运行，Xray 的新特性最全': 'Run by the Xray plugin: has Xray\'s newest features',
+  '内置内核，省电，支持的协议最多':
+      'Built-in core: saves battery, supports the most protocols',
+  '由 Xray 插件运行，Xray 的新特性最全':
+      'Run by the Xray plugin: has Xray\'s newest features',
   '填写节点参数': 'Fill in node settings',
   '节点类型': 'Node type',
   '服务器': 'Server',
@@ -887,12 +924,17 @@ const en = <String, String>{
   '安全': 'Security',
   '添加节点': 'Add node',
   // WireGuard in the node form
-  '私钥应是 WireGuard 密钥（44 位 Base64）': 'The private key must be a WireGuard key (44 Base64 characters)',
-  '对端公钥应是 WireGuard 密钥（44 位 Base64）': "The peer's public key must be a WireGuard key (44 Base64 characters)",
-  '预共享密钥应是 WireGuard 密钥（44 位 Base64）': 'The pre-shared key must be a WireGuard key (44 Base64 characters)',
-  '本机 IPv4 地址不对，例如 10.0.0.2': 'The local IPv4 address is not valid, e.g. 10.0.0.2',
+  '私钥应是 WireGuard 密钥（44 位 Base64）':
+      'The private key must be a WireGuard key (44 Base64 characters)',
+  '对端公钥应是 WireGuard 密钥（44 位 Base64）':
+      "The peer's public key must be a WireGuard key (44 Base64 characters)",
+  '预共享密钥应是 WireGuard 密钥（44 位 Base64）':
+      'The pre-shared key must be a WireGuard key (44 Base64 characters)',
+  '本机 IPv4 地址不对，例如 10.0.0.2':
+      'The local IPv4 address is not valid, e.g. 10.0.0.2',
   '本机 IPv6 地址不对': 'The local IPv6 address is not valid',
-  'Reserved 写成三个 0–255 的数，例如 1,2,3': 'Write Reserved as three numbers 0–255, e.g. 1,2,3',
+  'Reserved 写成三个 0–255 的数，例如 1,2,3':
+      'Write Reserved as three numbers 0–255, e.g. 1,2,3',
   'MTU 要在 576–9000 之间': 'The MTU must be 576–9000',
   '保活间隔填秒数': 'The keepalive is a number of seconds',
   '请填写允许的 IP': 'Fill in the allowed IPs',
@@ -951,14 +993,16 @@ const en = <String, String>{
   'TUN 曾自动停止：{0}': 'The TUN stopped by itself: {0}',
   '一个只做 TUN 的 Windows 服务，只接受你这个账户的固定几条命令；订阅、脚本和规则都留在普通权限的内核里': 'A Windows service that only runs the TUN and takes a few fixed commands from your account only; subscriptions, scripts and rules stay in the core, which runs with normal rights',
   '安装服务': 'Install service',
-  '需要一次管理员授权：Windows 会弹出确认窗口': 'Needs administrator approval once: Windows will ask you to confirm',
+  '需要一次管理员授权：Windows 会弹出确认窗口':
+      'Needs administrator approval once: Windows will ask you to confirm',
   '服务已安装': 'Service installed',
   '卸载服务': 'Uninstall service',
   '卸载 TUN 服务？': 'Uninstall the TUN service?',
   'TUN 会停止，需要管理员授权。': 'The TUN stops; needs administrator approval.',
   '服务已卸载': 'Service uninstalled',
   '选择程序': 'Choose a program',
-  '程序名或路径不能为空，也不能含逗号和引号': 'The name or path cannot be empty or contain commas or quotes',
+  '程序名或路径不能为空，也不能含逗号和引号':
+      'The name or path cannot be empty or contain commas or quotes',
   '请选择策略组': 'Pick a policy group',
   '编辑程序规则': 'Edit program rule',
   '程序': 'Program',
@@ -1010,7 +1054,8 @@ const en = <String, String>{
   '只有选中的应用走代理': 'Only the selected apps use the proxy',
   '和浏览器一样按当前配置的规则分流': 'Routed by the current profile\'s rules, like a browser',
   '导出到剪贴板': 'Export to clipboard',
-  '局域网地址（打印机、NAS、投屏）不进入 VPN': 'LAN addresses (printers, NAS, casting) stay outside the VPN',
+  '局域网地址（打印机、NAS、投屏）不进入 VPN':
+      'LAN addresses (printers, NAS, casting) stay outside the VPN',
   '已复制 {0} 个包名': 'Copied {0} package names',
   '已有规则': 'Already has a rule',
   '已添加 {0} 条程序规则': 'Added {0} program rules',
@@ -1019,7 +1064,8 @@ const en = <String, String>{
   '应用可以自己选择不走 VPN（例如部分银行、游戏加速器）；默认关闭更严格': 'Apps may choose to go around the VPN themselves (some banking apps, game boosters); off is stricter',
   '应用和游戏按整个文件夹匹配：启动器、子进程和更新后的程序都包括在内': 'Apps and games match their whole folder: launchers, child processes and updated programs are included',
   '开机自动连接': 'Connect at boot',
-  '所有程序都经过 MimoX（虚拟网卡）': 'Every program goes through MimoX (virtual network card)',
+  '所有程序都经过 MimoX（虚拟网卡）':
+      'Every program goes through MimoX (virtual network card)',
   '手机开机后用上次的配置自动连接': 'Connects with the last profile after the phone starts',
   '按包名选中了 {0} 个国内应用，请检查一遍': 'Selected {0} apps from mainland China by package name; please check the list',
   '接管方式': 'Takeover',
@@ -1039,18 +1085,22 @@ const en = <String, String>{
   '给 VPN 附带 127.0.0.1:{0} 的 HTTP 代理，读取系统代理的应用直接走它（Android 10+）': 'Attach an HTTP proxy 127.0.0.1:{0} to the VPN; apps that read the system proxy use it directly (Android 10+)',
   '本地端口 {0} 已开启认证，凭据无法通过系统代理传递，不会附加 HTTP 代理': 'Port {0} requires authentication; credentials cannot travel through the system proxy, so no HTTP proxy is attached',
   '这 {0} 个程序的流量': 'Traffic of these {0} programs',
-  '这个设置要重建 VPN 才生效，会断开几秒。': 'This setting needs the VPN rebuilt; it disconnects for a few seconds.',
+  '这个设置要重建 VPN 才生效，会断开几秒。':
+      'This setting needs the VPN rebuilt; it disconnects for a few seconds.',
   '这些程序不能联网': 'These programs cannot go online',
   '进程': 'Process',
   '进程代理': 'Process proxy',
   '进程代理与 TUN': 'Process proxy and TUN',
   '连接后才能选择策略组；也可以先选「按配置规则」，以后再改': 'Groups can be chosen once connected; pick "Follow the rules" for now and change it later',
   '选中国内应用': 'Select apps from mainland China',
-  '选中的应用不走代理（直连），其余都走代理': 'Selected apps bypass the proxy (direct); all others use it',
-  '选择文件夹：里面的所有程序都按这条规则走': 'Choose a folder: every program in it follows this rule',
+  '选中的应用不走代理（直连），其余都走代理':
+      'Selected apps bypass the proxy (direct); all others use it',
+  '选择文件夹：里面的所有程序都按这条规则走':
+      'Choose a folder: every program in it follows this rule',
   '选文件夹': 'Choose folder',
   '通知栏快捷开关': 'Quick settings tile',
-  '都没选：只开放本地端口 127.0.0.1:{0}': 'None selected: only the local port 127.0.0.1:{0} is open',
+  '都没选：只开放本地端口 127.0.0.1:{0}':
+      'None selected: only the local port 127.0.0.1:{0} is open',
   '附加 HTTP 代理': 'Attach HTTP proxy',
   '需要安装 MimoX 服务': 'The MimoX service is needed',
   '（没有权限读取路径，按程序名匹配）': '(path not readable; matched by program name)',
@@ -1090,16 +1140,15 @@ const en = <String, String>{
   '只有你选的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连': 'Only the programs you choose go through MimoX (also games that ignore the system proxy); the rest connect directly',
   '只用这一个节点 · {0}': 'Only this node · {0}',
   '已安装的服务是旧版本，不支持新的进程代理。更新时 Windows 会弹出一次管理员授权。': 'The installed service is outdated and does not support the new process proxy. Windows asks for administrator approval once while updating.',
-  '已安装的服务是旧版本；需要一次管理员授权': 'The installed service is outdated; needs administrator approval once',
+  '已安装的服务是旧版本；需要一次管理员授权':
+      'The installed service is outdated; needs administrator approval once',
   '整个节点库': 'Whole node library',
   '更新服务': 'Update service',
   '服务已更新': 'Service updated',
   '测速失败：{0}': 'Delay test failed: {0}',
-  '有 {0} 个节点需要 Xray 插件，当前内核不支持，这些节点会连不上':
-      '{0} nodes need the Xray plugin, which this core does not have: they will not connect',
+  '有 {0} 个节点需要 Xray 插件，当前内核不支持，这些节点会连不上': '{0} nodes need the Xray plugin, which this core does not have: they will not connect',
   '当前内核不支持 JS 覆写（script）': 'This core cannot run JS overrides (script)',
-  '未连接时不能测速：当前内核不支持离线测速，连接后再测':
-      'Cannot test while disconnected: this core has no offline delay test, connect first',
+  '未连接时不能测速：当前内核不支持离线测速，连接后再测': 'Cannot test while disconnected: this core has no offline delay test, connect first',
   '管理配置': 'Manage profiles',
   '进程代理：只有这些程序走 MimoX，其余程序直连。': 'Process proxy: only these programs go through MimoX; the rest connect directly.',
   '选「进程代理」或「TUN」后生效：进程代理只让这些程序走 MimoX，TUN 里它们按指定的方式走。': 'Applies once "Process proxy" or "TUN" is chosen: the process proxy sends only these programs through MimoX; in the TUN they go the way you set.',
@@ -1126,7 +1175,8 @@ const en = <String, String>{
   '下拉通知栏两次，展开快捷设置': 'Swipe down twice to open Quick Settings',
   '从屏幕右上角下拉，打开控制中心': 'Swipe down from the top right to open Control Center',
   '从屏幕顶部下拉两次，展开控制中心': 'Swipe down twice from the top to open Control Center',
-  '在下方「更多开关」里找到 MimoX，点它或拖到上方': 'Find MimoX under More tiles, then tap it or drag it up',
+  '在下方「更多开关」里找到 MimoX，点它或拖到上方':
+      'Find MimoX under More tiles, then tap it or drag it up',
   '在下方找到 MimoX，长按拖到上方': 'Find MimoX below, then long-press and drag it up',
   '已添加': 'Added',
   '已添加到快捷开关': 'Added to Quick Settings',
@@ -1143,8 +1193,10 @@ const en = <String, String>{
   '点右上角的编辑（铅笔）图标': 'Tap the edit (pencil) icon at the top right',
   '点编辑（铅笔）图标': 'Tap the edit (pencil) icon',
   '系统不允许后台连接时，点开关会打开 MimoX 并自动连接。': 'If the system blocks connecting in the background, the tile opens MimoX and connects.',
-  '系统没有弹出添加提示，请按下面的步骤手动添加': 'The system showed no prompt. Add the tile with the steps below.',
-  '请在应用设置里把 MimoX 的电池使用设为「无限制」。': 'In app settings, set MimoX battery use to Unrestricted.',
+  '系统没有弹出添加提示，请按下面的步骤手动添加':
+      'The system showed no prompt. Add the tile with the steps below.',
+  '请在应用设置里把 MimoX 的电池使用设为「无限制」。':
+      'In app settings, set MimoX battery use to Unrestricted.',
   '这类系统默认不让后台应用被唤醒，快捷开关点了会没反应。请在「自启动」里允许 MimoX，并把电池策略设为「无限制」。': 'This system stops background apps from waking up by default, so the tile does nothing. Allow MimoX under Auto-start and set its battery use to Unrestricted.',
   // ---- 0.6.7: Windows Packet Filter engine
   // ---- 0.6.8: Windows Packet Filter only, compact mode
@@ -1156,13 +1208,17 @@ const en = <String, String>{
   '安装被取消': 'Installation cancelled',
   '已安装，进程代理可以使用': 'Installed; the process proxy can run',
   '正在查找最新版本…': 'Looking for the latest version…',
-  '没有安装或没有运行：点这里下载并安装': 'Not installed or not running: tap to download and install',
+  '没有安装或没有运行：点这里下载并安装':
+      'Not installed or not running: tap to download and install',
   '点「下载并安装」：MimoX 从官方 GitHub 发布页下载安装包（不到 1 MB），校验数字签名后打开安装程序；按安装程序的提示完成即可，Windows 会弹出一次管理员授权。驱动的授权不允许 MimoX 直接打包，所以需要这一步。': 'Download and install: MimoX downloads the installer (under 1 MB) from the official GitHub releases, checks its signature and opens it; follow the installer, and Windows asks for administrator approval once. The driver\'s licence does not let MimoX ship it, hence this step.',
   '请在安装程序里完成安装…': 'Finish the installation in the installer…',
   '进程代理用 Windows Packet Filter 驱动（ProxiFyre 也用它）接管选中的程序，不建虚拟网卡，其他程序照常直连。': 'The process proxy takes over the chosen programs with the Windows Packet Filter driver (also used by ProxiFyre). No virtual adapter; other programs go direct as usual.',
-  '进程代理需要 Windows Packet Filter 驱动': 'The process proxy needs the Windows Packet Filter driver',
-  '进程代理驱动（Windows Packet Filter）': 'Process proxy driver (Windows Packet Filter)',
-  '驱动已安装，需要重启电脑后才能使用': 'The driver is installed; restart the computer before using it',
+  '进程代理需要 Windows Packet Filter 驱动':
+      'The process proxy needs the Windows Packet Filter driver',
+  '进程代理驱动（Windows Packet Filter）':
+      'Process proxy driver (Windows Packet Filter)',
+  '驱动已安装，需要重启电脑后才能使用':
+      'The driver is installed; restart the computer before using it',
   // ---- 0.6.9: chosen vs in effect
   '描边：已选择，连接后生效。连接后高亮的就是正在生效的。再点一次取消。': 'Outlined: chosen, takes effect when you connect. Once connected, the filled ones are in effect. Tap again to turn off.',
   '高亮：正在生效。描边：已选择，但还没有生效。再点一次取消。': 'Filled: in effect now. Outlined: chosen but not in effect yet. Tap again to turn off.',
@@ -1173,17 +1229,20 @@ const en = <String, String>{
   '卸载没有完成（代码 {0}）': 'The uninstall did not finish (code {0})',
   '卸载被取消': 'Uninstall cancelled',
   '卸载需要重启电脑后才能完成': 'Restart the computer to finish the uninstall',
-  '没有找到 Windows Packet Filter 的卸载信息': 'No uninstall information found for Windows Packet Filter',
+  '没有找到 Windows Packet Filter 的卸载信息':
+      'No uninstall information found for Windows Packet Filter',
   '进程代理会停用，卸载时网卡会重新连接一两秒。以后再开进程代理时可以重新安装。': 'The process proxy stops, and network adapters reconnect for a second or two. You can install it again when you next turn on the process proxy.',
   '进程代理会停用；需要管理员授权，网络会断开一两秒': 'Stops the process proxy; needs administrator approval; the network drops for a second or two',
   // ---- 0.7.1–0.7.3: notification control card (replaced by 3-way card mode in 1.0.1)
   // ---- 0.7.5: update script
   '上次更新没有完成（{0}）。可以再点一次更新，或到 GitHub 下载安装包。': 'The last update did not finish ({0}). Try updating again, or download the installer from GitHub.',
   // ---- 0.7.6: review fixes
-  '切换没有生效，仍在使用原来的配置：{0}': 'The switch did not take effect; still using the previous profile: {0}',
+  '切换没有生效，仍在使用原来的配置：{0}':
+      'The switch did not take effect; still using the previous profile: {0}',
   '备份不完整：数据库里缺少配置或节点表，没有恢复': 'Incomplete backup: the database lacks the profiles or nodes table; nothing was restored',
   '备份不完整：缺少数据库（db.json），没有恢复': 'Incomplete backup: the database (db.json) is missing; nothing was restored',
-  '备份不完整：缺少文件 {0}，没有恢复': 'Incomplete backup: {0} is missing; nothing was restored',
+  '备份不完整：缺少文件 {0}，没有恢复':
+      'Incomplete backup: {0} is missing; nothing was restored',
   // ---- 0.7.7: deep review fixes & deep links
   '下载失败：意外的下载地址': 'Download failed: unexpected download URL',
   '恢复自动失败：{0}': 'Could not restore auto mode: {0}',
@@ -1192,20 +1251,24 @@ const en = <String, String>{
   '从链接导入': 'Import from link',
   '外部链接': 'External link',
   '外部链接「{0}」': 'External link "{0}"',
-  '进程代理没有启动，请检查 MimoX 服务状态': 'Process proxy did not start; check the MimoX service status',
-  'TUN 没有启动，请检查 MimoX 服务状态': 'TUN did not start; check the MimoX service status',
+  '进程代理没有启动，请检查 MimoX 服务状态':
+      'Process proxy did not start; check the MimoX service status',
+  'TUN 没有启动，请检查 MimoX 服务状态':
+      'TUN did not start; check the MimoX service status',
   '恢复策略组选择失败：{0}': 'Could not restore group selections: {0}',
   // ---- 1.0.0: sing-box import, diagnostics bundle, subscription xray-only
   '{0}：只在 sing-box 里有意义，没有导入': '{0}: sing-box specific, not imported',
   '{0}：已提取为 {1} 节点': '{0}: extracted as {1} node',
-  '这份 sing-box 配置里没有可用的代理出站': 'This sing-box config has no usable proxy outbounds',
+  '这份 sing-box 配置里没有可用的代理出站':
+      'This sing-box config has no usable proxy outbounds',
   '整篇 sing-box 配置：{0} 个代理出站': 'Full sing-box config: {0} proxy outbound(s)',
   '保存诊断包': 'Save diagnostics bundle',
   '诊断包已保存': 'Diagnostics bundle saved',
   '导出诊断包失败：{0}': 'Could not export diagnostics bundle: {0}',
   '导出诊断包': 'Export diagnostics bundle',
   '导出诊断包（.zip）': 'Export diagnostics bundle (.zip)',
-  '包含脱敏后的生效配置、日志、生效记录和设备信息': 'Includes redacted running config, logs, recent applies and device info',
+  '包含脱敏后的生效配置、日志、生效记录和设备信息':
+      'Includes redacted running config, logs, recent applies and device info',
   // ---- 1.0.1: native control card & node-switcher quick settings tile
   '通知栏控制卡片': 'Notification control card',
   '原生卡片': 'Native card',
@@ -1213,7 +1276,8 @@ const en = <String, String>{
   '普通通知': 'Plain',
   '标准系统通知按钮（不抢占音乐播放器、不每秒刷新防折叠），支持断开和切换节点': 'Standard system notification actions (does not hijack media player or spam 1s updates to avoid folding); supports disconnect and node switching',
   '固定在通知栏媒体区，⏮ ⏭ 切换节点、中间按钮连接 / 断开（会与音乐播放器共用位置）': 'Pinned in the media player slot with ⏮ ⏭ node buttons and connect / disconnect (shares space with music players)',
-  '仅显示实时网速的精简通知，断开即消失': 'Minimal speed-only notification that disappears on disconnect',
+  '仅显示实时网速的精简通知，断开即消失':
+      'Minimal speed-only notification that disappears on disconnect',
   '通知栏样式已立即生效': 'Notification style updated',
   '防折叠 / 通知设置': 'Anti-folding / notification settings',
   '若在澎湃 OS 等系统上跨夜被归入「更多通知」，长按卡片点「设为重要 / 移出更多通知」，或点此进通知设置关闭过滤即可永久置顶': 'If folded into More Notifications overnight on HyperOS/OEMs, long-press the card and mark it Important, or tap here to turn off notification filtering',
@@ -1222,7 +1286,8 @@ const en = <String, String>{
   '切换节点': 'Switch node',
   '在控制中心直接弹出原生列表选节点，无需跳回 App': 'Opens a native node picker right over Control Center without leaving your app',
   '添加切节点磁贴': 'Add node-picker tile',
-  '可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。': 'You can add both the "MimoX" and "Switch node" tiles from the editor.',
+  '可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。':
+      'You can add both the "MimoX" and "Switch node" tiles from the editor.',
   // ---- 1.0.2: background UI sleep & Android lightweight mode
   '后台轻量模式': 'Lightweight background mode',
   '已连接并退到后台后自动关闭界面进程，仅保留独立 VPN 内核、控制卡片与磁贴（不断网、不中断听歌，省约 100 MB 内存）': 'Automatically closes the UI process after going to background while connected, keeping only the isolated VPN core, card, and tiles running (no network drops or audio interruption; saves ~100 MB RAM)',
@@ -1235,8 +1300,10 @@ const en = <String, String>{
   '隐藏握手时的真实 SNI；支持动态 DNS 查询（如 Cloudflare ECH）或静态 Base64 配置': 'Hides the real SNI during TLS handshake via dynamic DNS lookup (e.g. Cloudflare ECH) or static Base64 config',
   'ECH 查询域名（可不填）': 'ECH query domain (optional)',
   'ECH 静态配置 Base64（可不填）': 'Static ECH config Base64 (optional)',
-  '留空则通过 DNS 动态获取 ECH 配置': 'Leave blank to fetch ECH config dynamically over DNS',
-  'ECH 查询域名（如 cloudflare-ech.com）': 'ECH query domain (e.g. cloudflare-ech.com)',
+  '留空则通过 DNS 动态获取 ECH 配置':
+      'Leave blank to fetch ECH config dynamically over DNS',
+  'ECH 查询域名（如 cloudflare-ech.com）':
+      'ECH query domain (e.g. cloudflare-ech.com)',
   'ECH 静态配置（Base64）': 'Static ECH config (Base64)',
   // ---- 1.0.6: GeoData one-tap updater & WebDAV encrypted cloud sync
   '下载 {0} 失败：{1}': 'Failed to download {0}: {1}',
@@ -1249,17 +1316,20 @@ const en = <String, String>{
   'GeoData 已更新': 'GeoData updated',
   'GeoData 更新失败：{0}': 'GeoData update failed: {0}',
   '离线地理库（GeoData）': 'Offline GeoData',
-  '来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256': 'From MetaCubeX/meta-rules-dat with automatic SHA-256 verification',
+  '来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256':
+      'From MetaCubeX/meta-rules-dat with automatic SHA-256 verification',
   '更新中': 'Updating',
   '一键更新': 'Update',
   '{0} · 更新于 {1}': '{0} · updated {1}',
   '尚未安装': 'Not installed',
   '在线规则集': 'Online rule providers',
   '请先填写 WebDAV 服务器地址': 'Please enter the WebDAV server URL first',
-  'WebDAV 地址格式无效（需以 https:// 开头）': 'Invalid WebDAV URL (must start with https://)',
+  'WebDAV 地址格式无效（需以 https:// 开头）':
+      'Invalid WebDAV URL (must start with https://)',
   '远端 WebDAV 默认要求 HTTPS，以防账号密码明文传输；内网服务可手动开启「允许不安全的 HTTP」': 'Remote WebDAV requires HTTPS by default to protect credentials; enable "Allow insecure HTTP" only for LAN services',
   '远程路径不能包含 . 或 ..': 'Remote path cannot contain . or ..',
-  '认证失败（HTTP {0}），请检查用户名和应用密码': 'Authentication failed (HTTP {0}); check username and app password',
+  '认证失败（HTTP {0}），请检查用户名和应用密码':
+      'Authentication failed (HTTP {0}); check username and app password',
   'WebDAV 服务器返回 HTTP {0}': 'WebDAV server returned HTTP {0}',
   '无法连接 WebDAV：{0}': 'Cannot connect to WebDAV: {0}',
   '备份文件为空，无法上传': 'Backup file is empty and cannot be uploaded',
@@ -1280,7 +1350,8 @@ const en = <String, String>{
   '加密上传到 WebDAV': 'Encrypted upload to WebDAV',
   '加密上传': 'Encrypt & upload',
   '正在加密并上传到 WebDAV...': 'Encrypting and uploading to WebDAV...',
-  '安全校验失败：仅允许上传加密备份': 'Security check failed: only encrypted backups may be uploaded',
+  '安全校验失败：仅允许上传加密备份':
+      'Security check failed: only encrypted backups may be uploaded',
   '已加密上传到 WebDAV': 'Encrypted backup uploaded to WebDAV',
   'WebDAV 上传失败：{0}': 'WebDAV upload failed: {0}',
   '正在从 WebDAV 下载...': 'Downloading from WebDAV...',
@@ -1288,21 +1359,29 @@ const en = <String, String>{
   '本地备份': 'Local backup',
   'WebDAV 加密云同步': 'WebDAV encrypted cloud sync',
   'WebDAV 服务器': 'WebDAV server',
-  '未配置（支持坚果云、Nextcloud、Alist 等）': 'Not configured (Jianguoyun, Nextcloud, Alist, etc.)',
+  '未配置（支持坚果云、Nextcloud、Alist 等）':
+      'Not configured (Jianguoyun, Nextcloud, Alist, etc.)',
   '加密上传到云端': 'Encrypted upload to cloud',
-  '上次同步：{0} · 始终以 .mimoxbak 加密上传': 'Last sync: {0} · always encrypted (.mimoxbak)',
-  '始终使用 AES-256-GCM 加密上传，不上传明文': 'Always encrypted with AES-256-GCM; never uploads plaintext',
+  '上次同步：{0} · 始终以 .mimoxbak 加密上传':
+      'Last sync: {0} · always encrypted (.mimoxbak)',
+  '始终使用 AES-256-GCM 加密上传，不上传明文':
+      'Always encrypted with AES-256-GCM; never uploads plaintext',
   '从云端下载恢复': 'Download & restore from cloud',
-  '下载云端 .mimoxbak 并用口令解密恢复': 'Download remote .mimoxbak and decrypt with passphrase',
+  '下载云端 .mimoxbak 并用口令解密恢复':
+      'Download remote .mimoxbak and decrypt with passphrase',
   // ---- 1.0.7: security & reliability hardening (Astra review)
   '{0} 内容为空，已保留原文件': '{0} is empty; kept existing file',
   '{0} 格式校验失败，已保留原文件': '{0} format validation failed; kept existing file',
-  '替换 GeoData 失败，已恢复旧文件：{0}': 'Failed to swap GeoData; restored previous files: {0}',
+  '替换 GeoData 失败，已恢复旧文件：{0}':
+      'Failed to swap GeoData; restored previous files: {0}',
   '获取 {0} 校验摘要失败：{1}': 'Failed to fetch SHA-256 for {0}: {1}',
-  '上游未提供 {0} 的 SHA-256 校验文件，已取消更新': 'Upstream did not publish a SHA-256 checksum for {0}; update cancelled',
+  '上游未提供 {0} 的 SHA-256 校验文件，已取消更新':
+      'Upstream did not publish a SHA-256 checksum for {0}; update cancelled',
   '获取 {0} 校验摘要失败（HTTP {1}）': 'Failed to fetch SHA-256 for {0} (HTTP {1})',
-  '{0} 校验摘要格式无效，已保留原文件': 'Invalid SHA-256 checksum format for {0}; kept existing file',
-  '云端文件不是加密的 .mimoxbak 备份，已拒绝恢复': 'Remote file is not an encrypted .mimoxbak backup; restore refused',
+  '{0} 校验摘要格式无效，已保留原文件':
+      'Invalid SHA-256 checksum format for {0}; kept existing file',
+  '云端文件不是加密的 .mimoxbak 备份，已拒绝恢复':
+      'Remote file is not an encrypted .mimoxbak backup; restore refused',
   '允许不安全的 HTTP': 'Allow insecure HTTP',
   '仅建议内网自建 NAS / Alist；公网请始终使用 HTTPS': 'Only recommended for LAN NAS / Alist; always use HTTPS over the internet',
   // ---- 1.0.8: HTTP header obfuscation & H2 host in node editor
@@ -1319,15 +1398,18 @@ const en = <String, String>{
   '允许的 IP（逗号分隔）': 'Allowed IPs (comma-separated)',
   '保活间隔（秒）': 'Keepalive (seconds)',
   '远端 DNS 解析': 'Remote DNS resolution',
-  '内置 OpenVPN 仅支持 TUN 模式（dev tun），不支持 TAP 模式': 'Built-in OpenVPN only supports TUN mode (dev tun), not TAP mode',
+  '内置 OpenVPN 仅支持 TUN 模式（dev tun），不支持 TAP 模式':
+      'Built-in OpenVPN only supports TUN mode (dev tun), not TAP mode',
   '请将 {0} 证书内容内联写入 .ovpn（<{0}>...</{0}>），不支持引用外部文件路径': 'Please inline {0} inside .ovpn (<{0}>...</{0}>); external file paths are not supported',
   '.ovpn 内联标签 <{0}> 未闭合': 'Unclosed inline tag <{0}> in .ovpn',
   '.ovpn 缺少 remote 服务器地址': 'Missing remote server in .ovpn',
   '内置 OpenVPN 不支持加密算法：{0}': 'Unsupported OpenVPN cipher: {0}',
   '内置 OpenVPN 不支持摘要算法：{0}': 'Unsupported OpenVPN digest auth: {0}',
-  '.ovpn 缺少有效的内联 <ca> PEM 证书': 'Missing valid inline <ca> PEM certificate in .ovpn',
+  '.ovpn 缺少有效的内联 <ca> PEM 证书':
+      'Missing valid inline <ca> PEM certificate in .ovpn',
   'tls-auth、tls-crypt 和 tls-crypt-v2 不能同时设置（当前包含：{0}）': 'tls-auth, tls-crypt, and tls-crypt-v2 are mutually exclusive (found: {0})',
-  '客户端证书（cert）和私钥（key）必须同时提供': 'Client certificate (cert) and private key (key) must both be provided',
+  '客户端证书（cert）和私钥（key）必须同时提供':
+      'Client certificate (cert) and private key (key) must both be provided',
   '内联 <cert> 或 <key> 不是有效的 PEM 格式': 'Inline <cert> or <key> is not valid PEM',
   '.ovpn 缺少认证信息（需要内联 cert/key 或 auth-user-pass）': 'Missing authentication in .ovpn (requires inline cert/key or auth-user-pass)',
   '摘要算法': 'Digest auth',
@@ -1343,58 +1425,68 @@ const en = <String, String>{
   'Xray 不支持 AmneziaWG 混淆参数，只能用 mihomo 运行': 'Xray does not support AmneziaWG obfuscation parameters; runs on mihomo only',
   'Xray 启用 ECH 时需要填写 SNI、ECH 查询域名或静态配置': 'Enabling ECH on Xray requires an SNI, ECH query domain, or static config',
   'AmneziaWG {0} 必须填写整数': 'AmneziaWG {0} must be an integer',
-  'OpenVPN 需要填写有效的 CA 证书（PEM 格式）': 'OpenVPN requires a valid CA certificate (PEM format)',
+  'OpenVPN 需要填写有效的 CA 证书（PEM 格式）':
+      'OpenVPN requires a valid CA certificate (PEM format)',
   '客户端证书或私钥不是有效的 PEM 格式': 'Client certificate or private key is not valid PEM',
-  'OpenVPN 需要填写「用户名」或「客户端证书 + 私钥」': 'OpenVPN requires either a username or client certificate + private key',
+  'OpenVPN 需要填写「用户名」或「客户端证书 + 私钥」':
+      'OpenVPN requires either a username or client certificate + private key',
   'HTTP 伪装': 'HTTP obfuscation',
-  'AmneziaWG 混淆参数（可选，仅 mihomo）': 'AmneziaWG obfuscation (optional, mihomo only)',
+  'AmneziaWG 混淆参数（可选，仅 mihomo）':
+      'AmneziaWG obfuscation (optional, mihomo only)',
   '仅证书认证需要；账号密码认证可留空': 'Required for certificate auth only; leave blank for username/password auth',
   'Xray 要求带宽至少 0.5 Mbps': 'Xray needs a bandwidth of at least 0.5 Mbps',
-  'tls-crypt-v2 密钥应是「OpenVPN tls-crypt-v2 client key」PEM': 'The tls-crypt-v2 key must be an "OpenVPN tls-crypt-v2 client key" PEM',
-  '{0} 密钥应是 OpenVPN Static key V1（256 字节十六进制）': 'The {0} key must be an OpenVPN Static key V1 (256 bytes in hex)',
+  'tls-crypt-v2 密钥应是「OpenVPN tls-crypt-v2 client key」PEM':
+      'The tls-crypt-v2 key must be an "OpenVPN tls-crypt-v2 client key" PEM',
+  '{0} 密钥应是 OpenVPN Static key V1（256 字节十六进制）':
+      'The {0} key must be an OpenVPN Static key V1 (256 bytes in hex)',
   // ---- Real chained proxy (dialer-proxy) & Shadowsocks HTTP/TLS obfs
-  '节点「{0}」由 Xray 运行，它的链式前置代理不会生效': 'Node "{0}" runs on Xray, so its chained front proxy is not used',
+  '节点「{0}」由 Xray 运行，它的链式前置代理不会生效':
+      'Node "{0}" runs on Xray, so its chained front proxy is not used',
   'OpenVPN 节点「{0}」缺少用户名或客户端证书，请先编辑节点填写认证信息': 'OpenVPN node "{0}" is missing a username or client certificate; edit the node to add credentials',
-  '节点「{0}」的链式前置代理「{1}」不在当前配置里': 'The chained front proxy "{1}" of node "{0}" is not in this config',
+  '节点「{0}」的链式前置代理「{1}」不在当前配置里':
+      'The chained front proxy "{1}" of node "{0}" is not in this config',
   'mihomo 的 Shadowsocks 不支持 Xray TCP HTTP 伪装，请用 Xray 运行或改选 obfs-local': 'mihomo Shadowsocks does not support Xray TCP HTTP obfuscation; run on Xray or choose obfs-local',
   'Xray 不支持 Shadowsocks simple-obfs（obfs-local）插件，请用 mihomo 运行': 'Xray does not support the Shadowsocks simple-obfs (obfs-local) plugin; run on mihomo',
-  '链式代理只能由 mihomo 串联，Xray 运行时会绕过它': 'Only mihomo can chain a dialer proxy; Xray would bypass it',
+  '链式代理只能由 mihomo 串联，Xray 运行时会绕过它':
+      'Only mihomo can chain a dialer proxy; Xray would bypass it',
   '不使用链式代理': 'Do not use a chained proxy',
   '已有节点': 'Existing nodes',
   '伪装类型（HTTP / TLS 混淆）': 'Obfuscation type (HTTP / TLS)',
-  'HTTP 伪装（obfs-local / simple-obfs）': 'HTTP obfuscation (obfs-local / simple-obfs)',
-  'TLS 伪装（obfs-local / simple-obfs）': 'TLS obfuscation (obfs-local / simple-obfs)',
-  'HTTP 伪装（v2rayNG / Xray TCP HTTP）': 'HTTP obfuscation (v2rayNG / Xray TCP HTTP)',
+  'HTTP 伪装（obfs-local / simple-obfs）':
+      'HTTP obfuscation (obfs-local / simple-obfs)',
+  'TLS 伪装（obfs-local / simple-obfs）':
+      'TLS obfuscation (obfs-local / simple-obfs)',
+  'HTTP 伪装（v2rayNG / Xray TCP HTTP）':
+      'HTTP obfuscation (v2rayNG / Xray TCP HTTP)',
   '伪装 Host（如 apple.com）': 'Obfuscation Host (e.g. apple.com)',
   '前置节点或策略组（可不填）': 'Front node or policy group (optional)',
-  '点右侧图标选择已有加密节点或策略组': 'Tap the icon to pick an existing encrypted node or policy group',
+  '点右侧图标选择已有加密节点或策略组':
+      'Tap the icon to pick an existing encrypted node or policy group',
   '选择前置节点或策略组': 'Pick front node or policy group',
   '伪装混淆': 'Obfuscation',
   '链式代理': 'Chained proxy',
   '伪装插件': 'Obfuscation plugin',
   '伪装类型': 'Obfuscation mode',
   '链式代理（前置节点 / 策略组）': 'Chained proxy (front node / group)',
-  '请填写本机 IPv4 或 IPv6 地址，例如 10.0.0.2': 'Enter a local IPv4 or IPv6 address, e.g. 10.0.0.2',
+  '请填写本机 IPv4 或 IPv6 地址，例如 10.0.0.2':
+      'Enter a local IPv4 or IPv6 address, e.g. 10.0.0.2',
   '内置 OpenVPN 暂不支持 {0} 服务端证书校验约束，为避免静默失效已拒绝导入': 'Built-in OpenVPN does not support {0} server certificate constraints; import refused to avoid silent bypass',
-  'REALITY 节点必须设置 uTLS 浏览器指纹（如 chrome）': 'REALITY nodes require a uTLS browser fingerprint (e.g. chrome)',
+  'REALITY 节点必须设置 uTLS 浏览器指纹（如 chrome）':
+      'REALITY nodes require a uTLS browser fingerprint (e.g. chrome)',
   // ---- DNS presets
   '快速预设（点选后点「保存 DNS」生效）': 'Quick presets (tap "Save DNS" to apply)',
   '跟随系统 / 路由器': 'Follow system / router',
   '国内防劫持 DoH': 'China anti-hijack DoH',
   '海外 DoH': 'Overseas DoH',
   // ---- Smart DNS guard & advisories
-  '检测到本地 DNS 异常，已自动切换为「国内防劫持 DoH」并恢复连接':
-      'Local DNS issue detected; switched to "China anti-hijack DoH" and restored connection',
-  '检测到系统 DNS 返回异常地址，已自动切换为「海外 DoH」并恢复连接':
-      'System DNS returned unexpected results; switched to "Overseas DoH" and restored connection',
-  '「{0}」可能受 DNS 污染或直连限制': '"{0}" may be blocked by DNS poisoning or direct-access restrictions',
+  '检测到本地 DNS 异常，已自动切换为「国内防劫持 DoH」并恢复连接': 'Local DNS issue detected; switched to "China anti-hijack DoH" and restored connection',
+  '检测到系统 DNS 返回异常地址，已自动切换为「海外 DoH」并恢复连接': 'System DNS returned unexpected results; switched to "Overseas DoH" and restored connection',
+  '「{0}」可能受 DNS 污染或直连限制':
+      '"{0}" may be blocked by DNS poisoning or direct-access restrictions',
   '当前自定义 DNS 可能返回了异常地址': 'Your custom DNS may be returning poisoned addresses',
-  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 MimoX 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。':
-      'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nSet a chained front proxy for this node (MimoX will automatically resolve its domain via overseas DoH through that front proxy), or edit the node to use a verified real IP.',
-  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议先导入一个可用节点作为它的前置链式代理，或在节点编辑中将地址改为已验证的真实 IP。':
-      'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nImport a working node to use as a chained front proxy, or edit this node to use a verified real IP.',
-  '检测到当前网络可直连海外 DoH，但与你自定义 DNS 对 {0} 的解析结果不一致。\n\n建议在「DNS 与 TUN」中切回「跟随系统 / 路由器（默认）」或「海外 DoH」。':
-      'Overseas DoH is directly reachable on this network, and its answer for {0} disagrees with your custom DNS.\n\nOpen "DNS & TUN" and switch to "Follow system / router (default)" or "Overseas DoH".',
+  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 MimoX 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。': 'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nSet a chained front proxy for this node (MimoX will automatically resolve its domain via overseas DoH through that front proxy), or edit the node to use a verified real IP.',
+  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议先导入一个可用节点作为它的前置链式代理，或在节点编辑中将地址改为已验证的真实 IP。': 'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nImport a working node to use as a chained front proxy, or edit this node to use a verified real IP.',
+  '检测到当前网络可直连海外 DoH，但与你自定义 DNS 对 {0} 的解析结果不一致。\n\n建议在「DNS 与 TUN」中切回「跟随系统 / 路由器（默认）」或「海外 DoH」。': 'Overseas DoH is directly reachable on this network, and its answer for {0} disagrees with your custom DNS.\n\nOpen "DNS & TUN" and switch to "Follow system / router (default)" or "Overseas DoH".',
   '暂不处理': 'Dismiss',
   '配置链式代理': 'Set chained proxy',
   '打开 DNS 设置': 'Open DNS settings',
@@ -1410,7 +1502,8 @@ const en = <String, String>{
   // ---- profiles page: import panel, current profile bar, node lists
   '用相机扫订阅或节点的二维码': 'Scan a subscription or node QR code with the camera',
   '从相册里的二维码图片识别': 'Read a QR code from a picture in the gallery',
-  '订阅地址、分享链接或整篇 Clash 配置': 'A subscription URL, share link, or a whole Clash config',
+  '订阅地址、分享链接或整篇 Clash 配置':
+      'A subscription URL, share link, or a whole Clash config',
   '选择本地 YAML 或文本配置': 'Pick a local YAML or text config',
   '粘贴一大段配置文本': 'Paste a long piece of config text',
   '一项一项填节点信息': 'Fill in one node field by field',
@@ -1429,7 +1522,8 @@ const en = <String, String>{
   'UDP 前导': 'UDP prelude',
   '握手超时（毫秒）': 'Handshake timeout (ms)',
   '建立连接超时（毫秒）': 'Connection setup timeout (ms)',
-  '留空或 0 使用内核默认，最大 300000': 'Leave blank or use 0 for the core default; maximum 300000',
+  '留空或 0 使用内核默认，最大 300000':
+      'Leave blank or use 0 for the core default; maximum 300000',
   '当前节点由内置核心直接运行': 'This node runs directly on the built-in core',
   '节点「{0}」不可运行：{1}': 'Node "{0}" cannot run: {1}',
   '当前内置核心不使用 Xray 插件，请重新导入此节点的原生配置': 'The built-in core does not use the Xray plugin; reimport the native configuration for this node',
