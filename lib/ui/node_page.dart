@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -65,7 +66,7 @@ class _NodePageState extends ConsumerState<NodePage> {
     final spec = s.repo.effectiveSpec(n);
     final xray = xrayOf(n);
     final xrayOnly = n.mihomoSpec == null;
-    final onXray = runsOnXray(n);
+    final onXray = defaultTargetPlatform != TargetPlatform.android && runsOnXray(n);
     final xrayLink = xrayOnly && xray != null
         ? xrayToLink(xray, name: n.remark ?? n.upstreamName)
         : null;
@@ -293,6 +294,7 @@ class _NodePageState extends ConsumerState<NodePage> {
     bool xrayOnly,
     bool isLib,
   ) {
+    if (defaultTargetPlatform == TargetPlatform.android) return const [];
     final t = Theme.of(context);
     final muted = TextStyle(
       color: t.colorScheme.onSurfaceVariant,
@@ -327,7 +329,7 @@ class _NodePageState extends ConsumerState<NodePage> {
         ),
       ];
     }
-    final onXray = runsOnXray(n);
+    final onXray = defaultTargetPlatform != TargetPlatform.android && runsOnXray(n);
     final auto = isAutoEngine(n);
     final why = !auto
         ? (onXray

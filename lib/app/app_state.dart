@@ -454,7 +454,12 @@ class AppState extends ChangeNotifier {
   /// when [start] is set, otherwise hot-reloads it if it is running.
   /// Generates and runs the active profile. False when the core refused
   /// it (the previous config keeps running; [lastError] says why).
-  Future<bool> _apply({bool start = false, TimingTrace? trace}) async {
+  Future<bool> _apply({
+    bool start = false,
+    TimingTrace? trace,
+    AppliedConfigSnapshot? previousConfig,
+    void Function(ApplyOutcome)? onOutcome,
+  }) async {
     final p = active;
     if (p == null) throw StateError(tr('没有选中的配置'));
     if (!start && !core.isRunning) {
@@ -476,26 +481,32 @@ class AppState extends ChangeNotifier {
       managed: settings.managed,
       startRequest: start
           ? (yaml) => StartRequest(
-                configYaml: yaml,
-                appMode: settings.appMode,
-                apps: settings.apps,
-                mtu: settings.tunMtu,
-                congestion: settings.tunCongestion,
-                ipv6: settings.ipv6,
-                allowBypass: settings.vpnAllowBypass,
-                bypassLan: settings.vpnBypassLan,
-                httpProxyPort: settings.vpnHttpProxyPort,
-                traceId: trace?.id,
-              )
+              configYaml: yaml,
+              appMode: settings.appMode,
+              apps: settings.apps,
+              mtu: settings.tunMtu,
+              congestion: settings.tunCongestion,
+              ipv6: settings.ipv6,
+              allowBypass: settings.vpnAllowBypass,
+              bypassLan: settings.vpnBypassLan,
+              httpProxyPort: settings.vpnHttpProxyPort,
+              traceId: trace?.id,
+            )
           : null,
       extraListeners: plan?.listeners ?? const [],
       trace: trace,
+      previousConfig: previousConfig,
     );
+    onOutcome?.call(out);
     trace?.mark('apply.done', {'ok': out.ok});
     lastWarnings = out.warnings;
     if (!out.ok) {
       if (plan != null) _tunPorts.reset();
-      lastError = tr('{0}：{1}', [out.layer, out.error]);
+      lastError = out.failureMessage;
+      if (out.recovery.state == ApplyRecoveryState.failed) {
+        gen = out.gen;
+        _detach();
+      }
       return false;
     }
     gen = out.gen;
@@ -946,8 +957,10 @@ class AppState extends ChangeNotifier {
   /// lists can show and switch nodes offline. The live core replaces them
   /// once connected.
   Future<void> loadOfflineGroups() async {
-    if (_disposed || api != null) return;
+    if (_disposed || api != null || core.isRunning) return;
     final p = active;
+    final revision = dataRevision;
+    bool stale() => _disposed || api != null || core.isRunning || dataRevision != revision;
     if (p == null) {
       groups = const [];
       notifyListeners();
@@ -956,11 +969,15 @@ class AppState extends ChangeNotifier {
     try {
       final out = await applier.build(p.id, managed: settings.managed);
       final g = out.gen;
-      if (!out.ok || g == null || g.yaml == null || api != null) return;
+      if (!out.ok || g == null || g.yaml == null || stale()) return;
       final y = tryLoadYamlMap(g.yaml!);
       if (y == null) return;
       final sels = await repo.selections(p.id);
-      final proxyNames = [for (final x in (y['proxies'] as List? ?? const [])) if (x is Map) '${x['name']}'];
+      if (stale()) return;
+      final proxyNames = [
+        for (final x in (y['proxies'] as List? ?? const []))
+          if (x is Map) '${x['name']}',
+      ];
       _offlineProxies = {
         for (final x in (y['proxies'] as List? ?? const []))
           if (x is Map) '${x['name']}': Map<String, Object?>.from(x),
@@ -988,7 +1005,7 @@ class AppState extends ChangeNotifier {
         final now = saved != null && members.contains(saved) ? saved : members.firstOrNull;
         out2.add(ProxyGroup(name, type, now, members, fixed: type != 'Selector' && saved != null ? saved : null));
       }
-      if (api != null) return;
+      if (stale()) return;
       gen = g;
       _offlineConfigDirty = false;
       groups = out2;
@@ -1216,7 +1233,7 @@ class AppState extends ChangeNotifier {
   /// others go back. Users see a dead node, not a core problem, so MimoX
   /// switches for them instead of asking.
   Future<void> _autoEngine(List<String> failed) async {
-    if (_autoEngineBusy || failed.isEmpty || api == null) return;
+    if (_autoEngineBusy || failed.isEmpty || api == null || await core.isEmbedded()) return;
     final now = DateTime.now();
     final cands = xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, now: now);
     if (cands.isEmpty) return;
@@ -1258,7 +1275,7 @@ class AppState extends ChangeNotifier {
     }
     final n = name == null ? null : nodeByName[name];
     if (n == null) return;
-    final xrayEligible = n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n);
+    final xrayEligible = !await core.isEmbedded() && n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n);
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
     final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
@@ -1389,11 +1406,62 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// F-RUN-2. Managed by the app (mihomo's embed mode refuses PATCH /configs).
-  Future<void> setRunMode(String mode) async {
-    settings.runMode = mode;
-    await reapply();
-  }
+  /// F-RUN-2. Persist and apply each queued mode change as one operation.
+  Future<void> setRunMode(String mode) => _guard(() async {
+    if (!const {'rule', 'global', 'direct'}.contains(mode)) {
+      throw ArgumentError.value(mode, 'mode', 'Unsupported run mode');
+    }
+    final previousGen = gen;
+    var previousMode = settings.runMode;
+    AppliedConfigSnapshot? previous;
+    if (core.isRunning && active != null) {
+      previous = await applier.snapshot(active!.id);
+      final deployedMode = tryLoadYamlMap(previous.yaml)?['mode'];
+      if (deployedMode is String && const {'rule', 'global', 'direct'}.contains(deployedMode)) {
+        previousMode = deployedMode;
+      }
+    }
+    ApplyOutcome? outcome;
+    try {
+      await settings.setRunMode(mode);
+      if (await _apply(previousConfig: previous, onOutcome: (out) => outcome = out)) return;
+    } catch (e) {
+      final applied = outcome;
+      if (applied != null && applied.ok && applied.appliedConfigId != null) {
+        outcome = await applier.rollback(applied, '$e');
+        lastError = outcome!.failureMessage;
+      } else {
+        lastError = '$e';
+      }
+    }
+    if (outcome?.recovery.state == ApplyRecoveryState.failed) {
+      gen = outcome!.gen;
+      _detach();
+      return;
+    }
+    gen = previousGen;
+    try {
+      await settings.setRunMode(previousMode);
+    } catch (e) {
+      lastError = '$lastError；$e';
+    }
+    if (outcome?.recovery.state == ApplyRecoveryState.restored && core.isRunning) {
+      try {
+        await _attach();
+        if (api == null) throw StateError(tr('控制端点不可用'));
+        final applyError = lastError;
+        await _syncSystemProxy();
+        if (applyError != null && lastError != null && lastError != applyError) {
+          lastError = '$applyError；$lastError';
+        }
+      } catch (e) {
+        _detach();
+        groups = [];
+        nodeByName = {};
+        lastError = tr('{0}；重新连接原配置控制端点失败：{1}', [lastError ?? '', '$e']);
+      }
+    }
+  });
 
   /// The group shown as "默认出口" on the home page (SPEC §7): the profile's
   /// primary group, else the target of MATCH, else the first group.
@@ -1490,54 +1558,84 @@ class AppState extends ChangeNotifier {
   Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
 
   Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
-        // What runs now, to come back to if the new choice cannot run
-        // (review 0.7.5 #2): the screen and the database must keep showing
-        // what the core really uses.
-        final prevId = active?.id;
-        final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
-        final prevGen = gen;
-        Future<void> rollback({bool reloadCore = false}) async {
-          if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
-          if (prevId != null) await repo.setActive(prevId);
-          await refreshProfiles();
-          if (reloadCore && core.isRunning) {
-            await _apply();
-          }
-        }
-
-        if (id == libraryId) await repo.setSolo(id, solo);
-        await repo.setActive(id);
-        if (core is AndroidCore) await (core as AndroidCore).ackCardPick(null);
-        await refreshProfiles();
-        final wasRunning = core.isRunning;
-        bool ok;
+    final prevId = active?.id;
+    final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
+    final prevGen = gen;
+    final wasRunning = core.isRunning;
+    // Capture A before persisting B. Never infer the runtime from gen's
+    // object identity, or from another profile's newer historical success.
+    final previous = wasRunning && prevId != null ? await applier.snapshot(prevId) : null;
+    ApplyOutcome? outcome;
+    var reattach = false;
+    var ok = false;
+    try {
+      if (id == libraryId) await repo.setSolo(id, solo);
+      await repo.setActive(id);
+      if (core is AndroidCore) await (core as AndroidCore).ackCardPick(null);
+      await refreshProfiles();
+      if (wasRunning) {
+        switching = true;
+        notifyListeners();
         try {
-          // The new profile's rule sets would otherwise be downloaded by the
-          // core during the reload, which then blocks until they arrive.
-          if (wasRunning) {
-            switching = true;
-            notifyListeners();
-            try {
-              await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
-            } finally {
-              switching = false;
-            }
-          }
-          ok = await _apply();
-        } catch (_) {
-          if (wasRunning) {
-            // If _apply already switched the core (gen changed), reload the
-            // previous profile back into the core so UI/DB and core stay aligned.
-            await rollback(reloadCore: !identical(gen, prevGen));
-          }
-          rethrow;
+          await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
+        } finally {
+          switching = false;
         }
-        if (!ok && wasRunning) {
-          final why = lastError;
-          await rollback();
-          lastError = tr('切换没有生效，仍在使用原来的配置：{0}', [why ?? '']);
-        }
+      }
+      ok = await _apply(previousConfig: previous, onOutcome: (value) => outcome = value);
+    } catch (e) {
+      final error = e is StateError ? e.message : '$e';
+      if (outcome?.ok == true) {
+        // The core and DB committed, but attaching the platform failed.
+        // Compensate using the same snapshot and inspect that receipt too.
+        reattach = true;
+        outcome = await applier.rollback(outcome!, error);
+        lastWarnings = outcome!.warnings;
+        lastError = outcome!.failureMessage;
+      } else {
+        // Pre-apply failures have not changed the core.
+        lastError = error;
+      }
+    }
+    if (ok) return;
+    final why = lastError;
+    if (outcome?.recovery.state == ApplyRecoveryState.failed) {
+      // Stop was not confirmed. Keep the candidate selected and disclose
+      // uncertainty rather than presenting A as the running configuration.
+      gen = outcome?.gen;
+      _detach();
+      return;
+    }
+    try {
+      await db.transaction(() async {
+        if (libraryId != null) await repo.setSolo(libraryId!, prevSolo);
+        if (prevId != null) await repo.setActive(prevId);
       });
+      gen = prevGen;
+      await refreshProfiles();
+      lastError = wasRunning && core.isRunning && outcome?.recovery.error == null
+          ? tr('切换没有生效，仍在使用原来的配置：{0}', [why ?? ''])
+          : why;
+      if (reattach && outcome?.recovery.state == ApplyRecoveryState.restored) {
+        try {
+          await _attach();
+          if (api == null) throw StateError(tr('控制端点不可用'));
+          final applyError = lastError;
+          await _syncSystemProxy();
+          if (applyError != null && lastError != null && lastError != applyError) {
+            lastError = '$applyError；$lastError';
+          }
+        } catch (e) {
+          _detach();
+          groups = const [];
+          nodeByName = const {};
+          lastError = tr('{0}；重新连接原配置控制端点失败：{1}', [lastError ?? '', '$e']);
+        }
+      }
+    } catch (e) {
+      lastError = tr('{0}；恢复配置选择失败：{1}', [why ?? '', '$e']);
+    }
+  });
 
   /// True while a profile switch prefetches rule sets (shown on the home page).
   bool switching = false;
@@ -1634,12 +1732,28 @@ class AppState extends ChangeNotifier {
   /// F-PRO-4: subscription downloads go through the local mixed port while connected.
   String? get _viaProxy => running ? '127.0.0.1:${settings.mixedPort}' : null;
 
-  Future<void> setPrimaryGroup(String? name) async {
+  Future<void> setPrimaryGroup(String? name) => _guard(() async {
     final p = active;
     if (p == null) return;
     await (db.update(db.profiles)..where((x) => x.id.equals(p.id))).write(ProfilesCompanion(primaryGroup: Value(name)));
     await refreshProfiles();
-  }
+    final explicitGlobal = (gen?.config['proxy-groups'] as List? ?? const []).whereType<Map>().any(
+      (group) => group['name'] == 'GLOBAL',
+    );
+    if (!core.isRunning || settings.runMode != 'global' || explicitGlobal) return;
+    try {
+      final target = primaryGroup?.name;
+      if (target == null || api == null) throw StateError(tr('控制端点不可用'));
+      await api!.select('GLOBAL', target);
+    } catch (_) {
+      await (db.update(
+        db.profiles,
+      )..where((x) => x.id.equals(p.id))).write(ProfilesCompanion(primaryGroup: Value(p.primaryGroup)));
+      await refreshProfiles();
+      rethrow;
+    }
+    await refreshGroups();
+  });
 
   // ---------------------------------------------------------------- borrowing (SPEC §3.8.2)
 
@@ -1945,11 +2059,14 @@ class AppState extends ChangeNotifier {
 
   /// The config that is running now, from the last successful apply.
   Future<String?> runningConfig() async {
-    final last = await (db.select(db.appliedConfigs)
-          ..where((c) => c.status.equals('last_good'))
-          ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
-          ..limit(1))
-        .getSingleOrNull();
+    final id = active?.id;
+    if (!core.isRunning || id == null) return null;
+    final last =
+        await (db.select(db.appliedConfigs)
+              ..where((c) => c.profileId.equals(id) & c.status.isIn(['active', 'last_good']))
+              ..orderBy([(c) => OrderingTerm.desc(c.createdAt), (c) => OrderingTerm.desc(c.id)])
+              ..limit(1))
+            .getSingleOrNull();
     if (last == null) return null;
     final f = File('${dataDir.path}/${last.relPath}');
     return await f.exists() ? f.readAsString() : null;

@@ -307,9 +307,9 @@ rules: ["MATCH,Airport"]
       final gen = generateConfig(await repo.buildGenInput(id));
       expect(gen.ok, isTrue, reason: '${gen.errors}');
       expect((await repo.selections(id))[mainGroup], const GroupRef('Dynamic HK'));
-      expect(await applier.selectionsFor(id, gen), {mainGroup: 'Dynamic HK'});
+      expect(await applier.selectionsFor(id, gen), {mainGroup: 'Dynamic HK', 'GLOBAL': mainGroup});
       final selected = withSelections(gen.yaml!, await applier.selectionsFor(id, gen));
-      expect(tryLoadYamlMap(selected)![selectKey], {mainGroup: 'Dynamic HK'});
+      expect(tryLoadYamlMap(selected)![selectKey], {mainGroup: 'Dynamic HK', 'GLOBAL': mainGroup});
       expect(((gen.config['proxy-providers'] as Map)['air'] as Map)['proxy'], 'DIRECT');
       await repo.applySubscriptionContent(id, const FetchResult(body: body));
     }

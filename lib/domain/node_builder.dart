@@ -3,6 +3,7 @@ import 'dart:io' show InternetAddress, InternetAddressType;
 
 import '../l10n/l10n.dart';
 import 'openvpn.dart';
+import 'nowhere.dart';
 import 'share_link.dart';
 import 'xray.dart';
 
@@ -42,6 +43,7 @@ enum NodeProto {
   hysteria2('Hysteria2'),
   tuic('TUIC v5'),
   anytls('AnyTLS'),
+  nowhere('Nowhere'),
   wireguard('WireGuard'),
   openvpn('OpenVPN'),
   socks5('SOCKS5'),
@@ -132,6 +134,10 @@ bool hasBuiltinTls(NodeProto p) =>
     p == NodeProto.hysteria2 || p == NodeProto.tuic || p == NodeProto.anytls;
 
 class NodeDraft {
+  NodeDraft({this.concord = false});
+
+  final bool concord;
+
   NodeProto proto = NodeProto.vless;
   String name = '', server = '';
   int? port = 443;
@@ -158,6 +164,13 @@ class NodeDraft {
   // hysteria2
   String hopPorts = '', hopInterval = '', obfsPassword = '', up = '', down = '';
 
+  // nowhere
+  String nowhereNetwork = 'tcp';
+  bool nowhereMorph = true;
+  String nowhereGrade = 'full', nowhereCipher = 'chacha';
+  String nowhereTcpPrelude = '', nowhereUdpPrelude = '';
+  String nowhereHandshakeTimeout = '', nowhereSetupTimeout = '';
+
   // tuic
   String congestion = 'bbr', udpRelayMode = 'native';
 
@@ -182,7 +195,7 @@ class NodeDraft {
   // Chained front proxy (链式代理: name of an existing encrypted node or group).
   String dialerProxy = '';
 
-  bool get hasDialerProxy => dialerProxy.trim().isNotEmpty;
+  bool get hasDialerProxy => proto != NodeProto.nowhere && dialerProxy.trim().isNotEmpty;
 
   /// Keeps the choices consistent after [proto] or [net] changed.
   void normalize() {
@@ -279,7 +292,7 @@ class NodeDraft {
 
   /// Why mihomo cannot run this draft, or null.
   String? get mihomoBlocker {
-    if ((proto == NodeProto.vmess || proto == NodeProto.trojan) &&
+    if (!concord && (proto == NodeProto.vmess || proto == NodeProto.trojan) &&
         net == NodeNet.xhttp) {
       return tr('mihomo 的 {0} 不支持 XHTTP', [proto.label]);
     }
@@ -291,6 +304,7 @@ class NodeDraft {
 
   /// Why Xray cannot run this draft, or null.
   String? get xrayBlocker {
+    if (concord || proto == NodeProto.nowhere) return tr('当前节点由内置核心直接运行');
     switch (proto) {
       case NodeProto.tuic:
       case NodeProto.anytls:
@@ -334,6 +348,7 @@ class NodeDraft {
 
   /// The engine MimoX recommends (F-PRX-12, same rule as the auto engine).
   String get recommended {
+    if (concord || proto == NodeProto.nowhere) return 'mihomo';
     if (!mihomoOk) return 'xray';
     if (!xrayOk) return 'mihomo';
     return net == NodeNet.xhttp && netsOf(proto).isNotEmpty ? 'xray' : 'mihomo';
@@ -359,6 +374,8 @@ class NodeDraft {
       case NodeProto.hysteria2:
       case NodeProto.anytls:
         if (password.isEmpty) return tr('请填写密码');
+      case NodeProto.nowhere:
+        return nowhereConfigProblem(_nowhereMap());
       case NodeProto.wireguard:
         if (!_wgKey(wgPrivateKey)) return tr('私钥应是 WireGuard 密钥（44 位 Base64）');
         if (!_wgKey(wgPeerPublicKey)) return tr('对端公钥应是 WireGuard 密钥（44 位 Base64）');
@@ -546,8 +563,30 @@ class NodeDraft {
     return '1';
   }
 
+  Map<String, Object?> _nowhereMap() => {
+        'name': _name,
+        'type': 'nowhere',
+        'server': server.trim(),
+        'port': port,
+        'password': password.trim(),
+        'network': nowhereNetwork,
+        'udp': udp,
+        'morph': nowhereMorph,
+        'grade': nowhereGrade,
+        'cipher': nowhereCipher,
+        if (sni.trim().isNotEmpty) 'sni': sni.trim(),
+        if (pinSha256.trim().isNotEmpty) 'pin': pinSha256.trim(),
+        if (nowhereTcpPrelude.isNotEmpty) 'tcp-prelude': nowhereTcpPrelude,
+        if (nowhereUdpPrelude.isNotEmpty) 'udp-prelude': nowhereUdpPrelude,
+        if (nowhereHandshakeTimeout.trim().isNotEmpty)
+          'handshake-timeout': int.tryParse(nowhereHandshakeTimeout.trim()) ?? nowhereHandshakeTimeout.trim(),
+        if (nowhereSetupTimeout.trim().isNotEmpty)
+          'setup-timeout': int.tryParse(nowhereSetupTimeout.trim()) ?? nowhereSetupTimeout.trim(),
+      };
+
   /// A share link for the protocols that have one both cores read.
   String? get shareLink {
+    if (proto == NodeProto.nowhere) return exportShareLink(_nowhereMap()).link;
     final s = server.trim();
     final h = s.contains(':') && !s.startsWith('[') ? '[$s]' : s;
     final frag = Uri.encodeComponent(_name);
@@ -641,6 +680,7 @@ class NodeDraft {
 
   Map<String, Object?>? _toMihomoBase() {
     if (!mihomoOk) return null;
+    if (proto == NodeProto.nowhere) return _nowhereMap();
     final link = shareLink;
     if (link != null) {
       final p = parseShareLink(link);

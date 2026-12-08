@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'nowhere.dart';
 import 'util/b64.dart';
 import 'util/link_url.dart';
 import 'xhttp_extra.dart';
@@ -10,7 +11,7 @@ typedef ProxyMap = Map<String, Object?>;
 /// Schemes understood by [parseShareLink] (SPEC §4.2, P0 set).
 const supportedSchemes = {
   'vless', 'vmess', 'trojan', 'ss', 'hysteria2', 'hy2', 'tuic', 'wireguard', 'wg', 'anytls',
-  'socks', 'socks5', 'http', 'https',
+  'socks', 'socks5', 'http', 'https', 'nowhere',
 };
 
 /// Parses one share link into a mihomo proxy map.
@@ -42,6 +43,8 @@ ProxyMap parseShareLink(String line) {
       return _wireguard(LinkUrl.parse(s));
     case 'anytls':
       return _anytls(LinkUrl.parse(s));
+    case 'nowhere':
+      return parseNowhereLink(s);
     case 'socks':
     case 'socks5':
     case 'http':
@@ -349,7 +352,7 @@ ProxyMap _trojan(LinkUrl u) {
   p.remove('tls'); // trojan has no "tls" field in mihomo
   final type = (q['type'] ?? '').toLowerCase();
   if (type.isNotEmpty && type != 'tcp') {
-    if (type != 'ws' && type != 'httpupgrade' && type != 'grpc') {
+    if (type != 'ws' && type != 'httpupgrade' && type != 'grpc' && type != 'xhttp') {
       throw FormatException('unsupported transport "$type" for trojan');
     }
     _applyTransport(p, q, allowHttp: false);
@@ -628,6 +631,8 @@ ExportResult exportShareLink(ProxyMap p) {
       link = _exportWg(p, used);
     case 'anytls':
       link = _exportAnytls(p, used);
+    case 'nowhere':
+      link = exportNowhereLink(p, used);
     case 'socks5':
     case 'http':
       link = _exportSocksHttp(p, used);

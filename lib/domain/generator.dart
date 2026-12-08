@@ -1,6 +1,7 @@
 import 'clash_profile.dart' show ClashProfile, convertRelayGroups;
 import 'member_ref.dart';
 import 'openvpn.dart';
+import 'nowhere.dart';
 import 'share_link.dart';
 import 'xray.dart';
 import 'yaml_writer.dart';
@@ -9,7 +10,7 @@ import '../l10n/l10n.dart';
 /// A node as the generator sees it: the effective mihomo map (user patch
 /// already applied) plus its permanent id.
 class GenNode {
-  const GenNode({required this.id, required this.spec, required this.displayName, this.stale = false, this.xray});
+  const GenNode({required this.id, required this.spec, required this.displayName, this.stale = false, this.xray, this.unavailableReason});
   final int id;
   final ProxyMap spec;
   final String displayName;
@@ -18,6 +19,7 @@ class GenNode {
   /// Set when the Xray plugin runs this node (SPEC §6.4): mihomo then gets a
   /// socks5 proxy of the same name that points at the plugin.
   final XrayOutbound? xray;
+  final String? unavailableReason;
 }
 
 class GenGroup {
@@ -199,6 +201,17 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   final proxies = <Map<String, Object?>>[];
   final xrayNodes = <(XrayOutbound, XrayEndpoint, bool)>[];
   for (final n in input.nodes) {
+    if (n.unavailableReason case final reason?) {
+      r.errors.add(GenIssue(tr('托管层'), tr('节点「{0}」不可运行：{1}', [n.displayName, reason])));
+      continue;
+    }
+    if ('${n.spec['type'] ?? ''}'.toLowerCase() == 'nowhere') {
+      final problem = nowhereConfigProblem(n.spec);
+      if (problem != null) {
+        r.errors.add(GenIssue(tr('托管层'), tr('节点「{0}」不可运行：{1}', [n.displayName, problem])));
+        continue;
+      }
+    }
     var name = n.displayName.trim().isEmpty ? '节点 ${n.id}' : n.displayName.trim();
     if (taken.contains(name)) {
       var i = 2;
@@ -445,6 +458,13 @@ void finalizeConfig(GenResult r, Map<String, Object?> config, ManagedSettings m)
     }
   }
   r.config = config;
+  for (final raw in (config['proxies'] as List? ?? const [])) {
+    if (raw is! Map || '${raw['type'] ?? ''}'.toLowerCase() != 'nowhere') continue;
+    final problem = nowhereConfigProblem(Map<String, Object?>.from(raw));
+    if (problem != null) {
+      r.errors.add(GenIssue(tr('覆写后检查'), tr('节点「{0}」不可运行：{1}', ['${raw['name'] ?? ''}', problem])));
+    }
+  }
   final groups = [for (final g in (config['proxy-groups'] as List? ?? const [])) if (g is Map) g];
   final proxies = [for (final p in (config['proxies'] as List? ?? const [])) if (p is Map) '${p['name']}'];
   final groupNames = [for (final g in groups) '${g['name']}'];

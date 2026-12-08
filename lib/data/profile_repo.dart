@@ -546,12 +546,15 @@ class ProfileRepo {
 
   // ================================================================ generation input
 
-  gen.GenNode _genNode(Node n) => gen.GenNode(
+  gen.GenNode _genNode(Node n, {bool nativeOnly = false}) => gen.GenNode(
         id: n.id,
         spec: effectiveSpec(n),
         displayName: n.remark ?? n.upstreamName,
         stale: n.stale,
-        xray: xrayToRun(n),
+        xray: nativeOnly ? null : xrayToRun(n),
+        unavailableReason: nativeOnly && n.mihomoSpec == null
+            ? tr('当前内置核心不使用 Xray 插件，请重新导入此节点的原生配置')
+            : null,
       );
 
   /// The outbound the Xray plugin runs for [n], or null when mihomo runs it.
@@ -599,7 +602,7 @@ class ProfileRepo {
   }
 
   /// Assembles layers ① ② ③ of SPEC §3.9 for a profile.
-  Future<gen.GenInput> buildGenInput(int profileId, {gen.ManagedSettings managed = const gen.ManagedSettings()}) async {
+  Future<gen.GenInput> buildGenInput(int profileId, {gen.ManagedSettings managed = const gen.ManagedSettings(), bool nativeOnly = false}) async {
     final p = await (db.select(db.profiles)..where((x) => x.id.equals(profileId))).getSingle();
     var own = await (db.select(db.nodes)
           ..where((n) => n.ownerProfile.equals(profileId) & (n.mihomoSpec.isNotNull() | n.xrayOutbound.isNotNull()))
@@ -652,7 +655,7 @@ class ProfileRepo {
     final included = await _runnableSubscriptionNodes(<Node>[...own, ...extra]);
     final includedIds = {for (final n in included) n.id};
     final includedNames = {for (final n in included) n.remark ?? n.upstreamName};
-    var frontier = [for (final n in included) _genNode(n)];
+    var frontier = [for (final n in included) _genNode(n, nativeOnly: nativeOnly)];
     List<Node>? allCandidateNodes;
     while (frontier.isNotEmpty) {
       final wanted = <String>[];
@@ -688,12 +691,12 @@ class ProfileRepo {
           includedIds.add(match.id);
           includedNames.add(match.remark ?? match.upstreamName);
           included.add(match);
-          next.add(_genNode(match));
+          next.add(_genNode(match, nativeOnly: nativeOnly));
         }
       }
       frontier = next;
     }
-    final nodes = [for (final n in included) _genNode(n)];
+    final nodes = [for (final n in included) _genNode(n, nativeOnly: nativeOnly)];
 
     final userRules = await (db.select(db.rules)
           ..where((r) => (r.profileId.equals(profileId) | r.profileId.isNull()) & r.source.equals('user') & r.enabled.equals(true))
@@ -715,7 +718,7 @@ class ProfileRepo {
       if (lender != null) {
         final skel = await lenderSkeleton(lender.id);
         final map = syncMap(skel, await borrowMap(profileId)).map;
-        final out = borrow(skel, [for (final n in own) _genNode(n)], map);
+        final out = borrow(skel, [for (final n in own) _genNode(n, nativeOnly: nativeOnly)], map);
         return gen.GenInput(
           baseExtra: out.extra,
           nodes: nodes,
@@ -741,7 +744,7 @@ class ProfileRepo {
         for (final r in providerRows)
           r.name: subscriptionProxyProvider(Map<String, Object?>.from(jsonDecode(r.specJson) as Map)),
       };
-      final tpl = buildTemplate(t, [for (final n in own) _genNode(n)],
+      final tpl = buildTemplate(t, [for (final n in own) _genNode(n, nativeOnly: nativeOnly)],
         ipv6: managed.ipv6,
         proxyProviders: proxyProviders.keys.toList(),
       );

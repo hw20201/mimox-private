@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -27,7 +28,9 @@ class NodeBuilderPage extends ConsumerStatefulWidget {
 }
 
 class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
-  final d = NodeDraft();
+  final d = NodeDraft(
+    concord: defaultTargetPlatform == TargetPlatform.android,
+  );
 
   /// 'mihomo' / 'xray'; null = the recommended one.
   String? _engine;
@@ -126,6 +129,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   });
 
   String get _engineNow {
+    if (d.concord) return d.recommended;
     final e = _engine;
     if (e == 'mihomo' && d.mihomoOk) return e!;
     if (e == 'xray' && d.xrayOk) return e!;
@@ -301,9 +305,11 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           p != NodeProto.vmess &&
           p != NodeProto.wireguard)
         _text(
-          p == NodeProto.socks5 ||
-                  p == NodeProto.http ||
-                  p == NodeProto.openvpn
+          p == NodeProto.nowhere
+              ? tr('密码（32 位小写十六进制）')
+              : p == NodeProto.socks5 ||
+                   p == NodeProto.http ||
+                   p == NodeProto.openvpn
               ? tr('密码（可不填）')
               : tr('密码'),
           d.password,
@@ -451,6 +457,61 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       ],
     ];
   }
+
+  List<Widget> _nowhere() => [
+    _drop(tr('承载网络'), d.nowhereNetwork, const [
+      ('tcp', 'TCP'),
+      ('udp', 'UDP'),
+    ], (v) => d.nowhereNetwork = v),
+    _switch(tr('启用 Morph'), d.nowhereMorph, (v) => d.nowhereMorph = v),
+    _drop(tr('Morph 等级'), d.nowhereGrade, const [
+      ('full', 'Full'),
+      ('core', 'Core'),
+    ], (v) => d.nowhereGrade = v),
+    _drop(tr('加密方式'), d.nowhereCipher, const [
+      ('chacha', 'ChaCha'),
+      ('aes', 'AES'),
+    ], (v) => d.nowhereCipher = v),
+    // Optional connection settings stay collapsed like the schema editor.
+    ExpansionTile(
+      title: Text(tr('高级')),
+      children: [
+        _text('SNI', d.sni, (v) => d.sni = v, hint: tr('可不填')),
+        _text(
+          tr('证书 pin（64 位小写十六进制）'),
+          d.pinSha256,
+          (v) => d.pinSha256 = v,
+          hint: tr('可不填'),
+        ),
+        _drop(tr('TCP 前导'), d.nowhereTcpPrelude, [
+          ('', tr('内核默认')),
+          ('fade', 'fade'),
+          ('full8', 'full8'),
+          ('low7', 'low7'),
+        ], (v) => d.nowhereTcpPrelude = v),
+        _drop(tr('UDP 前导'), d.nowhereUdpPrelude, [
+          ('', tr('内核默认')),
+          ('fade', 'fade'),
+          ('full8', 'full8'),
+          ('low7', 'low7'),
+        ], (v) => d.nowhereUdpPrelude = v),
+        _text(
+          tr('握手超时（毫秒）'),
+          d.nowhereHandshakeTimeout,
+          (v) => d.nowhereHandshakeTimeout = v,
+          number: true,
+          hint: tr('留空或 0 使用内核默认，最大 300000'),
+        ),
+        _text(
+          tr('建立连接超时（毫秒）'),
+          d.nowhereSetupTimeout,
+          (v) => d.nowhereSetupTimeout = v,
+          number: true,
+          hint: tr('留空或 0 使用内核默认，最大 300000'),
+        ),
+      ],
+    ),
+  ];
 
   List<Widget> _hysteria() => [
     _text(
@@ -668,6 +729,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   ];
 
   Widget _engines() {
+    if (d.concord) return const SizedBox.shrink();
     final m = Mimo.of(context);
     final rec = d.recommended;
     final now = _engineNow;
@@ -761,8 +823,10 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           ]),
           if (nets.isNotEmpty) _group(tr('传输'), _transport()),
           if (d.proto == NodeProto.shadowsocks) _group(tr('伪装混淆'), _ssObfs()),
-          if (nets.isNotEmpty || hasBuiltinTls(d.proto))
+          if (d.proto != NodeProto.nowhere &&
+              (nets.isNotEmpty || hasBuiltinTls(d.proto)))
             _group(nets.isNotEmpty ? tr('安全') : 'TLS', _security()),
+          if (d.proto == NodeProto.nowhere) _group('Nowhere', _nowhere()),
           if (d.proto == NodeProto.hysteria2) _group('Hysteria2', _hysteria()),
           if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
           if (d.proto == NodeProto.wireguard) _group('WireGuard', _wireguard()),
@@ -771,7 +835,8 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
             SettingsGroup(
               children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
             ),
-          if (d.mihomoOk) _group(tr('链式代理'), _chain()),
+          if (d.mihomoOk && d.proto != NodeProto.nowhere)
+            _group(tr('链式代理'), _chain()),
           _engines(),
           // Kept Material: prism_ui has no radio button/group.
           RadioGroup<bool>(

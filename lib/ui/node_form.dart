@@ -29,6 +29,7 @@ class _F {
     this.choices = const [],
     this.when,
     this.required = false,
+    this.defaultValue,
   });
   final String path;
   final String label;
@@ -38,6 +39,7 @@ class _F {
   final List<String> choices;
   final bool Function(ProxyMap)? when;
   final bool required;
+  final Object? defaultValue;
 }
 
 const nodeTypes = [
@@ -52,6 +54,7 @@ const nodeTypes = [
   'http',
   'wireguard',
   'openvpn',
+  'nowhere',
 ];
 const _streamTypes = {'vless', 'vmess', 'trojan'};
 const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
@@ -205,6 +208,95 @@ List<_F> get _schema => <_F>[
     _K.secret,
     tr('基础'),
     types: {'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http', 'openvpn'},
+  ),
+  _F(
+    'password',
+    tr('密码（32 位小写十六进制）'),
+    _K.secret,
+    tr('基础'),
+    types: {'nowhere'},
+    required: true,
+  ),
+  _F(
+    'network',
+    tr('承载网络'),
+    _K.choice,
+    tr('基础'),
+    types: {'nowhere'},
+    choices: ['tcp', 'udp'],
+    defaultValue: 'tcp',
+  ),
+  _F(
+    'morph',
+    tr('启用 Morph'),
+    _K.bool,
+    tr('基础'),
+    types: {'nowhere'},
+    defaultValue: true,
+  ),
+  _F(
+    'grade',
+    tr('Morph 等级'),
+    _K.choice,
+    tr('基础'),
+    types: {'nowhere'},
+    choices: ['full', 'core'],
+    defaultValue: 'full',
+  ),
+  _F(
+    'cipher',
+    tr('加密方式'),
+    _K.choice,
+    tr('基础'),
+    types: {'nowhere'},
+    choices: ['chacha', 'aes'],
+    defaultValue: 'chacha',
+  ),
+  _F(
+    'udp',
+    tr('允许 UDP'),
+    _K.bool,
+    tr('基础'),
+    types: {'nowhere'},
+    defaultValue: false,
+  ),
+  _F('sni', 'SNI', _K.text, tr('高级'), types: {'nowhere'}),
+  _F(
+    'pin',
+    tr('证书 pin（64 位小写十六进制）'),
+    _K.text,
+    tr('高级'),
+    types: {'nowhere'},
+  ),
+  _F(
+    'tcp-prelude',
+    tr('TCP 前导'),
+    _K.choice,
+    tr('高级'),
+    types: {'nowhere'},
+    choices: ['', 'fade', 'full8', 'low7'],
+  ),
+  _F(
+    'udp-prelude',
+    tr('UDP 前导'),
+    _K.choice,
+    tr('高级'),
+    types: {'nowhere'},
+    choices: ['', 'fade', 'full8', 'low7'],
+  ),
+  _F(
+    'handshake-timeout',
+    tr('握手超时（毫秒）'),
+    _K.int,
+    tr('高级'),
+    types: {'nowhere'},
+  ),
+  _F(
+    'setup-timeout',
+    tr('建立连接超时（毫秒）'),
+    _K.int,
+    tr('高级'),
+    types: {'nowhere'},
   ),
   _F(
     'cipher',
@@ -616,7 +708,13 @@ List<_F> get _schema => <_F>[
     when: (m) => _echAllowed(m) && _get(m, 'ech-opts.enable') == true,
   ),
   // advanced: real chained proxy (`dialer-proxy` referencing any existing encrypted node or group)
-  _F('dialer-proxy', tr('链式代理（前置节点 / 策略组）'), _K.text, tr('高级')),
+  _F(
+    'dialer-proxy',
+    tr('链式代理（前置节点 / 策略组）'),
+    _K.text,
+    tr('高级'),
+    when: (m) => m['type'] != 'nowhere',
+  ),
   _F(
     'ip-version',
     tr('IP 版本'),
@@ -876,7 +974,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
   }
 
   Widget _field(_F f) {
-    final v = _get(_m, f.path);
+    final v = _get(_m, f.path) ?? f.defaultValue;
     void set(Object? x) => setState(() {
           _set(_m, f.path, x);
           pruneInconsistentNodeFields(_m);
@@ -886,7 +984,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         return PrismSwitchTile(
           title: Text(f.label),
           value: v == true,
-          onChanged: (x) => set(x ? true : null),
+          onChanged: (x) => set(_m['type'] == 'nowhere' ? x : (x ? true : null)),
         );
       case _K.choice:
         final choices = {...f.choices, if (v is String) v}.toList();
@@ -1057,7 +1155,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                   decoration: InputDecoration(labelText: tr('协议')),
                   items: [
                     for (final t in nodeTypes)
-                      DropdownMenuItem(value: t, child: Text(t)),
+                      DropdownMenuItem(
+                        value: t,
+                        child: Text(t == 'nowhere' ? 'Nowhere' : t),
+                      ),
                   ],
                   onChanged: (t) => setState(
                     () => _m = {
@@ -1068,6 +1169,12 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                       'udp': true,
                       if (t == 'ss') 'cipher': 'aes-256-gcm',
                       if (t == 'vmess') ...{'cipher': 'auto', 'alterId': 0},
+                      if (t == 'nowhere') ...{
+                        'network': 'tcp',
+                        'morph': true,
+                        'grade': 'full',
+                        'cipher': 'chacha',
+                      },
                       if (t == 'openvpn') ...{
                         'port': 1194,
                         'proto': 'udp',

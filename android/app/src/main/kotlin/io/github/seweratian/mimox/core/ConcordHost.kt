@@ -27,6 +27,7 @@ object ConcordHost {
     @Volatile private var started = false
     @Volatile private var hostInstalled = false
     @Volatile private var initialized = false
+    private var syncSystemDns: (() -> Unit)? = null
     @Volatile var version: String? = null
         private set
 
@@ -42,6 +43,7 @@ object ConcordHost {
             if (host != 0) return "Concord rejected the platform host ($host)"
             hostInstalled = true
         }
+        syncSystemDns = service::syncConcordSystemDns
         return null
     }
 
@@ -51,36 +53,40 @@ object ConcordHost {
     fun adoptFd(fd: Int): Long = ConcordNative.nativeAdoptFd(fd)
 
     /**
-     * `core.hello` + `core.init`, once per process: the core keeps its home and
-     * its state machine across calls, so a second init is neither needed nor legal.
+     * `core.hello` + `core.init`, once per process. The system resolver belongs to
+     * the current network, so resync it before every prepare/validate/apply/test/start.
      */
     fun ensureInit(home: File) {
-        if (initialized) return
-        home.mkdirs()
-        val hello = call(
-            "core.hello",
-            JSONObject()
-                .put("protocol", JSONObject().put("min", 1).put("max", 1))
-                .put("client", JSONObject().put("name", "mimox-core").put("version", "1")),
-        )
-        version = hello.optJSONObject("server")?.optString("version")
-        call(
-            "core.init",
-            JSONObject()
-                .put("home", home.absolutePath)
-                .put("sdkInt", Build.VERSION.SDK_INT),
-        )
-        initialized = true
+        if (!initialized) {
+            home.mkdirs()
+            val hello = call(
+                "core.hello",
+                JSONObject()
+                    .put("protocol", JSONObject().put("min", 1).put("max", 1))
+                    .put("client", JSONObject().put("name", "mimox-core").put("version", "1")),
+            )
+            version = hello.optJSONObject("server")?.optString("version")
+            call(
+                "core.init",
+                JSONObject()
+                    .put("home", home.absolutePath)
+                    .put("sdkInt", Build.VERSION.SDK_INT),
+            )
+            initialized = true
+        }
+        // AndroidPlatform has no resolver discovery; tun.start.dns only names
+        // hijack destinations and cannot replace this system-DNS handoff.
+        checkNotNull(syncSystemDns) { "Concord platform host has no system DNS source" }.invoke()
+    }
+
+    internal fun updateSystemDns(servers: List<String>) {
+        call("network.update", JSONObject().put("dnsServers", JSONArray(servers)))
     }
 
     /** Checks a profile without running it; null when it loads, else the error text. */
     fun validate(home: File, config: File): String? = try {
         ensureInit(home)
-        call(
-            "config.validate",
-            JSONObject().put("profile", JSONObject().put("path", config.absolutePath)),
-        )
-        null
+        ConcordValidation.validate(JSONObject().put("path", config.absolutePath), ::call)
     } catch (e: Exception) {
         e.message ?: e.toString()
     }
