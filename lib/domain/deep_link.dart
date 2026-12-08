@@ -29,17 +29,29 @@ DeepLinkImport? parseDeepLink(String raw) {
   final uri = Uri.tryParse(s);
   if (uri == null) return null;
 
-  final action = _actionName(uri);
-  if (action.isNotEmpty &&
+  final unencodedUrl = _extractUnencodedUrl(uri.query);
+  final String action;
+  var params = const <String, String>{};
+  try {
+    action = _actionName(uri);
+    if (unencodedUrl?.$2 == null) {
+      params = uri.queryParameters;
+    }
+  } on FormatException {
+    return null;
+  }
+  if (scheme == 'clash' && action.isNotEmpty && action != 'install-config') {
+    return null;
+  }
+  if (scheme == 'mimox' &&
+      action.isNotEmpty &&
       action != 'install-config' &&
-      (scheme != 'mimox' || action != 'import')) {
+      action != 'import') {
     return null;
   }
 
-  final rawQuery = uri.query;
-  final unencodedUrl = _extractUnencodedUrl(rawQuery);
-  final urlParam = (unencodedUrl?.$1 ?? uri.queryParameters['url'])?.trim();
-  final nameParam = (unencodedUrl?.$2 ?? uri.queryParameters['name'])?.trim();
+  final urlParam = (unencodedUrl?.$1 ?? params['url'])?.trim();
+  final nameParam = (unencodedUrl?.$2 ?? params['name'])?.trim();
   final name = (nameParam == null || nameParam.isEmpty) ? null : nameParam;
 
   if (urlParam != null && urlParam.isNotEmpty) {
@@ -48,7 +60,7 @@ DeepLinkImport? parseDeepLink(String raw) {
   }
 
   if (scheme == 'mimox') {
-    final textParam = (uri.queryParameters['text'] ?? uri.queryParameters['data'])?.trim();
+    final textParam = (params['text'] ?? params['data'])?.trim();
     if (textParam != null && textParam.isNotEmpty) {
       if (_isForbiddenScheme(textParam)) return null;
       return DeepLinkImport(text: textParam, name: name);

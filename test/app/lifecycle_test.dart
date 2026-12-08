@@ -142,8 +142,19 @@ void main() {
 
     // Simulate UI process launching while `:core` VPN is already running
     // (e.g., reopening MimoX after lightweight mode or swiping away Recents).
-    core.emitRunning();
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    final attached = Completer<void>();
+    void onStateChanged() {
+      if (state.liveStreamsActive && !state.busy && !attached.isCompleted) {
+        attached.complete();
+      }
+    }
+    state.addListener(onStateChanged);
+    try {
+      core.emitRunning();
+      await attached.future.timeout(const Duration(seconds: 5));
+    } finally {
+      state.removeListener(onStateChanged);
+    }
 
     expect(state.running, isTrue);
     expect(state.api, isNotNull);

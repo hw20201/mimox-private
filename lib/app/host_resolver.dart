@@ -230,6 +230,8 @@ class HostResolver extends ChangeNotifier {
       final body = await resp.transform(utf8.decoder).join().timeout(const Duration(seconds: 3));
       final map = jsonDecode(body);
       if (map is! Map) return null;
+      final status = map['Status'];
+      if (status != null && status != 0 && status != 3) return null;
       final ans = map['Answer'];
       if (ans is! List) return const [];
       return [

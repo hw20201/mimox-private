@@ -7,8 +7,9 @@ Map<String, Object?> mergePatch(Map<String, Object?> target, Map<String, Object?
     final v = e.value;
     if (v == null) {
       out.remove(e.key);
-    } else if (v is Map<String, Object?> && out[e.key] is Map<String, Object?>) {
-      out[e.key] = mergePatch(out[e.key] as Map<String, Object?>, v);
+    } else if (v is Map<String, Object?>) {
+      final old = out[e.key];
+      out[e.key] = mergePatch(old is Map<String, Object?> ? old : <String, Object?>{}, v);
     } else {
       out[e.key] = v;
     }
