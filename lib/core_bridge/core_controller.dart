@@ -84,6 +84,10 @@ abstract class CoreController {
 
   bool get isRunning;
 
+  /// Latest host receipt, including pending lifecycle states. Hosts with async
+  /// stop must expose STOPPING until cleanup finishes; it is not a stop receipt.
+  CoreStatus get currentStatus => CoreStatus(isRunning ? CoreState.running : CoreState.idle);
+
   /// Tools request (core/tools/call.go): script override, backup seal/open.
   /// Returns the decoded response; `error` is set on failure.
   Future<Map<String, Object?>> call(Map<String, Object?> request);

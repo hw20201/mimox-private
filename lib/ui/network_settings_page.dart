@@ -11,6 +11,7 @@ import 'adaptive.dart';
 import 'common.dart';
 import 'dns_page.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'takeover.dart';
@@ -57,7 +58,7 @@ class NetworkSettingsPage extends ConsumerWidget {
     Widget icon(IconData i) => IconBadge(i, size: 32);
 
     return PrismBridge(
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, tr('网络与接管')),
         body: AdaptiveListView(
           padding: const EdgeInsets.only(top: 8, bottom: 32),

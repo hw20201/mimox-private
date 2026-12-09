@@ -46,8 +46,9 @@ NodeDraft _base(NodeProto p) => NodeDraft()
     _ => 443,
   }
   ..uuid = _uuid
-  ..password = 'pw'
+  ..password = p == NodeProto.nowhere ? '0123456789abcdef0123456789abcdef' : 'pw'
   ..sni = 'a.example.com'
+  ..pinSha256 = p == NodeProto.nowhere ? _pin : ''
   ..realityPublicKey = _pbk
   ..realityShortId = '6ba85179e30d4fc2'
   ..ovpnCa = _ovpnCa;

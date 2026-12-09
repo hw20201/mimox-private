@@ -7,11 +7,12 @@ import 'package:yaml/yaml.dart';
 
 import '../app/providers.dart';
 import '../domain/generator.dart' show DnsPreset, defaultDns, dnsPresetConfig;
-import '../domain/rule_template.dart' show mapDns;
+import '../domain/rule_template.dart' show libraryRuleSource, mapDns;
 import '../domain/yaml_writer.dart';
 import 'common.dart';
 import 'option_sheet.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
@@ -25,13 +26,18 @@ class DnsTunPage extends ConsumerStatefulWidget {
 
 class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   late final _dns = TextEditingController(
-    text: ref.read(settingsProvider).dnsYaml ?? toYaml(_defaultDns(ref.read(settingsProvider).ipv6)),
+    text:
+        ref.read(settingsProvider).dnsYaml ??
+        toYaml(_defaultDns(ref.read(settingsProvider).ipv6)),
   )..addListener(_onDnsEdited);
   String? _dnsError;
 
   Map<String, Object?> _defaultDns(bool ipv6) {
     final p = ref.read(appStateProvider).active;
-    return p?.kind == 'subscription' || p?.ruleSource == 'template:map'
+    final source = p?.kind == 'library'
+        ? libraryRuleSource(p?.ruleSource, solo: p?.soloNode != null)
+        : p?.ruleSource;
+    return p?.kind == 'subscription' || source == 'template:map'
         ? mapDns(ipv6: ipv6)
         : defaultDns(ipv6: ipv6);
   }
@@ -94,7 +100,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   @override
   Widget build(BuildContext context) {
     final st = ref.watch(settingsProvider);
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('DNS 与 TUN')),
       body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 32),
@@ -160,7 +166,10 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
                   controller: _dns,
                   maxLines: null,
                   minLines: 10,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5),
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12.5,
+                  ),
                   decoration: prism.InputDecoration(
                     errorText: _dnsError,
                     errorMaxLines: 3,
@@ -174,9 +183,8 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
             child: Row(
               children: [
                 prism.TextButton(
-                  onPressed: () => setState(
-                    () => _dns.text = toYaml(_defaultDns(st.ipv6)),
-                  ),
+                  onPressed: () =>
+                      setState(() => _dns.text = toYaml(_defaultDns(st.ipv6))),
                   child: Text(tr('恢复默认')),
                 ),
                 const Spacer(),

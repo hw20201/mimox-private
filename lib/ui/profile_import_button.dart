@@ -3,7 +3,9 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../l10n/l10n.dart';
 import 'import_page.dart';
+import 'capsule/popup.dart' as capsule;
 import 'prism_bridge.dart';
+import 'glass_style.dart';
 
 /// The configuration page's import entry and its source menu.
 class ProfileImportButton extends StatelessWidget {
@@ -21,9 +23,9 @@ class ProfileImportButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final glass = prism.LiquidGlassStyle.regular(prismSchemeOf(context));
+    final glass = glassControl(prismSchemeOf(context));
     return PrismBridge(
-      child: prism.PopupAnchor(
+      child: capsule.PopupAnchor(
         targetBuilder: (open) => prism.IconButton(
           onPressed: enabled ? open : null,
           tooltip: tr('导入'),
@@ -32,7 +34,7 @@ class ProfileImportButton extends StatelessWidget {
             fixedSize: const Size.square(44),
             padding: EdgeInsets.zero,
             iconSize: 24,
-            foregroundColor: cs.primary,
+            foregroundColor: prismSchemeOf(context).primary,
             disabledForegroundColor: cs.onSurface.withValues(alpha: 0.38),
             backgroundColor: Colors.transparent,
             // The popup starts and lands on regular glass too. Its source
@@ -40,7 +42,7 @@ class ProfileImportButton extends StatelessWidget {
             backgroundBuilder: prism.LiquidGlass.buttonBackground((_) => glass),
           ),
         ),
-        popupBuilder: (context) => prism.PopupMenu(
+        popupBuilder: (context) => capsule.PopupMenu(
           // Budget for a title and up to two subtitle lines per action. The
           // route still caps the menu at the screen's safe bounds and scrolls.
           maxVisibleItems: (supportsCamera ? 6 : 4) * 3,

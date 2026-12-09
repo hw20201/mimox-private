@@ -89,15 +89,25 @@ void main() {
     return r;
   }
 
-  Map<String, Map> groupsOf(GenResult r) =>
-      {for (final g in tryLoadYamlMap(r.yaml!)!['proxy-groups'] as List) (g as Map)['name'] as String: g};
+  Map<String, Map> groupsOf(GenResult r) => {
+    for (final g in tryLoadYamlMap(r.yaml!)!['proxy-groups'] as List)
+      (g as Map)['name'] as String: g,
+  };
 
   test('mode inference follows the SPEC §3.8.2 table', () async {
     final skel = await repo.lenderSkeleton(sub);
-    expect(mainGroupOf(skel), '节点选择', reason: 'MATCH → 漏网之鱼 has no nodes, so follow it to 节点选择');
+    expect(
+      mainGroupOf(skel),
+      '节点选择',
+      reason: 'MATCH → 漏网之鱼 has no nodes, so follow it to 节点选择',
+    );
     final modes = inferModes(skel);
     expect(modes['节点选择'], BorrowMode.allNodes);
-    expect(modes['自动选择'], BorrowMode.allNodes, reason: 'reachable from the main group: following it would loop');
+    expect(
+      modes['自动选择'],
+      BorrowMode.allNodes,
+      reason: 'reachable from the main group: following it would loop',
+    );
     expect(modes['香港节点'], BorrowMode.allNodes);
     expect(modes['流媒体'], BorrowMode.followMain);
     expect(modes['OpenAI'], BorrowMode.followMain);
@@ -106,23 +116,32 @@ void main() {
     expect(modes['漏网之鱼'], BorrowMode.asIs);
   });
 
-  test('an own node used on its own runs the built-in 绕过大陆 rules, not the borrowed ones', () async {
-    final id = (await repo.addToLibrary([parseShareLink(mine)])).single;
-    await repo.setRuleSource(lib, 'borrow:$sub');
-    await repo.setSolo(lib, id);
-    final r = await gen();
-    final y = tryLoadYamlMap(r.yaml!)!;
-    expect([for (final p in y['proxies'] as List) (p as Map)['name']], ['我的自建']);
-    final g = groupsOf(r);
-    expect(g.keys, isNot(contains('流媒体')));
-    expect(g.keys, isNot(contains('广告拦截')));
-    expect(y['rules'], isNot(contains('DOMAIN-SUFFIX,netflix.com,流媒体')));
-    expect(y['rules'], containsAll(['GEOSITE,cn,DIRECT', 'GEOIP,cn,DIRECT']));
+  test(
+    'an own node used on its own runs app map rules, not the borrowed ones',
+    () async {
+      final id = (await repo.addToLibrary([parseShareLink(mine)])).single;
+      await repo.setRuleSource(lib, 'borrow:$sub');
+      await repo.setSolo(lib, id);
+      final r = await gen();
+      final y = tryLoadYamlMap(r.yaml!)!;
+      expect(
+        [for (final p in y['proxies'] as List) (p as Map)['name']],
+        ['我的自建'],
+      );
+      final g = groupsOf(r);
+      expect(g.keys, isNot(contains('流媒体')));
+      expect(g.keys, isNot(contains('广告拦截')));
+      expect(y['rules'], isNot(contains('DOMAIN-SUFFIX,netflix.com,流媒体')));
+      expect(
+        y['rules'],
+        containsAll(['GEOSITE,cn,DIRECT', 'GEOIP,cn,DIRECT,no-resolve']),
+      );
 
-    // The whole library still uses the borrowed rules.
-    await repo.setSolo(lib, null);
-    expect(groupsOf(await gen()).keys, contains('流媒体'));
-  });
+      // The whole library still uses the borrowed rules.
+      await repo.setSolo(lib, null);
+      expect(groupsOf(await gen()).keys, contains('流媒体'));
+    },
+  );
 
   test('a single self-built node gets the local rules, with no lender node anywhere', () async {
     await repo.addToLibrary([parseShareLink(mine)]);
@@ -139,7 +158,11 @@ void main() {
     expect(g['自动选择']!['proxies'], ['我的自建']);
     expect(g['香港节点']!.containsKey('filter'), isFalse);
     expect(g['流媒体']!['proxies'], ['节点选择', 'DIRECT']);
-    expect(g['OpenAI']!['type'], 'select', reason: 'a follow_main group becomes a select');
+    expect(
+      g['OpenAI']!['type'],
+      'select',
+      reason: 'a follow_main group becomes a select',
+    );
     expect(g['OpenAI']!.containsKey('url'), isFalse);
     expect(g['广告拦截']!['proxies'], ['REJECT', 'DIRECT']);
 
@@ -153,19 +176,37 @@ void main() {
       'MATCH,漏网之鱼',
     ]);
     expect((y['rule-providers'] as Map).keys, ['ads']);
-    expect(r.warnings.map((w) => w.message).join('\n'), allOf(contains('香港节点'), contains('借用自「本地完整配置」')));
+    expect(
+      r.warnings.map((w) => w.message).join('\n'),
+      allOf(contains('香港节点'), contains('借用自「本地完整配置」')),
+    );
   });
 
   test('pick mode and user_set survive a lender update; new/removed groups are reported', () async {
-    final ids = await repo.addToLibrary([parseShareLink(mine), parseShareLink(mine2)]);
+    final ids = await repo.addToLibrary([
+      parseShareLink(mine),
+      parseShareLink(mine2),
+    ]);
     await repo.setRuleSource(lib, 'borrow:$sub');
-    await expectLater(repo.setBorrowEntry(lib, 'OpenAI', BorrowMode.pick), throwsStateError, reason: 'empty pick');
-    await repo.setBorrowEntry(lib, 'OpenAI', BorrowMode.pick, nodeIds: [ids[1]]);
+    await expectLater(
+      repo.setBorrowEntry(lib, 'OpenAI', BorrowMode.pick),
+      throwsStateError,
+      reason: 'empty pick',
+    );
+    await repo.setBorrowEntry(
+      lib,
+      'OpenAI',
+      BorrowMode.pick,
+      nodeIds: [ids[1]],
+    );
     expect(groupsOf(await gen())['OpenAI']!['proxies'], ['自建二号']);
 
     final report = await repo.saveLocalYaml(sub, localConfigV2);
     report.borrowerChanges.addAll(await repo.syncBorrowers(sub));
-    expect(report.borrowerChanges.join('\n'), allOf(contains('新增组：游戏'), contains('删除组：流媒体')));
+    expect(
+      report.borrowerChanges.join('\n'),
+      allOf(contains('新增组：游戏'), contains('删除组：流媒体')),
+    );
 
     final map = await repo.borrowMap(lib);
     expect(map['OpenAI']!.mode, BorrowMode.pick);
@@ -174,12 +215,17 @@ void main() {
     expect(map.containsKey('流媒体'), isFalse);
 
     final g = groupsOf(await gen());
-    expect(g['OpenAI']!['proxies'], ['自建二号'], reason: 'fallback keeps its type in pick mode');
+    expect(g['OpenAI']!['proxies'], [
+      '自建二号',
+    ], reason: 'fallback keeps its type in pick mode');
     expect(g['游戏']!['proxies'], ['节点选择', 'DIRECT']);
   });
 
   test('stale nodes stay out of automatic groups', () async {
-    final ids = await repo.addToLibrary([parseShareLink(mine), parseShareLink(mine2)]);
+    final ids = await repo.addToLibrary([
+      parseShareLink(mine),
+      parseShareLink(mine2),
+    ]);
     await db.customStatement('UPDATE nodes SET stale = 1 WHERE id = ${ids[1]}');
     await repo.setRuleSource(lib, 'borrow:$sub');
     final g = groupsOf(await gen());
@@ -187,12 +233,14 @@ void main() {
     expect(g['节点选择']!['proxies'], contains('自建二号'));
   });
 
-  test('deleting the lender falls back to the bypass-cn template', () async {
+  test('deleting the lender falls back to the app map template', () async {
     await repo.addToLibrary([parseShareLink(mine)]);
     await repo.setRuleSource(lib, 'borrow:$sub');
     expect(await repo.deleteProfile(sub), ['节点库']);
-    final p = await (db.select(db.profiles)..where((x) => x.id.equals(lib))).getSingle();
-    expect(p.ruleSource, 'template:bypass_cn');
+    final p = await (db.select(
+      db.profiles,
+    )..where((x) => x.id.equals(lib))).getSingle();
+    expect(p.ruleSource, 'template:map');
     final r = await gen();
     expect((tryLoadYamlMap(r.yaml!)!['rules'] as List).last, 'MATCH,节点选择');
   });
@@ -201,39 +249,75 @@ void main() {
     await repo.addToLibrary([parseShareLink(mine)]);
     await repo.setRuleSource(lib, 'borrow:$sub');
     final before = (await gen()).yaml;
-    await expectLater(repo.saveLocalYaml(sub, 'not: [a valid'), throwsA(anything));
+    await expectLater(
+      repo.saveLocalYaml(sub, 'not: [a valid'),
+      throwsA(anything),
+    );
     expect((await gen()).yaml, before);
   });
 
-  test('only full local YAML can lend; every subscription keeps the map rules', () async {
-    final full = await repo.createSubscription(url: 'https://air.example/sub');
-    await repo.applySubscriptionContent(full, const FetchResult(body: localConfig));
-    final b64 = await repo.createSubscription(url: 'https://b64.example/sub');
-    await repo.applySubscriptionContent(b64, const FetchResult(body: mine));
-    await expectLater(repo.setRuleSource(lib, 'borrow:$full'), throwsStateError);
-    await expectLater(repo.setRuleSource(lib, 'borrow:$b64'), throwsStateError);
-    await expectLater(repo.setRuleSource(sub, 'borrow:$sub'), throwsStateError);
-    for (final id in [full, b64]) {
-      await expectLater(repo.setRuleSource(id, 'borrow:$sub'), throwsStateError);
-      await expectLater(repo.setRuleSource(id, 'template:bypass_cn'), throwsStateError);
-      final r = generateConfig(await repo.buildGenInput(id));
-      expect(r.errors, isEmpty, reason: '${r.errors}');
-      final y = tryLoadYamlMap(r.yaml!)!;
-      expect(groupsOf(r).keys, ['节点选择']);
-      expect(y['rules'], isNot(contains('DOMAIN-SUFFIX,netflix.com,流媒体')));
-      expect((y['rules'] as List).last, 'MATCH,节点选择');
-      final p = await (db.select(db.profiles)..where((x) => x.id.equals(id))).getSingle();
-      expect(p.ruleSource, 'template:map');
-    }
+  test(
+    'only full local YAML can lend; every subscription keeps the map rules',
+    () async {
+      final full = await repo.createSubscription(
+        url: 'https://air.example/sub',
+      );
+      await repo.applySubscriptionContent(
+        full,
+        const FetchResult(body: localConfig),
+      );
+      final b64 = await repo.createSubscription(url: 'https://b64.example/sub');
+      await repo.applySubscriptionContent(b64, const FetchResult(body: mine));
+      await expectLater(
+        repo.setRuleSource(lib, 'borrow:$full'),
+        throwsStateError,
+      );
+      await expectLater(
+        repo.setRuleSource(lib, 'borrow:$b64'),
+        throwsStateError,
+      );
+      await expectLater(
+        repo.setRuleSource(sub, 'borrow:$sub'),
+        throwsStateError,
+      );
+      for (final id in [full, b64]) {
+        await expectLater(
+          repo.setRuleSource(id, 'borrow:$sub'),
+          throwsStateError,
+        );
+        await expectLater(
+          repo.setRuleSource(id, 'template:bypass_cn'),
+          throwsStateError,
+        );
+        final r = generateConfig(await repo.buildGenInput(id));
+        expect(r.errors, isEmpty, reason: '${r.errors}');
+        final y = tryLoadYamlMap(r.yaml!)!;
+        expect(groupsOf(r).keys, ['节点选择']);
+        expect(y['rules'], isNot(contains('DOMAIN-SUFFIX,netflix.com,流媒体')));
+        expect((y['rules'] as List).last, 'MATCH,节点选择');
+        final p = await (db.select(
+          db.profiles,
+        )..where((x) => x.id.equals(id))).getSingle();
+        expect(p.ruleSource, 'template:map');
+      }
 
-    await repo.applySubscriptionContent(b64, const FetchResult(body: '$mine\n$mine2'));
-    final p = await (db.select(db.profiles)..where((x) => x.id.equals(b64))).getSingle();
-    expect(p.ruleSource, 'template:map');
-    final updated = generateConfig(await repo.buildGenInput(b64));
-    expect(updated.errors, isEmpty, reason: '${updated.errors}');
-    expect(groupsOf(updated).keys, ['节点选择']);
-    expect((tryLoadYamlMap(updated.yaml!)!['rules'] as List).last, 'MATCH,节点选择');
-  });
+      await repo.applySubscriptionContent(
+        b64,
+        const FetchResult(body: '$mine\n$mine2'),
+      );
+      final p = await (db.select(
+        db.profiles,
+      )..where((x) => x.id.equals(b64))).getSingle();
+      expect(p.ruleSource, 'template:map');
+      final updated = generateConfig(await repo.buildGenInput(b64));
+      expect(updated.errors, isEmpty, reason: '${updated.errors}');
+      expect(groupsOf(updated).keys, ['节点选择']);
+      expect(
+        (tryLoadYamlMap(updated.yaml!)!['rules'] as List).last,
+        'MATCH,节点选择',
+      );
+    },
+  );
 
   final core = File('build/core/mimox-core.exe');
   test('real mihomo accepts the borrowed config', () async {
@@ -246,8 +330,18 @@ void main() {
       File('assets/geo/$f').copySync('${dir.path}/$f');
     }
     final cfg = File('${dir.path}/config.yaml')..writeAsStringSync(r.yaml!);
-    final res = await Process.run(core.absolute.path, ['validate', '-home', dir.path, '-config', cfg.path]);
+    final res = await Process.run(core.absolute.path, [
+      'validate',
+      '-home',
+      dir.path,
+      '-config',
+      cfg.path,
+    ]);
     await dir.delete(recursive: true);
-    expect('${res.stdout}'.trim(), 'OK', reason: '${res.stdout}${res.stderr}\n${r.yaml}');
+    expect(
+      '${res.stdout}'.trim(),
+      'OK',
+      reason: '${res.stdout}${res.stderr}\n${r.yaml}',
+    );
   }, skip: core.existsSync() ? false : 'build/core/mimox-core.exe not built');
 }

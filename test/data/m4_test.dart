@@ -94,6 +94,15 @@ void main() {
     expect(await importText(jsonEncode(cfg)), ids);
   });
 
+  test('direct DNS processing preserves the generated engine payload', () async {
+    final ids = await importText(xrayLinks[0]);
+    await repo.setEngine(ids.single, 'xray');
+    final out = await applier.build(lib, managed: const ManagedSettings(mode: 'direct'));
+    expect(out.ok, isTrue, reason: '${out.layer}: ${out.error}');
+    expect(out.gen!.xrayPlugin, isNotNull);
+    expect(tryLoadYamlMap(out.gen!.yaml!)![xrayPluginKey], out.gen!.xrayPlugin);
+  });
+
   test('F-PRX-12: switching engines changes only what runs the node', () async {
     final ids = await importText('${xrayLinks[0]}\n${xrayLinks[5]}');
     expect([for (final id in ids) (await repo.node(id))!.engine], [engineAuto, engineAuto]);
@@ -239,13 +248,13 @@ void main() {
       for (final g in gen.config['proxy-groups'] as List)
         if ((g as Map)['type'] == 'select' && (g['proxies'] as List).contains('ss')) '${g['name']}',
     ].first;
-    expect(await applier.selectionsFor(lib, gen), isEmpty);
+    expect(await applier.selectionsFor(lib, gen), {'GLOBAL': sel});
     await repo.saveSelection(lib, sel, NodeRef(ids[2]));
     await repo.saveSelection(lib, 'no such group', NodeRef(ids[0]));
     final map = await applier.selectionsFor(lib, gen);
-    expect(map, {sel: 'ss'});
+    expect(map, {sel: 'ss', 'GLOBAL': sel});
     final yaml = withSelections(gen.yaml!, map);
-    expect(tryLoadYamlMap(yaml)![selectKey], {sel: 'ss'});
+    expect(tryLoadYamlMap(yaml)![selectKey], {sel: 'ss', 'GLOBAL': sel});
     if (hasCore) expect(await TestCore().validate(yaml), isNull);
     // Overrides cannot inject their own choices: the key is managed.
     expect(managedKeys, contains(selectKey));

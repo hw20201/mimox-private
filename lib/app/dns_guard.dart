@@ -281,30 +281,27 @@ DnsRemediationPlan planDnsRemediation({
   }
 
   // Advisory when automatic remediation cannot fix the node:
-  DnsAdvisory? advisory;
+  DnsAdvisoryKind? advisoryKind;
   if (!overseasReachable && (isTunnelVpn || isCommercial)) {
-    advisory = DnsAdvisory(
-      kind: DnsAdvisoryKind.needsChainedProxy,
-      nodeId: node.id,
-      nodeName: nodeName,
-      protocol: proto,
-      host: host,
-      hasFrontCandidates: hasFrontCandidates,
-    );
+    advisoryKind = DnsAdvisoryKind.needsChainedProxy;
   } else if (overseasReachable &&
       usingCustomCnDoh &&
       hasOverseasIps &&
       hasCnIps &&
       cnDisagreesOverseas) {
-    advisory = DnsAdvisory(
-      kind: DnsAdvisoryKind.customDnsPoisoned,
-      nodeId: node.id,
-      nodeName: nodeName,
-      protocol: proto,
-      host: host,
-      hasFrontCandidates: hasFrontCandidates,
-    );
+    advisoryKind = DnsAdvisoryKind.customDnsPoisoned;
   }
+
+  final advisory = advisoryKind == null
+      ? null
+      : DnsAdvisory(
+          kind: advisoryKind,
+          nodeId: node.id,
+          nodeName: nodeName,
+          protocol: proto,
+          host: host,
+          hasFrontCandidates: hasFrontCandidates,
+        );
 
   return DnsRemediationPlan(trialPresets: trials, advisory: advisory);
 }

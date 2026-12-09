@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:prism_ui/prism_ui.dart' as prism;
+import 'package:mimox/ui/capsule/popup.dart' as capsule;
 import 'package:mimox/l10n/l10n.dart';
 import 'package:mimox/ui/import_page.dart';
 import 'package:mimox/ui/prism_bridge.dart';
@@ -74,7 +74,7 @@ void main() {
       await t.tap(find.byIcon(Icons.add_rounded));
       await t.pumpAndSettle();
       final scrollable = find.descendant(
-        of: find.byType(prism.PopupMenu),
+        of: find.byType(capsule.PopupMenu),
         matching: find.byType(Scrollable),
       );
       final viewport = t.getRect(scrollable);
@@ -88,7 +88,7 @@ void main() {
       await t.tap(find.text(tr('填写节点参数')));
       await t.pumpAndSettle();
       expect(selected, [ImportStart.form]);
-      expect(find.byType(prism.PopupMenu), findsNothing);
+      expect(find.byType(capsule.PopupMenu), findsNothing);
       expect(find.byIcon(Icons.add_rounded).hitTestable(), findsOneWidget);
       expect(t.takeException(), isNull);
     });
@@ -100,7 +100,7 @@ void main() {
       t.getCenter(find.byIcon(Icons.add_rounded)),
     );
     await t.pump();
-    final openedOnDown = find.byType(prism.PopupMenu).evaluate().length;
+    final openedOnDown = find.byType(capsule.PopupMenu).evaluate().length;
     await gesture.up();
     await t.pumpAndSettle();
     expect(openedOnDown, 1);
@@ -115,7 +115,7 @@ void main() {
     await t.pumpAndSettle();
     final scroll = t.state<ScrollableState>(
       find.descendant(
-        of: find.byType(prism.PopupMenu),
+        of: find.byType(capsule.PopupMenu),
         matching: find.byType(Scrollable),
       ),
     );
@@ -134,7 +134,7 @@ void main() {
     expect(selected, isEmpty);
     await t.pumpAndSettle();
     expect(selected, [ImportStart.clipboard]);
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     expect(find.byIcon(Icons.add_rounded).hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
   });
@@ -151,7 +151,7 @@ void main() {
     await gesture.up();
     await t.pumpAndSettle();
     expect(selected, [ImportStart.file]);
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     expect(t.takeException(), isNull);
   });
 
@@ -163,14 +163,14 @@ void main() {
     await t.pumpAndSettle();
     await t.tapAt(const Offset(12, 60));
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     expect(find.byIcon(Icons.add_rounded).hitTestable(), findsOneWidget);
     await t.tap(find.byIcon(Icons.add_rounded));
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsOneWidget);
+    expect(find.byType(capsule.PopupMenu), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     expect(find.byIcon(Icons.add_rounded).hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
   });
@@ -182,11 +182,11 @@ void main() {
     await t.pump(const Duration(milliseconds: 120));
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     expect(find.byIcon(Icons.add_rounded).hitTestable(), findsOneWidget);
     await t.tap(find.byIcon(Icons.add_rounded));
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsOneWidget);
+    expect(find.byType(capsule.PopupMenu), findsOneWidget);
     expect(t.takeException(), isNull);
   });
 
@@ -196,12 +196,12 @@ void main() {
       t.getCenter(find.byIcon(Icons.add_rounded)),
     );
     await t.pump();
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     await gesture.up();
     await t.pumpAndSettle();
     await t.tap(find.byIcon(Icons.add_rounded));
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsNothing);
+    expect(find.byType(capsule.PopupMenu), findsNothing);
     expect(t.takeException(), isNull);
   });
 
@@ -217,7 +217,7 @@ void main() {
       await t.tap(find.byIcon(Icons.add_rounded));
       await t.pumpAndSettle();
       final scrollable = find.descendant(
-        of: find.byType(prism.PopupMenu),
+        of: find.byType(capsule.PopupMenu),
         matching: find.byType(Scrollable),
       );
       final viewport = t.getRect(scrollable);
@@ -254,8 +254,8 @@ void main() {
     await t.sendKeyEvent(LogicalKeyboardKey.tab);
     await t.sendKeyEvent(LogicalKeyboardKey.enter);
     await t.pumpAndSettle();
-    expect(find.byType(prism.PopupMenu), findsOneWidget);
-    final menu = t.widget<prism.PopupMenu>(find.byType(prism.PopupMenu));
+    expect(find.byType(capsule.PopupMenu), findsOneWidget);
+    final menu = t.widget<capsule.PopupMenu>(find.byType(capsule.PopupMenu));
     expect(menu.items, hasLength(4));
     final manual = find.text(tr('手动输入'));
     expect(manual, findsOneWidget);

@@ -100,7 +100,7 @@
 - PR 说明列出用户行为、状态／数据所有者、变更前后结果、测试命令与平台、未覆盖项以及回退方式。截图只用于承载确有差异的交互。跨层调整说明旧路径何时退出；数据库、协议、权限和签名变化逐项列兼容影响。
 - 涉及公共契约、部署权限、数据格式或所有权变化时，在同一 PR 更正文档、样例及契约测试；重要取舍记录触发条件、选项、决定、代价及重开条件。任务交接只引用已提交的文件、测试和提交号。提交描述说明一个可评审的意图。
 - 版本发布核对 `pubspec.yaml`、`lib/app/version.dart`、Git 标签、Go 服务构建版本、Android versionCode／ABI 和更新资产映射。记录用于构建的 Flutter、Go、JDK、NDK、工具链及核心依赖版本。通过候选制品的安装、原位升级、服务版本协商与回退冒烟，记录实际文件名、摘要和签名身份。
-- 仓库的 Android release 配置在本次审计基线显式使用 debug signing。正式发布前先核实线上签名身份及设备原位升级路径，配置受控签名与独立验证。现有用户的签名连续性必须作为迁移设计的一部分。Windows 安装器和外部驱动分别记录验证结果。
+- Android 当前通过 [Gradle 签名配置](../../android/app/build.gradle.kts) 读取本机、不入库的 `android/key.properties`：存在时使用指定 release 密钥，否则回退到 debug 签名。[APK 工作流](../../.github/workflows/android-release.yml) 从仓库 Secrets 注入签名材料。`--release` 或工作流名称不能证明实际签名正确，分发前仍须核对 APK 签名与设备原位升级路径。Windows 安装器和外部驱动分别记录验证结果。
 - 上线前准备独立退回 UI、宿主、特权服务及数据格式的方案。功能开关切换期间每项资源保持单个写入者。发生误路由、资料丢失或退出后残留接管时，停止受影响能力的放量，依据脱敏回执复核后再恢复。
 
 ## 9. 验证命令与自动化边界
@@ -115,8 +115,8 @@
 | Go，`core/` | `gofmt -l <changed-file.go>`、`go test -count=1 ./wgcore ./wgbridge`；Windows 加 `go test -count=1 ./proxifier` | 结合变更跑对应包；检查 gofmt 输出应为空。涉及竞态时在支持的 OS／CGO 环境增加 `go test -race` 与具体包名。 |
 | Windows，仓库根 | `pwsh -File core/build_desktop.ps1`、`pwsh -File plugins/xray/build.ps1 -Windows`、`flutter build windows --release` | 先准备桌面 core、受限服务和 Xray；Flutter Windows 构建需要 VS C++ 桌面工具链。安装器在此后执行 `pwsh -File tools/build_installer.ps1`。 |
 | Xray 实机库测试，`core/` | `go test -count=1 -v ./engine -run TestXrayAcceptance` | 提供 `build/core/xray.exe` 或正确配置 `XRAY_BIN`，核对预期子测试实际运行。本地回环验收与 OS 接管验收分别记录。 |
-| Android，Windows 构建机，仓库根 | `pwsh -File core/build_android.ps1 -NdkDir <NDK目录>`、`pwsh -File plugins/xray/build.ps1 -Android -NdkDir <NDK目录>`、`flutter build apk --release --split-per-abi` | 当前 PS 脚本使用 Windows NDK 主机工具链。按 Android Gradle 文件的 NDK 版本选择目录，校验 APK 内含目标 ABI 的 core 与 Xray。正式分发另行验证签名。 |
-| Kotlin，`android/` | Linux 入口 `./gradlew :app:compileDebugKotlin --no-daemon`，Windows 有 wrapper 时运行 `.\gradlew.bat :app:compileDebugKotlin --no-daemon` | CI 配置了 Linux 命令。当前基线只跟踪 wrapper properties，启动脚本和 wrapper JAR 需在构建环境实际就绪；应在干净检出验证，缺失时记录构建前置缺口。 |
+| Android（Concord），仓库根 | `test -f android/app/src/main/jniLibs/arm64-v8a/libconcord.so`、`flutter pub get`、`flutter build apk --release --target-platform android-arm64` | [APK 工作流](../../.github/workflows/android-release.yml) 使用 Flutter 3.50.1、JDK 17、NDK 27.0.12077973；[CMake 配置](../../android/app/src/main/cpp/CMakeLists.txt) 编译 JNI 桥，Concord 本体由目标 ABI 的预编译库提供。x86_64 改用对应路径与 `android-x64`。当前未提供 armeabi-v7a 核心，不再以旧 Go / Xray Android 构建或全 ABI 命令作为当前 APK 入口。构建后核对核心、共享 C++ 运行库、ABI 与实际签名。 |
+| Kotlin，先仓库根再 `android/` | 先 `flutter pub get`、`flutter build apk --debug --config-only`，再在 `android/` 执行 `./gradlew :app:compileDebugKotlin --no-daemon` | [普通 CI](../../.github/workflows/ci.yml) 先用 Flutter 生成本机配置和被忽略的 wrapper 文件，再编译 Kotlin。Windows 使用生成的 `gradlew.bat`。Kotlin 编译不等于已打包目标 ABI 核心，也不代替 JNI 加载与 VPN 运行验证。 |
 
 **需要建设的自动化。** 按增量 PR 建立跨包导入规则、协议与快照双端夹具检查、旧数据库／归档迁移矩阵、仓库 Go 包覆盖清单、真实二进制验收零跳过检查、Android 可复现 wrapper 与生产签名验证、Windows VM／Android 设备级接管和恢复作业。每项先提交可复现命令、覆盖平台与失败示例，再配置为相应变更或发布的必需检查。在这些作业建立前，采用表中的等效人工或本地证据并注明缺项。
 

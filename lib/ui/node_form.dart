@@ -13,6 +13,7 @@ import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 
 /// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
@@ -29,6 +30,7 @@ class _F {
     this.choices = const [],
     this.when,
     this.required = false,
+    this.defaultValue,
   });
   final String path;
   final String label;
@@ -38,6 +40,7 @@ class _F {
   final List<String> choices;
   final bool Function(ProxyMap)? when;
   final bool required;
+  final Object? defaultValue;
 }
 
 const nodeTypes = [
@@ -52,6 +55,7 @@ const nodeTypes = [
   'http',
   'wireguard',
   'openvpn',
+  'nowhere',
 ];
 const _streamTypes = {'vless', 'vmess', 'trojan'};
 const _sniTypes = {'trojan', 'hysteria2', 'tuic', 'anytls'};
@@ -205,6 +209,95 @@ List<_F> get _schema => <_F>[
     _K.secret,
     tr('基础'),
     types: {'trojan', 'ss', 'hysteria2', 'tuic', 'anytls', 'socks5', 'http', 'openvpn'},
+  ),
+  _F(
+    'password',
+    tr('密码（32 位小写十六进制）'),
+    _K.secret,
+    tr('基础'),
+    types: {'nowhere'},
+    required: true,
+  ),
+  _F(
+    'network',
+    tr('承载网络'),
+    _K.choice,
+    tr('基础'),
+    types: {'nowhere'},
+    choices: ['tcp', 'udp'],
+    defaultValue: 'tcp',
+  ),
+  _F(
+    'morph',
+    tr('启用 Morph'),
+    _K.bool,
+    tr('基础'),
+    types: {'nowhere'},
+    defaultValue: true,
+  ),
+  _F(
+    'grade',
+    tr('Morph 等级'),
+    _K.choice,
+    tr('基础'),
+    types: {'nowhere'},
+    choices: ['full', 'core'],
+    defaultValue: 'full',
+  ),
+  _F(
+    'cipher',
+    tr('加密方式'),
+    _K.choice,
+    tr('基础'),
+    types: {'nowhere'},
+    choices: ['chacha', 'aes'],
+    defaultValue: 'chacha',
+  ),
+  _F(
+    'udp',
+    tr('允许 UDP'),
+    _K.bool,
+    tr('基础'),
+    types: {'nowhere'},
+    defaultValue: false,
+  ),
+  _F('sni', 'SNI', _K.text, tr('高级'), types: {'nowhere'}),
+  _F(
+    'pin',
+    tr('证书 pin（64 位小写十六进制）'),
+    _K.text,
+    tr('高级'),
+    types: {'nowhere'},
+  ),
+  _F(
+    'tcp-prelude',
+    tr('TCP 前导'),
+    _K.choice,
+    tr('高级'),
+    types: {'nowhere'},
+    choices: ['', 'fade', 'full8', 'low7'],
+  ),
+  _F(
+    'udp-prelude',
+    tr('UDP 前导'),
+    _K.choice,
+    tr('高级'),
+    types: {'nowhere'},
+    choices: ['', 'fade', 'full8', 'low7'],
+  ),
+  _F(
+    'handshake-timeout',
+    tr('握手超时（毫秒）'),
+    _K.int,
+    tr('高级'),
+    types: {'nowhere'},
+  ),
+  _F(
+    'setup-timeout',
+    tr('建立连接超时（毫秒）'),
+    _K.int,
+    tr('高级'),
+    types: {'nowhere'},
   ),
   _F(
     'cipher',
@@ -616,7 +709,13 @@ List<_F> get _schema => <_F>[
     when: (m) => _echAllowed(m) && _get(m, 'ech-opts.enable') == true,
   ),
   // advanced: real chained proxy (`dialer-proxy` referencing any existing encrypted node or group)
-  _F('dialer-proxy', tr('链式代理（前置节点 / 策略组）'), _K.text, tr('高级')),
+  _F(
+    'dialer-proxy',
+    tr('链式代理（前置节点 / 策略组）'),
+    _K.text,
+    tr('高级'),
+    when: (m) => m['type'] != 'nowhere',
+  ),
   _F(
     'ip-version',
     tr('IP 版本'),
@@ -690,7 +789,6 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
 
   String? _error;
   bool _loaded = false;
-  bool _addToLibrary = false;
   bool _saving = false;
   ({List<String> groups, List<String> nodes}) _chainTargets = (
     groups: const [],
@@ -863,7 +961,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       }
       final s = ref.read(appStateProvider);
       if (widget.nodeId == null) {
-        await s.createNode(m, addToLibrary: _addToLibrary);
+        await s.createNode(m, addToLibrary: true);
       } else {
         await s.editNodes(() => s.repo.saveNodeSpec(widget.nodeId!, m));
       }
@@ -876,7 +974,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
   }
 
   Widget _field(_F f) {
-    final v = _get(_m, f.path);
+    final v = _get(_m, f.path) ?? f.defaultValue;
     void set(Object? x) => setState(() {
           _set(_m, f.path, x);
           pruneInconsistentNodeFields(_m);
@@ -886,7 +984,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
         return PrismSwitchTile(
           title: Text(f.label),
           value: v == true,
-          onChanged: (x) => set(x ? true : null),
+          onChanged: (x) => set(_m['type'] == 'nowhere' ? x : (x ? true : null)),
         );
       case _K.choice:
         final choices = {...f.choices, if (v is String) v}.toList();
@@ -988,9 +1086,12 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
   @override
   Widget build(BuildContext context) {
     if (!_loaded) {
-      return Scaffold(
+      return MimoPageScaffold(
         appBar: mimoBar(context, ''),
-        body: const Center(child: prism.ActivityIndicator()),
+        body: Builder(builder: (context) => Padding(
+          padding: MimoPageInsets.padding(context),
+          child: const Center(child: prism.ActivityIndicator()),
+        )),
       );
     }
     final type = _m['type'] as String? ?? '';
@@ -1005,7 +1106,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
     for (final f in fields) {
       (sections[f.section] ??= []).add(f);
     }
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, widget.nodeId == null ? tr('新建节点') : tr('编辑节点'),
         actions: [
           Padding(
@@ -1057,7 +1158,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                   decoration: InputDecoration(labelText: tr('协议')),
                   items: [
                     for (final t in nodeTypes)
-                      DropdownMenuItem(value: t, child: Text(t)),
+                      DropdownMenuItem(
+                        value: t,
+                        child: Text(t == 'nowhere' ? 'Nowhere' : t),
+                      ),
                   ],
                   onChanged: (t) => setState(
                     () => _m = {
@@ -1068,6 +1172,12 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                       'udp': true,
                       if (t == 'ss') 'cipher': 'aes-256-gcm',
                       if (t == 'vmess') ...{'cipher': 'auto', 'alterId': 0},
+                      if (t == 'nowhere') ...{
+                        'network': 'tcp',
+                        'morph': true,
+                        'grade': 'full',
+                        'cipher': 'chacha',
+                      },
                       if (t == 'openvpn') ...{
                         'port': 1194,
                         'proto': 'udp',
@@ -1088,16 +1198,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                   title: Text(e.key),
                   children: e.value.map(_field).toList(),
                 ),
-            if (widget.nodeId == null)
-              PrismSwitchTile(
-                value: _addToLibrary,
-                title: Text(tr('同时加入节点库')),
-                subtitle: Text(tr('不开就只保存为自建节点')),
-                onChanged: (v) => setState(() => _addToLibrary = v),
-              ),
           ],
         ],
       ),
+      bottomBlur: true,
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),

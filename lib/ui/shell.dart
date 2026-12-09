@@ -32,6 +32,7 @@ import 'dashboard_page.dart';
 import 'earth/earth_page.dart';
 import 'logs_page.dart';
 import 'profiles_page.dart';
+import 'page_chrome.dart';
 import 'rules_page.dart';
 import 'settings_page.dart';
 import 'theme.dart';
@@ -324,28 +325,25 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     Widget pageFor(_Dest x) {
       Widget p = x.build();
       if (x.header) {
-        p = Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            PageHeader(
-              x.label,
-              padding: EdgeInsets.fromLTRB(
-                wide ? 28 : 20,
-                wide ? 22 : 12,
-                16,
-                4,
-              ),
+        p = MimoPageChrome(
+          header: PageHeader(
+            x.label,
+            padding: EdgeInsets.fromLTRB(
+              wide ? 28 : 20,
+              wide ? 22 : 12,
+              16,
+              4,
             ),
-            Expanded(child: p),
-          ],
+          ),
+          child: p,
         );
       }
       final imm = x.id == 'home' && earth;
+      final safeTop = !imm && !x.header && x.id != 'profiles';
       p = wide || rail
-          // The globe runs under the status bar / title bar in every layout
-          // (it insets its own panels).
-          ? SafeArea(left: false, top: !imm, child: p)
-          : SafeArea(top: !imm, bottom: false, child: p);
+          // The globe and floating headers own their top clearance.
+          ? SafeArea(left: false, top: safeTop, child: p)
+          : SafeArea(top: safeTop, bottom: false, child: p);
       return imm ? Theme(data: buildMimoTheme(Brightness.dark, space: true), child: p) : p;
     }
 
@@ -445,11 +443,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
 // ---------------------------------------------------------------- tab switching
 
-/// The tab pages. A page stays alive once visited (scroll position, the
-/// loaded globe), hidden ones are offstage with tickers paused. Switching
-/// is a fade-through along the x axis: the old page drifts away and fades
-/// out quickly, then the new one glides in from the side you moved to — the
-/// two never show at full strength together, so nothing ghosts.
+/// The tab pages stay alive once visited; hidden pages pause their tickers.
+/// Crossfade without an empty frame, preserving the current pose if another
+/// tab is selected before the previous transition finishes.
+typedef _TabPose = ({double opacity, Offset offset});
+
 class _TabStack extends StatefulWidget {
   const _TabStack({
     required this.current,
@@ -483,7 +481,19 @@ class _TabStackState extends State<_TabStack>
     value: 1,
   );
   late final _visited = <String>{widget.current};
-  String? _prev;
+  static const _visible = (opacity: 1.0, offset: Offset.zero);
+  late var _from = <String, _TabPose>{widget.current: _visible};
+  late var _to = <String, _TabPose>{widget.current: _visible};
+
+  _TabPose _pose(String id) {
+    final from = _from[id]!;
+    final to = _to[id]!;
+    final t = Curves.easeOutCubic.transform(_ctl.value);
+    return (
+      opacity: from.opacity + (to.opacity - from.opacity) * t,
+      offset: Offset.lerp(from.offset, to.offset, t)!,
+    );
+  }
 
   @override
   void didUpdateWidget(_TabStack old) {
@@ -492,11 +502,27 @@ class _TabStackState extends State<_TabStack>
       _visited
         ..clear()
         ..add(widget.current);
-      _prev = null;
+      _from = {widget.current: _visible};
+      _to = {widget.current: _visible};
       _ctl.value = 1;
     } else if (old.current != widget.current) {
+      final poses = {for (final id in _visited) id: _pose(id)};
+      final shift = widget.vertical
+          ? Offset(0, _shiftY * widget.dir)
+          : Offset(_shift * widget.dir, 0);
       _visited.add(widget.current);
-      _prev = old.current;
+      _from = {
+        for (final id in _visited)
+          id: (poses[id]?.opacity ?? 0) > 0
+              ? poses[id]!
+              : (opacity: 0.0, offset: shift),
+      };
+      _to = {
+        for (final id in _visited)
+          id: id == widget.current
+              ? _visible
+              : (opacity: 0.0, offset: -shift * 0.6),
+      };
       _ctl.forward(from: 0);
     }
   }
@@ -518,53 +544,26 @@ class _TabStackState extends State<_TabStack>
     };
     return AnimatedBuilder(
       animation: _ctl,
-      builder: (context, _) {
-        final t = _ctl.value;
-        final animating = _ctl.isAnimating && _prev != null;
-        // Old page: gone in the first third, drifting away. New page: only
-        // then, over the rest, decelerating into place — never both at once.
-        final outT = Curves.easeInCubic.transform((t / 0.33).clamp(0.0, 1.0));
-        final inT = Curves.easeOutCubic.transform(
-          ((t - 0.33) / 0.67).clamp(0.0, 1.0),
-        );
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            for (final e in pages.entries)
-              KeyedSubtree(
-                key: ValueKey(e.key),
-                child: _layer(
-                  e.value,
-                  current: e.key == widget.current,
-                  leaving: animating && e.key == _prev,
-                  opacity: e.key == widget.current
-                      ? (animating ? inT : 1)
-                      : 1 - outT,
-                  shift: e.key == widget.current
-                      ? (animating ? (1 - inT) * (widget.vertical ? _shiftY : _shift) * widget.dir : 0)
-                      : -outT * (widget.vertical ? _shiftY : _shift) * 0.6 * widget.dir,
-                  vertical: widget.vertical,
-                  scale: e.key == widget.current && animating
-                      ? 0.97 + 0.03 * inT
-                      : 1,
-                ),
+      builder: (context, _) => Stack(
+        fit: StackFit.expand,
+        children: [
+          for (final e in pages.entries)
+            KeyedSubtree(
+              key: ValueKey(e.key),
+              child: _layer(
+                e.value,
+                current: e.key == widget.current,
+                pose: _pose(e.key),
               ),
-          ],
-        );
-      },
+            ),
+        ],
+      ),
     );
   }
 
-  Widget _layer(
-    Widget page, {
-    required bool current,
-    required bool leaving,
-    required double opacity,
-    required double shift,
-    bool vertical = false,
-    double scale = 1,
-  }) {
-    final shown = current || leaving;
+  Widget _layer(Widget page, {required bool current, required _TabPose pose}) {
+    final shown = current || pose.opacity > 0;
+    final scale = 0.97 + 0.03 * pose.opacity;
     return Offstage(
       offstage: !shown,
       child: TickerMode(
@@ -572,11 +571,14 @@ class _TabStackState extends State<_TabStack>
         child: IgnorePointer(
           ignoring: !current,
           child: Opacity(
-            opacity: shown ? opacity.clamp(0.0, 1.0) : 0,
+            opacity: shown ? pose.opacity.clamp(0.0, 1.0) : 0,
             child: Transform(
               alignment: Alignment.center,
-              transform: Matrix4.translationValues(vertical ? 0 : shift, vertical ? shift : 0, 0)
-                ..scaleByDouble(scale, scale, 1, 1),
+              transform: Matrix4.translationValues(
+                pose.offset.dx,
+                pose.offset.dy,
+                0,
+              )..scaleByDouble(scale, scale, 1, 1),
               child: RepaintBoundary(child: page),
             ),
           ),

@@ -60,6 +60,18 @@ class AppSettings extends ChangeNotifier {
   // ---- run (F-RUN-2, F-SET-1)
   String get runMode => _get('run.mode', 'rule');
   set runMode(String v) => _set('run.mode', v);
+
+  /// Mode changes are serialized with the corresponding runtime apply.
+  Future<void> setRunMode(String mode) async {
+    if (!const {'rule', 'global', 'direct'}.contains(mode)) {
+      throw ArgumentError.value(mode, 'mode', 'Unsupported run mode');
+    }
+    if (!await _p.setString('run.mode', mode)) {
+      throw StateError('Could not save run mode');
+    }
+    notifyListeners();
+  }
+
   // Desktop avoids 7890, which other Clash clients on the same PC usually hold.
   int get mixedPort => _get('net.mixedPort', Platform.isWindows ? 7897 : 7890);
   set mixedPort(int v) => _set('net.mixedPort', v);

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
@@ -350,7 +351,7 @@ class _PowerOrbState extends State<PowerOrb>
                         ),
                       ),
                     ),
-                  core,
+                  Positioned.fill(child: core),
                 ],
               ),
             ),
@@ -683,7 +684,7 @@ class NodeTags extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           IpTag(nodeIpFamily(node)),
-          EngineTag(xray: runsOnXray(node)),
+          EngineTag(xray: defaultTargetPlatform != TargetPlatform.android && runsOnXray(node)),
         ],
       ),
     );

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
+import 'capsule/popup.dart' as capsule;
 import 'prism_bridge.dart';
 
 /// An icon button that opens a prism menu, the iOS counterpart of the
@@ -30,14 +31,11 @@ class PrismMenuButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PrismBridge(
-      child: prism.PopupAnchor(
-        targetBuilder: (open) => prism.IconButton(
-          icon: icon,
-          onPressed: open,
-          tooltip: tooltip,
-        ),
+      child: capsule.PopupAnchor(
+        targetBuilder: (open) =>
+            prism.IconButton(icon: icon, onPressed: open, tooltip: tooltip),
         popupBuilder: (context) =>
-            prism.PopupMenu(items: items(), maxVisibleItems: maxVisibleItems),
+            capsule.PopupMenu(items: items(), maxVisibleItems: maxVisibleItems),
       ),
     );
   }
@@ -49,13 +47,12 @@ List<prism.PopupMenuItem> choiceItems<T>({
   required Iterable<(T, String)> options,
   required T? value,
   required ValueChanged<T> onSelected,
-}) =>
-    [
-      for (final (v, label) in options)
-        prism.PopupMenuItem(
-          label: label,
-          checked: value == v,
-          keepsOpen: false,
-          onPressed: () => onSelected(v),
-        ),
-    ];
+}) => [
+  for (final (v, label) in options)
+    prism.PopupMenuItem(
+      label: label,
+      checked: value == v,
+      keepsOpen: false,
+      onPressed: () => onSelected(v),
+    ),
+];

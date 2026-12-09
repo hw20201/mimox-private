@@ -8,6 +8,7 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_menu.dart';
@@ -110,7 +111,7 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
     final rows = _rows;
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('「{0}」的加入节点', [widget.profile.name])),
       // Kept Material: prism_ui has no floating action button.
       floatingActionButton: FloatingActionButton.extended(
@@ -118,13 +119,16 @@ class _CompositionPageState extends ConsumerState<CompositionPage> {
         icon: const Icon(Icons.add),
         label: Text(tr('从其他来源加入')),
       ),
-      body: rows == null
-          ? const Center(child: prism.ActivityIndicator())
-          : rows.isEmpty
-          ? Empty(
-              Icons.call_merge,
-              tr('可以把节点库或其他订阅里的节点加入这个配置的策略组。\n它们仍然跟随各自的来源更新。'),
-            )
+      body: rows == null || rows.isEmpty
+          ? Builder(builder: (context) => Padding(
+              padding: MimoPageInsets.padding(context),
+              child: rows == null
+                  ? const Center(child: prism.ActivityIndicator())
+                  : Empty(
+                      Icons.call_merge,
+                      tr('可以把节点库或其他订阅里的节点加入这个配置的策略组。\n它们仍然跟随各自的来源更新。'),
+                    ),
+            ))
           : AdaptiveListView(
               padding: const EdgeInsets.only(bottom: 88),
               children: [
@@ -202,7 +206,7 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
   Widget build(BuildContext context) {
     final q = _q.toLowerCase();
     final sources = _sources;
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('选择节点'),
         actions: [
           prism.TextButton(
@@ -213,7 +217,9 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
           ),
         ],
       ),
-      body: sources == null
+      body: Builder(builder: (context) => Padding(
+        padding: MimoPageInsets.padding(context),
+        child: sources == null
           ? const Center(child: prism.ActivityIndicator())
           : Column(
               children: [
@@ -225,7 +231,8 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
                   ),
                 ),
                 Expanded(
-                  child: ListView(
+                  child: MimoScrollEdges(bottom: false, child: ListView(
+                    padding: EdgeInsets.zero,
                     children: [
                       for (final (p, nodes) in sources)
                         if (nodes.isNotEmpty) ...[
@@ -254,10 +261,11 @@ class _NodePickerState extends ConsumerState<_NodePicker> {
                               ),
                         ],
                     ],
-                  ),
+                  )),
                 ),
               ],
             ),
+      )),
     );
   }
 }

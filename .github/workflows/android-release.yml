@@ -4,7 +4,7 @@ on:
   # A branch push builds the APK too: workflow_dispatch only appears for
   # workflows on the default branch.
   push:
-    branches: ['feat/**']
+    branches: ["feat/**"]
   workflow_dispatch:
     inputs:
       abi:
@@ -28,21 +28,13 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.50.1'
+          flutter-version: "3.50.1"
           channel: stable
           cache: true
-
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: core/go.mod
-          cache: true
-          cache-dependency-path: |
-            core/go.sum
-            plugins/xray/go.sum
 
       # The runner already ships the Android SDK; only the pinned NDK may
       # be missing.
@@ -61,42 +53,39 @@ jobs:
       - name: Flutter dependencies
         run: flutter pub get
 
-      - name: Build native core and Xray plugin
+      # The app runs the Concord core (Rust) only. libconcord.so is a
+      # prebuilt library committed in android/app/src/main/jniLibs/<abi>/;
+      # the Gradle build packages it, and the JNI shim (libconcord_host.so)
+      # is compiled from src/main/cpp during the Flutter build.
+      # The old Go cores (libmimox_core.so from core/mihomo, libxray.so
+      # from plugins/xray) are no longer used by the app and are not
+      # built here. Fail loudly if the prebuilt core is missing so CI
+      # never ships a core-less APK.
+      - name: Verify prebuilt Concord core
         env:
           ABI: ${{ inputs.abi || 'arm64-v8a' }}
         run: |
           set -euo pipefail
-          NDK_BIN="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          OUT="android/app/src/main/jniLibs/$ABI"
-          mkdir -p "$OUT"
-          case "$ABI" in
-            arm64-v8a)   GOARCH=arm64; CLANG=aarch64-linux-android26-clang ;;
-            armeabi-v7a) GOARCH=arm;   CLANG=armv7a-linux-androideabi26-clang; export GOARM=7 ;;
-            x86_64)      GOARCH=amd64; CLANG=x86_64-linux-android26-clang ;;
-          esac
-          export CGO_ENABLED=1 GOOS=android GOARCH CC="$NDK_BIN/$CLANG"
-          # mihomo embedded as an Android app library (same tags as core/build_android.ps1).
-          MIHOMO_VERSION=$(cd core && go list -m -f '{{.Version}}' github.com/metacubex/mihomo)
-          (cd core && go build -tags 'cmfa,with_gvisor,no_tailscale,no_easytier,no_zerotier,no_fake_tcp' \
-            -trimpath -buildmode=c-shared \
-            -ldflags "-s -w -buildid= -X github.com/metacubex/mihomo/constant.Version=$MIHOMO_VERSION" \
-            -o "../$OUT/libmimox_core.so" ./android)
-          rm -f "$OUT/libmimox_core.h"
-          # Xray-core as a standalone executable shipped as libxray.so.
-          (cd plugins/xray && go build -trimpath -ldflags "-s -w -buildid=" \
-            -o "../../$OUT/libxray.so" github.com/xtls/xray-core/main)
-          ls -l "$OUT"
+          CORE="android/app/src/main/jniLibs/$ABI/libconcord.so"
+          if [ ! -f "$CORE" ]; then
+            echo "Missing prebuilt Concord core: $CORE"
+            echo "The app needs libconcord.so for $ABI in jniLibs; commit it before building."
+            ls -R android/app/src/main/jniLibs || true
+            exit 1
+          fi
+          ls -l "$CORE"
+          sha256sum "$CORE"
 
       - name: Release signing
         run: |
           set -euo pipefail
           echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/mimox-release.jks
-          cat > android/key.properties <<'EOF'
+          cat > android/key.properties <<KEYEOF
           storePassword=${{ secrets.ANDROID_STORE_PASSWORD }}
           keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
           keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
           storeFile=mimox-release.jks
-          EOF
+          KEYEOF
 
       - name: Build APK
         env:

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'theme.dart';
+import 'glass_style.dart';
 
 /// The prism scheme for the current page, built from the same tokens as the
 /// Material one instead of a seed colour.
@@ -12,19 +13,27 @@ prism.ColorScheme prismSchemeOf(BuildContext context) {
   final base = Theme.of(context).colorScheme;
   return prism.ColorScheme(
     brightness: m.dark ? Brightness.dark : Brightness.light,
-    primary: base.primary,
+    primary: glassAccent(base.primary, base.brightness),
     onPrimary: base.onPrimary,
     primaryContainer: base.primaryContainer,
     onPrimaryContainer: base.onPrimaryContainer,
-    secondary: base.secondary,
+    secondary: glassAccent(base.secondary, base.brightness),
     onSecondary: base.onSecondary,
     secondaryContainer: base.secondaryContainer,
     onSecondaryContainer: base.onSecondaryContainer,
     error: m.bad,
     onError: Colors.white,
     surface: m.panel,
-    onSurface: base.onSurface,
-    onSurfaceVariant: m.muted,
+    onSurface: Color.lerp(
+      base.onSurface,
+      m.dark ? const Color(0xFFDAD1CB) : const Color(0xFF322E33),
+      0.35,
+    )!,
+    onSurfaceVariant: Color.lerp(
+      m.muted,
+      m.dark ? const Color(0xFFA49B96) : const Color(0xFF6D6468),
+      0.45,
+    )!,
     surfaceContainerLowest: base.surfaceContainerLowest,
     surfaceContainerLow: m.panel,
     surfaceContainer: m.panel,

@@ -15,6 +15,7 @@ import 'theme.dart';
 import 'card_panel.dart';
 import 'widgets.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 
@@ -174,18 +175,24 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
           for (final i in l)
             if (q.isEmpty || i.p.name.toLowerCase().contains(q) || i.sub.toLowerCase().contains(q)) i,
         ];
-    Widget list(List<_Item>? items, {String? empty}) {
+    Widget list(List<_Item>? items, {String? empty, bool headerInset = true}) {
+      Widget status(Widget child) => headerInset
+          ? Builder(builder: (context) => Padding(
+              padding: MimoPageInsets.padding(context), child: child))
+          : child;
       if (items == null) {
-        return _error != null
+        return status(_error != null
             ? Center(child: Text(_error!, style: TextStyle(color: m.muted)))
-            : const Center(child: prism.ActivityIndicator());
+            : const Center(child: prism.ActivityIndicator()));
       }
       final shown = filter(items);
-      if (shown.isEmpty) return Center(child: Text(empty ?? tr('没有找到'), style: TextStyle(color: m.muted)));
+      if (shown.isEmpty) return status(Center(child: Text(empty ?? tr('没有找到'), style: TextStyle(color: m.muted))));
       return LayoutBuilder(builder: (context, c) {
         final cols = (c.maxWidth / 360).floor().clamp(1, 4);
         return GridView.builder(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 96),
+          padding: headerInset
+              ? MimoPageInsets.padding(context, const EdgeInsets.fromLTRB(12, 4, 12, 96))
+              : const EdgeInsets.fromLTRB(12, 4, 12, 96),
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisExtent: 64, crossAxisSpacing: 8),
           itemCount: shown.length,
           itemBuilder: (context, i) {
@@ -205,7 +212,7 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
 
     return PrismBridge(child: DefaultTabController(
       length: 3,
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, tr('选择程序'),
           actions: [
             prism.TextButton.icon(onPressed: _browseExe, icon: const Icon(Icons.description_outlined, size: 18), label: Text(tr('浏览 exe'))),
@@ -233,7 +240,9 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
         body: TabBarView(children: [
           list(_apps == null ? null : _installed(false)),
           list(_apps == null ? null : _installed(true), empty: tr('没有找到 Steam / Epic / GOG 游戏。别的游戏在「应用」里，或者用「选文件夹」')),
-          Column(children: [
+          Builder(builder: (context) => Padding(
+            padding: MimoPageInsets.padding(context),
+            child: Column(children: [
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
               child: Row(children: [
@@ -246,9 +255,11 @@ class _ProgramPickerPageState extends ConsumerState<ProgramPickerPage> {
                 prism.IconButton(tooltip: tr('刷新'), onPressed: _loadRunning, icon: const Icon(Icons.refresh_rounded)),
               ]),
             ),
-            Expanded(child: list(_running == null ? null : _runningItems())),
+            Expanded(child: MimoScrollEdges(bottom: false, child: list(_running == null ? null : _runningItems(), headerInset: false))),
           ]),
+          )),
         ]),
+        bottomBlur: true,
         bottomNavigationBar: SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),

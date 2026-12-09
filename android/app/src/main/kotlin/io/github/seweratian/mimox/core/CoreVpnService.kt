@@ -35,6 +35,7 @@ import io.github.seweratian.mimox.core.CoreProtocol.AppMode
 import io.github.seweratian.mimox.core.CoreProtocol.State
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Runs mihomo behind a VpnService, in the separate `:core` process so the
@@ -134,7 +135,10 @@ class CoreVpnService : VpnService() {
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var activeNetwork: Network? = null
-    private var lastSystemDns: String? = null
+    private val systemDns = CoreSystemDns(
+        concordUpdate = ConcordHost::updateSystemDns,
+        legacyUpdate = NativeCore::nativeUpdateSystemDns,
+    )
     /** The card's node (its group's choice), read every few seconds. */
     @Volatile private var cardNode: String? = null
     private var lastUp = 0L
@@ -142,10 +146,16 @@ class CoreVpnService : VpnService() {
     private var ticks = 0
     private var notifiedRunning = false
     private var showingNotification = false
+    /** Main-thread only; retain the gate across runs until the old refresh returns. */
+    private var trafficTickPending = false
 
     private val trafficTick = object : Runnable {
         override fun run() {
             if (state != State.RUNNING) return
+            if (trafficTickPending) {
+                main.postDelayed(this, 1000)
+                return
+            }
             val seq = runSeq
             val readNode = ticks++ % 5 == 0
             val mode = cardMode
@@ -153,7 +163,7 @@ class CoreVpnService : VpnService() {
                 // Native control card avoids 1s speed-update spam so HyperOS /
                 // ColorOS / OriginOS do not rate-limit or fold the notification.
                 if (readNode || !notifiedRunning) {
-                    worker.execute {
+                    refreshAsync {
                         val c = CardNodes.load(this@CoreVpnService)
                         val nextNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
                         main.post {
@@ -170,18 +180,30 @@ class CoreVpnService : VpnService() {
                     }
                 }
             } else {
-                worker.execute {
+                refreshAsync {
                     val prevNode = cardNode
                     var nextNode = prevNode
                     if (readNode) {
                         val c = CardNodes.load(this@CoreVpnService)
                         nextNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
-                        cardNode = nextNode
-                        activeNode = nextNode
                     }
-                    val t = runCatching { NativeCore.nativeTraffic() }.getOrNull() ?: return@execute
+                    val t = CoreTraffic.read(
+                        concordRunning = concordRunning,
+                        concordTraffic = {
+                            // The initial snapshot contains current bytes/s. call() closes
+                            // its session, so this leaves no traffic subscription behind.
+                            val snapshot = ConcordHost.call("traffic.watch").getJSONObject("snapshot")
+                            longArrayOf(snapshot.getLong("up"), snapshot.getLong("down"))
+                        },
+                        legacyTraffic = { NativeCore.nativeTraffic() },
+                        onFailure = { Log.d(TAG, "notification traffic sample unavailable", it) },
+                    )
                     main.post {
                         if (seq == runSeq && state == State.RUNNING) {
+                            if (readNode) {
+                                cardNode = nextNode
+                                activeNode = nextNode
+                            }
                             notifiedRunning = true
                             updateNotification(t[0], t[1])
                             if (nextNode != prevNode) refreshTiles(this@CoreVpnService)
@@ -190,6 +212,25 @@ class CoreVpnService : VpnService() {
                 }
             }
             main.postDelayed(this, 1000)
+        }
+
+        private fun refreshAsync(refresh: () -> Unit) {
+            trafficTickPending = true
+            try {
+                worker.execute {
+                    try {
+                        refresh()
+                    } catch (error: Throwable) {
+                        Log.d(TAG, "notification refresh unavailable", error)
+                    } finally {
+                        // Results are posted first; stale results still return the gate.
+                        main.post { trafficTickPending = false }
+                    }
+                }
+            } catch (error: RejectedExecutionException) {
+                trafficTickPending = false
+                Log.d(TAG, "notification refresh worker unavailable", error)
+            }
         }
     }
 
@@ -592,7 +633,7 @@ class CoreVpnService : VpnService() {
         activeSecret = secret
         val sock = CoreProtocol.controllerSocket(this)
         sock.delete()
-        pushSystemDns(initialDns, force = true)
+        pushSystemDns(initialDns, force = true, concord = false)
         val err = NativeCore.nativeStart(
             CoreProtocol.homeDir(this).absolutePath,
             config.absolutePath,
@@ -781,11 +822,26 @@ class CoreVpnService : VpnService() {
             .distinct()
             .joinToString(",")
 
-    /** Must run on [worker]. */
-    private fun pushSystemDns(servers: String, force: Boolean = false) {
-        if (!force && servers == lastSystemDns) return
-        lastSystemDns = servers
-        runCatching { NativeCore.nativeUpdateSystemDns(servers) }
+    /** Called by ConcordHost.ensureInit on worker, including before a VPN exists. */
+    internal fun syncConcordSystemDns() {
+        val cm = getSystemService(ConnectivityManager::class.java)
+        val servers = collectSystemDns(cm, findUnderlyingNetwork(cm))
+        pushSystemDns(servers, concord = true, failFast = true)
+    }
+
+    /** Must run on [worker]. Initialization propagates failure; network callbacks log and retry. */
+    private fun pushSystemDns(
+        servers: String,
+        force: Boolean = false,
+        concord: Boolean = if (coreRunning) concordRunning else ConcordHost.isStarted(),
+        failFast: Boolean = false,
+    ) {
+        try {
+            systemDns.update(servers, concord, force)
+        } catch (error: Throwable) {
+            Log.w(TAG, "${if (concord) "Concord" else "Go"} system DNS handoff failed", error)
+            if (failFast) throw error
+        }
     }
 
     private fun registerNetworkCallback() {
@@ -808,9 +864,7 @@ class CoreVpnService : VpnService() {
                 if (activeNetwork == null || network == activeNetwork) {
                     activeNetwork = network
                     val dns = formatLinkDns(linkProperties)
-                    if (dns.isNotEmpty()) {
-                        worker.execute { pushSystemDns(dns) }
-                    }
+                    worker.execute { pushSystemDns(dns) }
                 }
             }
 
@@ -834,7 +888,7 @@ class CoreVpnService : VpnService() {
                 val dns = collectSystemDns(cm, network)
                 // SPEC F-RUN-9 / §6.1: sync underlying DNS and close stale connections when switching networks.
                 worker.execute {
-                    if (dns.isNotEmpty()) pushSystemDns(dns)
+                    pushSystemDns(dns)
                     if (switched && coreRunning) runCatching { closeConnections() }
                 }
             }
@@ -856,6 +910,14 @@ class CoreVpnService : VpnService() {
     private fun setState(s: State) {
         state = s
         current = s
+        if (s == State.RUNNING) {
+            // Publish the confirmed connection before optional node/traffic IO.
+            notifiedRunning = true
+            updateNotification(0L, 0L)
+        } else if (s == State.STARTING && showingNotification) {
+            // A full restart can enter the foreground while the old run is still RUNNING.
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(getString(R.string.core_connecting)))
+        }
         // Both quick settings tiles reflect the new state.
         refreshTiles(this)
         if (s == State.IDLE || s == State.STARTING || s == State.RUNNING) lastError = null
@@ -886,7 +948,8 @@ class CoreVpnService : VpnService() {
             session?.isActive = false
         }
         showingNotification = true
-        val n = buildNotification(getString(R.string.core_connecting))
+        val text = if (state == State.RUNNING) notificationRates(lastUp, lastDown) else getString(R.string.core_connecting)
+        val n = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -898,10 +961,11 @@ class CoreVpnService : VpnService() {
         if (state != State.RUNNING) return
         lastUp = up
         lastDown = down
-        val rates = "↑ ${formatRate(up)}   ↓ ${formatRate(down)}"
         showingNotification = true
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(rates))
+        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(notificationRates(up, down)))
     }
+
+    private fun notificationRates(up: Long, down: Long) = "↑ ${formatRate(up)}   ↓ ${formatRate(down)}"
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
         this, 0, Intent(this, MainActivity::class.java),

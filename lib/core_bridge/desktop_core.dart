@@ -147,6 +147,9 @@ class DesktopCore extends CoreController {
   @override
   bool get isRunning => _proc != null && _endpoint != null;
 
+  @override
+  CoreStatus get currentStatus => _last;
+
   var _candSeq = 0;
 
   Future<File> _candidate(String yaml) async {

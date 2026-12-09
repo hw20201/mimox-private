@@ -8,8 +8,10 @@ import '../data/db.dart';
 import '../domain/borrow.dart';
 import '../domain/generator.dart' show GenNode;
 import '../domain/member_ref.dart';
+import '../domain/rule_template.dart' show libraryRuleSource;
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_menu.dart';
@@ -64,7 +66,15 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
     final repo = s.repo;
     final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
     if (p == null) {
-      return _Data(const [], null, const {}, const {}, null, const [], const []);
+      return _Data(
+        const [],
+        null,
+        const {},
+        const {},
+        null,
+        const [],
+        const [],
+      );
     }
     final lenders = await repo.lenders();
     final self = await repo.libraryId() == widget.profileId;
@@ -116,25 +126,37 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
     final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
-    if (p == null) return Scaffold(appBar: mimoBar(context, ''));
-    return Scaffold(
-      appBar: mimoBar(context, tr('{0} · 规则来源', [p.kind == 'library' ? tr('节点库') : p.name]),
+    if (p == null) {
+      return MimoPageScaffold(
+        appBar: mimoBar(context, ''),
+        body: const SizedBox.shrink(),
+      );
+    }
+    return MimoPageScaffold(
+      appBar: mimoBar(
+        context,
+        tr('{0} · 规则来源', [p.kind == 'library' ? tr('节点库') : p.name]),
       ),
       body: FutureBuilder<_Data>(
         future: _data,
         builder: (context, snap) {
           final d = snap.data;
           if (d == null) {
-            return snap.hasError
-                ? Center(child: Text('${snap.error}'))
-                : const Center(child: prism.ActivityIndicator());
+            return Padding(
+              padding: MimoPageInsets.padding(context),
+              child: snap.hasError
+                  ? Center(child: Text('${snap.error}'))
+                  : const Center(child: prism.ActivityIndicator()),
+            );
           }
           return AdaptiveListView(
             padding: const EdgeInsets.only(bottom: 32),
             children: [
               Builder(
                 builder: (context) {
-                  final cur = p.ruleSource ?? 'template:bypass_cn';
+                  final cur = p.kind == 'library'
+                      ? libraryRuleSource(p.ruleSource)
+                      : p.ruleSource ?? 'template:bypass_cn';
                   Widget choice(String value, Widget title, Widget? subtitle) =>
                       PrismTile(
                         selected: cur == value,
@@ -151,27 +173,37 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                       );
                   return Column(
                     children: [
-                      SectionTitle(tr('内置模板')),
+                      SectionTitle(tr('分流方式')),
                       choice(
                         'template:map',
-                        Text(tr('地图出口')),
+                        Text(tr('应用内置分流')),
                         Text(tr('私网与国内直连，广告拦截，其余流量使用地图选中的节点')),
                       ),
-                      choice(
-                        'template:bypass_cn',
-                        Text(tr('绕过大陆')),
-                        Text(tr('内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店')),
-                      ),
-                      choice(
-                        'template:fine',
-                        Text(tr('精细分流（DustinWin）')),
-                        Text(tr('每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连')),
-                      ),
-                      choice(
-                        'template:global',
-                        Text(tr('全局代理')),
-                        Text(tr('全部走「节点选择」')),
-                      ),
+                      if (p.kind != 'library') ...[
+                        choice(
+                          'template:bypass_cn',
+                          Text(tr('绕过大陆')),
+                          Text(
+                            tr(
+                              '内置官方 GeoSite/GeoIP 离线直连，零外部依赖，完整覆盖 Google / 翻译 / Play 商店',
+                            ),
+                          ),
+                        ),
+                        choice(
+                          'template:fine',
+                          Text(tr('精细分流（DustinWin）')),
+                          Text(
+                            tr(
+                              '每日更新 .mrs 规则集，独立分组控制 AI 服务、谷歌服务、国际流媒体、电报消息与国内直连',
+                            ),
+                          ),
+                        ),
+                        choice(
+                          'template:global',
+                          Text(tr('全局代理')),
+                          Text(tr('全部走「节点选择」')),
+                        ),
+                      ],
                       SectionTitle(tr('我自己的规则')),
                       for (final l in d.lenders)
                         if (l.kind == 'local_yaml')
@@ -184,7 +216,7 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                         leading: const Icon(Icons.lightbulb_outline),
                         title: Text(
                           tr(
-                            '把你自己写的规则（整篇 Clash YAML）在「导入」里保存为本地配置，它就会出现在这里。「工具 → 规则 → 我的规则」在任何规则来源上都会叠加生效。',
+                            '需要完整自定义分流时，在节点库导入 Clash YAML 并保留完整配置，再在这里选择本地来源。单条规则在「设置 → 高级设置 → 自定义规则」中管理，并叠加在当前配置上。',
                           ),
                         ),
                       ),
@@ -302,14 +334,21 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
               entry?.nodeIds ?? const [],
             );
             if (ids != null) {
-              await _run(() => s.setBorrowEntry(p.id, name, mode, nodeIds: ids));
+              await _run(
+                () => s.setBorrowEntry(p.id, name, mode, nodeIds: ids),
+              );
             }
           }
 
           return [
             for (final m in BorrowMode.values)
-              if (hadNodes || m == BorrowMode.asIs || m == BorrowMode.followMain)
-                prism.PopupMenuItem(label: _modeLabel[m]!, onPressed: () => pick(m.id)),
+              if (hadNodes ||
+                  m == BorrowMode.asIs ||
+                  m == BorrowMode.followMain)
+                prism.PopupMenuItem(
+                  label: _modeLabel[m]!,
+                  onPressed: () => pick(m.id),
+                ),
             prism.PopupMenuItem(
               label: tr('恢复自动'),
               section: prism.PopupMenuSection(),
@@ -358,8 +397,10 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                     ),
                     title: Text(n.remark ?? n.upstreamName),
                     subtitle: n.stale ? Text(tr('已移除')) : null,
-                    onTap: () =>
-                        set(() => sel.contains(n.id) ? sel.remove(n.id) : sel.add(n.id)),
+                    onTap: () => set(
+                      () =>
+                          sel.contains(n.id) ? sel.remove(n.id) : sel.add(n.id),
+                    ),
                   ),
               ],
             ),

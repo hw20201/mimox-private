@@ -1,3 +1,7 @@
+import 'dart:math' as math;
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -32,7 +36,97 @@ GlassSegments<String> _segments(ValueChanged<String>? onChanged) =>
       onChanged: onChanged,
     );
 
+const _inkShot = ValueKey('mode-ink-shot');
+
+Future<int> _selectedInk(WidgetTester t) async {
+  final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(_inkShot));
+  final image = await boundary.toImage();
+  try {
+    final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    var red = 0;
+    // Only the first label: the glass rim and the other destinations stay out.
+    for (var y = 12; y < 28; y++) {
+      for (var x = 20; x < 65; x++) {
+        red = math.max(red, bytes.getUint8((y * image.width + x) * 4));
+      }
+    }
+    return red;
+  } finally {
+    image.dispose();
+  }
+}
+
 void main() {
+  testWidgets('selected text eases back instead of dimming on the last frame', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      _host(RepaintBoundary(key: _inkShot, child: _segments((_) {}))),
+    );
+    await t.pumpAndSettle();
+    final resting = (await t.runAsync(() => _selectedInk(t)))!;
+    final gesture = await t.startGesture(t.getCenter(find.text('Rule')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 400));
+    final held = (await t.runAsync(() => _selectedInk(t)))!;
+    expect(held, greaterThan(resting + 20));
+    await gesture.up();
+    final samples = <int>[held];
+    for (var i = 0; i < 35; i++) {
+      await t.pump(const Duration(milliseconds: 16));
+      samples.add((await t.runAsync(() => _selectedInk(t)))!);
+    }
+    final largestDrop = [
+      for (var i = 1; i < samples.length; i++) samples[i - 1] - samples[i],
+    ].reduce(math.max);
+    expect(largestDrop, lessThan(14), reason: 'Ink frames: $samples');
+    expect(samples.last, closeTo(resting, 2));
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('mode apply keeps its moving lens when input becomes busy', (
+    t,
+  ) async {
+    var selected = 'rule';
+    var busy = false;
+    late StateSetter update;
+    await t.pumpWidget(
+      _host(
+        StatefulBuilder(
+          builder: (context, setState) {
+            update = setState;
+            return GlassSegments<String>(
+              segments: const [
+                GlassSegment('rule', 'Rule'),
+                GlassSegment('global', 'Global'),
+                GlassSegment('direct', 'Direct'),
+              ],
+              selected: selected,
+              onChanged: busy
+                  ? null
+                  : (value) => update(() {
+                      selected = value;
+                      busy = true;
+                    }),
+            );
+          },
+        ),
+      ),
+    );
+    final bar = t.state(find.byType(dock.FloatingNavigationBar));
+    final gesture = await t.startGesture(t.getCenter(find.text('Global')));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 100));
+    await gesture.up();
+    await t.pump();
+    expect(selected, 'global');
+    expect(t.state(find.byType(dock.FloatingNavigationBar)), same(bar));
+    expect(find.byType(prism.LiquidGlass), findsNWidgets(2));
+    update(() => busy = false);
+    await t.pumpAndSettle();
+    expect(t.state(find.byType(dock.FloatingNavigationBar)), same(bar));
+    expect(t.takeException(), isNull);
+  });
   testWidgets(
     'navigation and modes share the same resting and lifted renderer',
     (t) async {

@@ -10,6 +10,7 @@ import 'common.dart';
 import 'theme.dart';
 import 'widgets.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 
 /// docs/M3.2.md R7: pick nodes from any subscription into the node library.
@@ -90,7 +91,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
     final m = Mimo.of(context);
     final srcs = _sources;
     final q = _q.toLowerCase();
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('挑选节点到节点库'),
         actions: [
           Padding(
@@ -102,12 +103,15 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
           ),
         ],
       ),
-      body: srcs == null
-          ? const Center(child: prism.ActivityIndicator())
-          : srcs.isEmpty
-          ? Empty(Icons.cloud_off_outlined, tr('还没有订阅或本地配置。先导入订阅，再来挑选节点。'))
+      body: Builder(builder: (context) => srcs == null || srcs.isEmpty
+          ? Padding(
+              padding: MimoPageInsets.padding(context),
+              child: srcs == null
+                  ? const Center(child: prism.ActivityIndicator())
+                  : Empty(Icons.cloud_off_outlined, tr('还没有可挑选的来源。先导入订阅或本地文件。')),
+            )
           : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
+              padding: MimoPageInsets.padding(context, const EdgeInsets.fromLTRB(16, 4, 16, 32)),
               children: [
                 prism.SearchField(
                   hintText: tr('搜索节点名称、地区或协议'),
@@ -122,7 +126,7 @@ class _PickNodesPageState extends ConsumerState<PickNodesPage> {
                 ),
                 for (final src in srcs) ..._source(context, src, q),
               ],
-            ),
+            )),
     );
   }
 

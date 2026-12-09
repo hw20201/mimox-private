@@ -8,6 +8,7 @@ import '../data/db.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'mimo_dropdown.dart';
 import 'takeover.dart';
 import 'theme.dart';
@@ -69,7 +70,7 @@ class _TunPageState extends ConsumerState<TunPage> {
                 ? tr('进程代理运行中 · {0} 条程序规则', [st.rules])
                 : tr('服务已安装，没有在接管');
     Text note(String t) => Text(t, style: TextStyle(color: m.muted, fontSize: 12.5));
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('进程代理与 TUN')),
       body: AdaptiveListView(padding: const EdgeInsets.only(top: 8, bottom: 24), children: [
         SettingsGroup(title: tr('系统代理'), children: [
@@ -298,7 +299,7 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
     final s = ref.watch(appStateProvider);
     final groups = [for (final g in s.groups) g.name];
     final m = Mimo.of(context);
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, widget.rule == null ? tr('添加程序规则') : tr('编辑程序规则'),
         actions: [
           if (widget.rule != null)
@@ -399,6 +400,7 @@ class _RuleEditorState extends ConsumerState<ProgramRuleEditor> {
           ),
         ),
       ]),
+      bottomBlur: true,
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),

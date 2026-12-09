@@ -10,7 +10,7 @@ Directory mihomoHome(AppState s) {
     final base = demoMode
         ? '${Directory.systemTemp.path}${Platform.pathSeparator}mimox-demo-core'
         : (Platform.environment['APPDATA'] ?? Directory.systemTemp.path);
-    return Directory('$base\\MimoX\\mihomo');
+    return Directory('$base\MimoX\mihomo');
   }
   return Directory('${s.dataDir.path}/mihomo'); // Android: CoreProtocol.homeDir
 }
@@ -28,12 +28,20 @@ Future<void> prefetchRuleSets(AppState s, {String? viaProxy}) async {
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 8)
     ..findProxy = (_) => viaProxy == null ? 'DIRECT' : 'PROXY $viaProxy';
+  final jobs = input.ruleProviders.values
+      .where((spec) => spec['type'] == 'http' && spec['url'] is String && spec['path'] is String).iterator;
+  var stopped = false;
+  final deadline = DateTime.now().add(const Duration(seconds: 20));
+  Future<void> worker() async {
+    while (!stopped && DateTime.now().isBefore(deadline) && jobs.moveNext()) {
+      await _fetch(client, home, jobs.current);
+    }
+  }
   try {
-    await Future.wait([
-      for (final spec in input.ruleProviders.values)
-        if (spec['type'] == 'http' && spec['url'] is String && spec['path'] is String) _fetch(client, home, spec),
-    ]).timeout(const Duration(seconds: 20), onTimeout: () => const []);
+    await Future.wait([for (var i = 0; i < 4; i++) worker()])
+        .timeout(const Duration(seconds: 20), onTimeout: () => const []);
   } finally {
+    stopped = true;
     client.close(force: true);
   }
 }

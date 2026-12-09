@@ -13,6 +13,7 @@ import '../app/providers.dart';
 import '../domain/import_analyzer.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
@@ -40,9 +41,6 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   final _text = TextEditingController();
   List<ImportItem> _items = const [];
   final _asProxy = <int>{};
-
-  /// 仅导入 (own node) or 导入并加入节点库.
-  bool _addToLibrary = false;
 
   /// The source action of the import dial is still running.
   late bool _waiting =
@@ -94,7 +92,9 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     ImportStart.image => _scanImage(),
     ImportStart.clipboard => _paste(),
     ImportStart.file => _fromFile(),
-    ImportStart.manual || ImportStart.form || ImportStart.deepLink => Future.value(true),
+    ImportStart.manual ||
+    ImportStart.form ||
+    ImportStart.deepLink => Future.value(true),
   };
 
   Future<bool> _paste() async {
@@ -115,9 +115,9 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   }
 
   void _analyze() => setState(() {
-        _asProxy.clear();
-        _items = analyzeImport(_text.text);
-      });
+    _asProxy.clear();
+    _items = analyzeImport(_text.text);
+  });
 
   String? _fileName;
 
@@ -146,7 +146,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final s = ref.read(appStateProvider);
     final name = await promptText(
       context,
-      tr('本地配置名称'),
+      tr('本地来源名称'),
       initial: _fileName ?? tr('本地配置'),
     );
     if (name == null || name.trim().isEmpty) return;
@@ -156,7 +156,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       snack(context, tr('没有保存：{0}', [s.lastError ?? '']));
     } else {
       Navigator.pop(context);
-      snack(context, tr('已保存为本地配置「{0}」', [name.trim()]));
+      snack(context, tr('已加入节点库，完整配置保存在本地来源「{0}」', [name.trim()]));
     }
   }
 
@@ -232,7 +232,9 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
     decoration: prism.InputDecoration(
       contentPadding: const EdgeInsets.all(16),
-      hintText: tr('分享链接（可多行）、订阅地址，Clash YAML、Xray/sing-box JSON，或 WireGuard .conf / OpenVPN .ovpn'),
+      hintText: tr(
+        '分享链接（可多行）、订阅地址，Clash YAML、Xray/sing-box JSON，或 WireGuard .conf / OpenVPN .ovpn',
+      ),
     ),
     onChanged: (_) => _analyze(),
   );
@@ -242,21 +244,6 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final s = ref.watch(appStateProvider);
     final t = Theme.of(context);
     final m = Mimo.of(context);
-    final nodes =
-        _items.where((i) => i.kind == ImportKind.node).length +
-        _items
-            .where(
-              (i) =>
-                  i.kind == ImportKind.ambiguousUrl &&
-                  _asProxy.contains(i.line),
-            )
-            .length +
-        _items
-            .where((i) => i.kind == ImportKind.xrayJson)
-            .fold<int>(0, (a, i) => a + i.xrayJson!.nodes.length) +
-        _items
-            .where((i) => i.kind == ImportKind.singboxJson)
-            .fold<int>(0, (a, i) => a + i.singboxJson!.nodes.length);
     final subs = _items
         .where(
           (i) =>
@@ -279,174 +266,161 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final lines = _text.text.trim().split('\n');
 
     if (_waiting) {
-      return PrismBridge(child: Scaffold(
-        appBar: mimoBar(context, _title),
-        body: const Center(child: prism.ActivityIndicator()),
-      ));
+      return PrismBridge(
+        child: MimoPageScaffold(
+          appBar: mimoBar(context, _title),
+          body: const Center(child: prism.ActivityIndicator()),
+        ),
+      );
     }
-    return PrismBridge(child: Scaffold(
-      appBar: mimoBar(context, _title),
-      body: AdaptiveListView(
-        padding: const EdgeInsets.only(top: 8, bottom: 16),
-        children: [
-          // Where the content came from.
-          if (_manual || _editing)
-            SettingsGroup(
-              title: tr('内容'),
-              children: [
-                Column(
-                  children: [
-                    _textField(),
-                    if (_manual)
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-                        child: Row(
-                          children: [
-                            prism.TextButton.icon(
-                              onPressed: _paste,
-                              icon: const Icon(
-                                Icons.content_paste_rounded,
-                                size: 18,
-                              ),
-                              label: Text(tr('粘贴')),
-                            ),
-                            if (hasText)
-                              prism.TextButton.icon(
-                                onPressed: () {
-                                  _text.clear();
-                                  _analyze();
-                                },
-                                icon: const Icon(Icons.clear_rounded, size: 18),
-                                label: Text(tr('清空')),
-                              ),
-                          ],
-                        ),
-                      ),
-                  ],
-                ),
-              ],
-            )
-          else
-            SettingsGroup(
-              title: srcLabel,
-              children: [
-                PrismTile(
-                  leading: IconBadge(srcIcon),
-                  title: Text(
-                    redact(lines.first),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13,
-                    ),
-                  ),
-                  subtitle: Text(
-                    tr('共 {0} 行', [lines.length]),
-                    style: TextStyle(color: m.muted, fontSize: 12),
-                  ),
-                ),
-                PrismTile(
-                  leading: const SizedBox(
-                    width: 36,
-                    child: Icon(Icons.edit_outlined),
-                  ),
-                  title: Text(tr('查看或修改文本')),
-                  onTap: () => setState(() => _editing = true),
-                ),
-                if (widget.start == ImportStart.camera ||
-                    widget.start == ImportStart.image)
-                  PrismTile(
-                    leading: SizedBox(width: 36, child: Icon(srcIcon)),
-                    title: Text(tr('再识别一个')),
-                    onTap: _again,
-                  ),
-              ],
-            ),
-          // What was recognised.
-          if (hasText && _items.isEmpty)
-            SettingsGroup(
-              children: [
-                PrismTile(
-                  leading: IconBadge(
-                    Icons.help_outline_rounded,
-                    color: t.colorScheme.error,
-                  ),
-                  title: Text(tr('没有识别到可以导入的内容')),
-                ),
-              ],
-            )
-          else if (_items.isNotEmpty)
-            SettingsGroup(
-              title: tr('识别结果（{0}）', [_items.length]),
-              children: [for (final i in _items) _itemTile(context, i)],
-            ),
-          // F-IMP-8: own nodes are imported only, or also put into the library.
-          if (nodes > 0)
-            RadioGroup<bool>(
-              groupValue: _addToLibrary,
-              onChanged: (v) => setState(() => _addToLibrary = v ?? false),
-              child: SettingsGroup(
-                title: tr('自建节点'),
+    return PrismBridge(
+      child: MimoPageScaffold(
+        appBar: mimoBar(context, _title),
+        body: AdaptiveListView(
+          padding: const EdgeInsets.only(top: 8, bottom: 16),
+          children: [
+            // Where the content came from.
+            if (_manual || _editing)
+              SettingsGroup(
+                title: tr('内容'),
                 children: [
-                  RadioListTile<bool>(
-                    value: false,
-                    title: Text(tr('仅导入')),
-                    subtitle: Text(tr('保存为自建节点，点一下就能单独使用')),
-                  ),
-                  RadioListTile<bool>(
-                    value: true,
-                    title: Text(tr('导入并加入节点库')),
-                    subtitle: Text(tr('同时放进节点库，和库里的其他节点一起按节点库的规则使用')),
+                  Column(
+                    children: [
+                      _textField(),
+                      if (_manual)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+                          child: Row(
+                            children: [
+                              prism.TextButton.icon(
+                                onPressed: _paste,
+                                icon: const Icon(
+                                  Icons.content_paste_rounded,
+                                  size: 18,
+                                ),
+                                label: Text(tr('粘贴')),
+                              ),
+                              if (hasText)
+                                prism.TextButton.icon(
+                                  onPressed: () {
+                                    _text.clear();
+                                    _analyze();
+                                  },
+                                  icon: const Icon(
+                                    Icons.clear_rounded,
+                                    size: 18,
+                                  ),
+                                  label: Text(tr('清空')),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
                   ),
                 ],
+              )
+            else
+              SettingsGroup(
+                title: srcLabel,
+                children: [
+                  PrismTile(
+                    leading: IconBadge(srcIcon),
+                    title: Text(
+                      redact(lines.first),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 13,
+                      ),
+                    ),
+                    subtitle: Text(
+                      tr('共 {0} 行', [lines.length]),
+                      style: TextStyle(color: m.muted, fontSize: 12),
+                    ),
+                  ),
+                  PrismTile(
+                    leading: const SizedBox(
+                      width: 36,
+                      child: Icon(Icons.edit_outlined),
+                    ),
+                    title: Text(tr('查看或修改文本')),
+                    onTap: () => setState(() => _editing = true),
+                  ),
+                  if (widget.start == ImportStart.camera ||
+                      widget.start == ImportStart.image)
+                    PrismTile(
+                      leading: SizedBox(width: 36, child: Icon(srcIcon)),
+                      title: Text(tr('再识别一个')),
+                      onTap: _again,
+                    ),
+                ],
               ),
-            ),
-          if (subs > 0)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
-              child: Text(
-                tr('确认后下载节点，使用应用内置规则和 DNS'),
-                style: TextStyle(color: m.muted, fontSize: 12),
+            // What was recognised.
+            if (hasText && _items.isEmpty)
+              SettingsGroup(
+                children: [
+                  PrismTile(
+                    leading: IconBadge(
+                      Icons.help_outline_rounded,
+                      color: t.colorScheme.error,
+                    ),
+                    title: Text(tr('没有识别到可以导入的内容')),
+                  ),
+                ],
+              )
+            else if (_items.isNotEmpty)
+              SettingsGroup(
+                title: tr('识别结果（{0}）', [_items.length]),
+                children: [for (final i in _items) _itemTile(context, i)],
               ),
-            ),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: clash
-              ? prism.FilledButton(
-                  onPressed: s.busy ? null : _saveLocal,
-                  child: Text(tr('保存为本地配置')),
-                )
-              : prism.FilledButton(
-                  onPressed: usable.isEmpty
-                      ? null
-                      : () async {
-                          if (s.busy) return;
-                          final msg = await s.confirmImport(
-                            _items,
-                            addToLibrary: _addToLibrary,
-                            ambiguousAsProxy: _asProxy,
-                            subscriptionName:
-                                _text.text.trim() == widget.initialText?.trim()
-                                    ? widget.initialName
-                                    : null,
-                          );
-                          if (!context.mounted) return;
-                          Navigator.pop(context);
-                          final text = [
-                            msg,
-                            ?s.lastError,
-                          ].where((e) => e.isNotEmpty).join('\n');
-                          if (text.isNotEmpty) snack(context, text);
-                        },
-                  child: Text(tr('确认导入（{0}）', [usable.length])),
+            if (subs > 0)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
+                child: Text(
+                  tr('确认后下载节点，使用应用内置规则和 DNS'),
+                  style: TextStyle(color: m.muted, fontSize: 12),
                 ),
+              ),
+          ],
+        ),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: clash
+                ? prism.FilledButton(
+                    onPressed: s.busy ? null : _saveLocal,
+                    child: Text(tr('导入节点库并保留完整配置')),
+                  )
+                : prism.FilledButton(
+                    onPressed: usable.isEmpty
+                        ? null
+                        : () async {
+                            if (s.busy) return;
+                            final msg = await s.confirmImport(
+                              _items,
+                              addToLibrary: true,
+                              ambiguousAsProxy: _asProxy,
+                              subscriptionName:
+                                  _text.text.trim() ==
+                                      widget.initialText?.trim()
+                                  ? widget.initialName
+                                  : null,
+                            );
+                            if (!context.mounted) return;
+                            Navigator.pop(context);
+                            final text = [
+                              msg,
+                              ?s.lastError,
+                            ].where((e) => e.isNotEmpty).join('\n');
+                            if (text.isNotEmpty) snack(context, text);
+                          },
+                    child: Text(tr('确认导入（{0}）', [usable.length])),
+                  ),
+          ),
         ),
       ),
-    ));
+    );
   }
 
   Widget _itemTile(BuildContext context, ImportItem i) {
@@ -458,7 +432,8 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       ImportKind.subscriptionUrl => Icons.cloud_download_rounded,
       ImportKind.ambiguousUrl => Icons.help_outline_rounded,
       ImportKind.clashYaml => Icons.description_rounded,
-      ImportKind.xrayJson || ImportKind.singboxJson => Icons.data_object_rounded,
+      ImportKind.xrayJson ||
+      ImportKind.singboxJson => Icons.data_object_rounded,
       _ => Icons.error_outline_rounded,
     };
     return PrismTile(
@@ -483,30 +458,35 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                   '整篇 Xray 配置：{0} 个代理出站，默认由 Xray 插件运行',
                   [i.xrayJson!.nodes.length],
                 ),
-                ImportKind.singboxJson => tr(
-                  '整篇 sing-box 配置：{0} 个代理出站',
-                  [i.singboxJson!.nodes.length],
-                ),
+                ImportKind.singboxJson => tr('整篇 sing-box 配置：{0} 个代理出站', [
+                  i.singboxJson!.nodes.length,
+                ]),
                 ImportKind.subscriptionUrl => tr('订阅地址（确认后才会下载）'),
                 ImportKind.ambiguousUrl =>
                   _asProxy.contains(i.line) ? tr('作为 HTTP 代理节点') : tr('作为订阅地址'),
-                ImportKind.clashYaml => tr('整篇 Clash 配置：可以保存为本地配置'),
+                ImportKind.clashYaml => tr('整篇 Clash 配置：加入节点库并保留原文、规则与 DNS'),
                 _ => i.error ?? '',
               },
             ].join(' · '),
           ),
           if (i.kind == ImportKind.xrayJson) ...[
             const SizedBox(height: 6),
-            _JsonImportDetails(extracted: i.xrayJson!.extracted, ignored: i.xrayJson!.ignored),
+            _JsonImportDetails(
+              extracted: i.xrayJson!.extracted,
+              ignored: i.xrayJson!.ignored,
+            ),
           ],
           if (i.kind == ImportKind.singboxJson) ...[
             const SizedBox(height: 6),
-            _JsonImportDetails(extracted: i.singboxJson!.extracted, ignored: i.singboxJson!.ignored),
+            _JsonImportDetails(
+              extracted: i.singboxJson!.extracted,
+              ignored: i.singboxJson!.ignored,
+            ),
           ],
         ],
       ),
       trailing: i.kind == ImportKind.ambiguousUrl
-          ? prism.Switch(
+          ? MimoSwitch(
               value: _asProxy.contains(i.line),
               onChanged: (v) => setState(
                 () => v ? _asProxy.add(i.line) : _asProxy.remove(i.line),

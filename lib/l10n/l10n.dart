@@ -11,9 +11,9 @@ class L10n {
 }
 
 String tr(String zh, [List<Object?> args = const []]) {
-  var s = L10n.english ? (en[zh] ?? zh) : zh;
-  for (var i = 0; i < args.length; i++) {
-    s = s.replaceAll('{$i}', '${args[i]}');
-  }
-  return s;
+  final s = L10n.english ? (en[zh] ?? zh) : zh;
+  return s.replaceAllMapped(RegExp(r'\{(0|[1-9]\d*)\}'), (m) {
+    final i = int.tryParse(m[1]!);
+    return i != null && i < args.length ? '${args[i]}' : m[0]!;
+  });
 }

@@ -364,8 +364,9 @@ ThemeData earthChromeTheme(ThemeData base, {ScriptCategory? category}) => ThemeD
 );
 
 
-/// A new page rises a little and fades in over the old one, which dims and
-/// sinks back slightly; popping plays it backwards.
+/// A new page rises and fades over a stable, fully painted previous page.
+/// Keeping the covered route opaque avoids exposing the window background at
+/// the edges during push/pop and avoids a full-page brightness pulse.
 class MimoPageTransitions extends PageTransitionsBuilder {
   const MimoPageTransitions();
 
@@ -380,26 +381,18 @@ class MimoPageTransitions extends PageTransitionsBuilder {
     Animation<double> secondaryAnimation,
     Widget child,
   ) {
-    final inT = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
-    final outT = CurvedAnimation(parent: secondaryAnimation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
     return AnimatedBuilder(
-      animation: Listenable.merge([inT, outT]),
+      animation: animation,
       child: child,
       builder: (context, child) {
-        final a = inT.value, b = outT.value;
+        final a = Curves.easeOutCubic
+            .transform(animation.value)
+            .clamp(0.0, 1.0);
         return Opacity(
-          opacity: a.clamp(0.0, 1.0),
+          opacity: a,
           child: Transform.translate(
             offset: Offset(0, 36 * (1 - a)),
-            child: Transform.scale(
-              scale: (0.97 + 0.03 * a) * (1 - 0.02 * b),
-              child: b <= 0
-                  ? child
-                  : ColorFiltered(
-                      colorFilter: ColorFilter.mode(Colors.black.withValues(alpha: 0.18 * b), BlendMode.srcATop),
-                      child: child,
-                    ),
-            ),
+            child: Transform.scale(scale: 0.97 + 0.03 * a, child: child),
           ),
         );
       },

@@ -263,9 +263,6 @@ ProxyMap parseOvpn(String text, {String? fallbackName}) {
         }
       case 'ca' || 'cert' || 'key' || 'tls-auth' || 'tls-crypt' || 'tls-crypt-v2':
         if (args.isNotEmpty && args[0] != '[inline]') {
-          if (dir == 'tls-auth' && args.length >= 2 && (args[1] == '0' || args[1] == '1')) {
-            keyDirection = args[1];
-          }
           throw FormatException(
             tr('请将 {0} 证书内容内联写入 .ovpn（<{0}>...</{0}>），不支持引用外部文件路径', [dir]),
           );

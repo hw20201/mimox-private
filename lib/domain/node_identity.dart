@@ -28,6 +28,7 @@ NodeFingerprint fingerprint(ProxyMap p) {
     ...core,
     for (final k in _transportKeys)
       if (p[k] != null) k: p[k],
+    if (type == 'nowhere') ..._nowhereTransport(p),
   };
   return NodeFingerprint(_hash(core), _hash(full));
 }
@@ -49,6 +50,32 @@ const _transportKeys = [
   'ip', 'ipv6', 'peers', 'reserved', 'dialer-proxy',
   'proto', 'auth', 'comp-lzo', 'key-direction', 'amnezia-wg-option',
 ];
+
+// Keep imported defaults equal to an equivalent raw YAML node. An empty prelude
+// inherits the environment and must stay distinct from an explicit fade policy.
+Map<String, Object?> _nowhereTransport(ProxyMap p) {
+  final network = p['network']?.toString().toLowerCase() ?? '';
+  final sni = p['sni']?.toString() ?? '';
+  return {
+    'network': network.isEmpty ? 'tcp' : network,
+    'udp': _nowhereBool(p['udp'], fallback: false),
+    'morph': _nowhereBool(p['morph'], fallback: true),
+    'grade': p['grade'] ?? 'full',
+    'cipher': p['cipher'] ?? 'chacha',
+    'sni': sni == 'none' ? '' : sni.toLowerCase(),
+    'pin': p['pin'] ?? '',
+    for (final field in ['tcp-prelude', 'udp-prelude']) field: p[field] ?? '',
+    for (final field in ['handshake-timeout', 'setup-timeout'])
+      field: int.tryParse(p[field]?.toString() ?? '') ?? p[field] ?? 0,
+  };
+}
+
+Object? _nowhereBool(Object? value, {required bool fallback}) => switch (value) {
+  null => fallback,
+  true || 1 || 'true' || '1' => true,
+  false || 0 || 'false' || '0' => false,
+  _ => value,
+};
 
 String _hash(Map<String, Object?> m) => sha256.convert(utf8.encode(canonicalJson(m))).toString();
 

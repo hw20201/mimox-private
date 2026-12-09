@@ -14,9 +14,11 @@ import '../data/db.dart';
 import '../domain/clash_profile.dart';
 import '../domain/member_ref.dart';
 import 'common.dart';
+import 'borrow_page.dart';
 import 'earth/earth_page.dart' show reloadGeoIpFromFile;
 import '../l10n/l10n.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 
 /// SPEC §2.5: effective rules (F-RUL-1), user rules (F-RUL-3), unreachable
@@ -105,12 +107,7 @@ class _RulesPageState extends ConsumerState<RulesPage> {
       unawaited(reloadGeoIpFromFile(s.geodataFile('geoip.metadb')));
       if (mounted) {
         setState(() => _geodata = updated);
-        snack(
-          context,
-          s.running
-              ? tr('GeoData 已更新并重新加载')
-              : tr('GeoData 已更新'),
-        );
+        snack(context, s.running ? tr('GeoData 已更新并重新加载') : tr('GeoData 已更新'));
       }
     } catch (e) {
       if (mounted) snack(context, tr('GeoData 更新失败：{0}', [e]));
@@ -141,8 +138,25 @@ class _RulesPageState extends ConsumerState<RulesPage> {
     }
     return DefaultTabController(
       length: 3,
-      child: Scaffold(
-        appBar: mimoBar(context, tr('规则'),
+      child: MimoPageScaffold(
+        appBar: mimoBar(
+          context,
+          tr('规则'),
+          actions: [
+            if (s.libraryId != null)
+              prism.TextButton(
+                onPressed: s.busy
+                    ? null
+                    : () async {
+                        await push(
+                          context,
+                          BorrowPage(profileId: s.libraryId!),
+                        );
+                        if (mounted) await _load();
+                      },
+                child: Text(tr('节点库分流')),
+              ),
+          ],
           bottom: TabBar(
             tabs: [
               Tab(text: tr('我的规则')),
@@ -153,31 +167,52 @@ class _RulesPageState extends ConsumerState<RulesPage> {
         ),
         floatingActionButton: FloatingActionButton(
           tooltip: tr('添加规则'),
-          onPressed: () async {
-            if (await showRuleDialog(context, s) != null) await _load();
-          },
+          onPressed: s.active == null
+              ? null
+              : () async {
+                  if (await showRuleDialog(context, s) != null) await _load();
+                },
           child: const Icon(Icons.add),
         ),
         body: TabBarView(
-          children: [_mineTab(s), _effectiveTab(), _providersTab(s)],
+          children: [
+            Builder(builder: (context) => _mineTab(context, s)),
+            Builder(builder: (context) => _effectiveTab(context)),
+            Builder(builder: (context) => _providersTab(context, s)),
+          ],
         ),
       ),
     );
   }
 
-  Widget _mineTab(AppState s) {
+  Widget _mineTab(BuildContext context, AppState s) {
+    if (s.active == null) {
+      return Padding(
+        padding: MimoPageInsets.padding(context),
+        child: Empty(Icons.rule, tr('请先在配置页选择一个配置')),
+      );
+    }
     final mine = _mine;
     if (mine == null) {
-      return const Center(child: prism.ActivityIndicator());
+      return Padding(
+        padding: MimoPageInsets.padding(context),
+        child: const Center(child: prism.ActivityIndicator()),
+      );
     }
     if (mine.isEmpty) {
-      return Empty(
-        Icons.rule,
-        tr('还没有自己的规则。\n自己的规则叠加在订阅规则上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。'),
+      return Padding(
+        padding: MimoPageInsets.padding(context),
+        child: Empty(
+          Icons.rule,
+          tr('还没有自己的规则。\n自己的规则叠加在当前配置上，订阅更新后也保留；\n默认插在最后一条 MATCH 之前。'),
+        ),
       );
     }
     return ReorderableListView.builder(
-      padding: const EdgeInsets.only(bottom: 88),
+      padding: MimoPageInsets.padding(
+        context,
+        const EdgeInsets.only(bottom: 88),
+      ),
       itemCount: mine.length,
       onReorderItem: (from, to) {
         final list = [...mine];
@@ -196,14 +231,14 @@ class _RulesPageState extends ConsumerState<RulesPage> {
           ),
           subtitle: Text(
             [
-              r.position == 'prepend' ? tr('放在订阅规则之前') : tr('放在 MATCH 之前'),
+              r.position == 'prepend' ? tr('放在配置规则之前') : tr('放在 MATCH 之前'),
               r.profileId == null ? tr('全部配置') : tr('仅当前配置'),
             ].join(' · '),
           ),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              prism.Switch(
+              MimoSwitch(
                 value: r.enabled,
                 onChanged: (v) =>
                     _change(() => s.repo.updateUserRule(r.id, enabled: v)),
@@ -225,9 +260,14 @@ class _RulesPageState extends ConsumerState<RulesPage> {
     );
   }
 
-  Widget _effectiveTab() {
+  Widget _effectiveTab(BuildContext context) {
     final eff = _effective;
-    if (eff == null) return Empty(Icons.rule, _error ?? tr('没有可用的配置'));
+    if (eff == null) {
+      return Padding(
+        padding: MimoPageInsets.padding(context),
+        child: Empty(Icons.rule, _error ?? tr('没有可用的配置')),
+      );
+    }
     final terminal = eff.indexWhere(
       (r) => r.toUpperCase().startsWith('MATCH,'),
     );
@@ -237,68 +277,78 @@ class _RulesPageState extends ConsumerState<RulesPage> {
       for (final (i, r) in eff.indexed)
         if (q.isEmpty || r.toLowerCase().contains(q)) (i, r),
     ];
-    return Column(
-      children: [
-        if (_error != null)
-          // Kept Material: prism has no inline page banner (its Banner is a
-          // transient overlay host).
-          MaterialBanner(
-            content: Text(_error!),
-            actions: const [SizedBox.shrink()],
-          ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: prism.SearchField(
-            hintText: tr('搜索 {0} 条规则', [eff.length]),
-            onChanged: (v) => setState(() => _q = v.trim()),
-          ),
-        ),
-        if (terminal >= 0 && terminal < eff.length - 1)
-          PrismTile(
-            leading: Icon(Icons.warning_amber, color: cs.tertiary),
-            title: Text(
-              tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [eff.length - terminal - 1]),
+    return Padding(
+      padding: MimoPageInsets.padding(context),
+      child: Column(
+        children: [
+          if (_error != null)
+            // Kept Material: prism has no inline page banner (its Banner is a
+            // transient overlay host).
+            MaterialBanner(
+              content: Text(_error!),
+              actions: const [SizedBox.shrink()],
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+            child: prism.SearchField(
+              hintText: tr('搜索 {0} 条规则', [eff.length]),
+              onChanged: (v) => setState(() => _q = v.trim()),
             ),
           ),
-        Expanded(
-          child: ListView.builder(
-            itemCount: shown.length,
-            itemBuilder: (context, k) {
-              final (i, r) = shown[k];
-              final dead = terminal >= 0 && i > terminal;
-              return Container(
-                color: dead
-                    ? cs.tertiaryContainer.withValues(alpha: 0.5)
-                    : null,
-                child: PrismTile(
-                  leading: Text(
-                    '${i + 1}',
-                    style: TextStyle(color: cs.outline, fontSize: 11),
-                  ),
-                  title: Text(
-                    r,
-                    style: const TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 12,
+          if (terminal >= 0 && terminal < eff.length - 1)
+            PrismTile(
+              leading: Icon(Icons.warning_amber, color: cs.tertiary),
+              title: Text(
+                tr('MATCH 之后还有 {0} 条规则，它们永远不会命中', [eff.length - terminal - 1]),
+              ),
+            ),
+          Expanded(
+            child: MimoScrollEdges(
+              bottom: false,
+              child: ListView.builder(
+                padding: const EdgeInsets.only(bottom: 88),
+                itemCount: shown.length,
+                itemBuilder: (context, k) {
+                  final (i, r) = shown[k];
+                  final dead = terminal >= 0 && i > terminal;
+                  return Container(
+                    color: dead
+                        ? cs.tertiaryContainer.withValues(alpha: 0.5)
+                        : null,
+                    child: PrismTile(
+                      leading: Text(
+                        '${i + 1}',
+                        style: TextStyle(color: cs.outline, fontSize: 11),
+                      ),
+                      title: Text(
+                        r,
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 12,
+                        ),
+                      ),
+                      subtitle: dead ? Text(tr('不可达')) : null,
                     ),
-                  ),
-                  subtitle: dead ? Text(tr('不可达')) : null,
-                ),
-              );
-            },
+                  );
+                },
+              ),
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  Widget _providersTab(AppState s) {
+  Widget _providersTab(BuildContext context, AppState s) {
     final cs = Theme.of(context).colorScheme;
     final tt = Theme.of(context).textTheme;
     final geo = _geodata ?? const <GeodataFileStatus>[];
     final list = _providers ?? const <RuleProviderInfo>[];
     return ListView(
-      padding: const EdgeInsets.only(bottom: 88),
+      padding: MimoPageInsets.padding(
+        context,
+        const EdgeInsets.only(bottom: 88),
+      ),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
@@ -310,7 +360,8 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                   children: [
                     Text(tr('离线地理库（GeoData）'), style: tt.titleSmall),
                     Text(
-                      _geoProgress ?? tr('来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256'),
+                      _geoProgress ??
+                          tr('来自 MetaCubeX/meta-rules-dat，更新前自动校验 SHA-256'),
                       style: tt.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                     ),
                   ],
@@ -396,7 +447,9 @@ class _RulesPageState extends ConsumerState<RulesPage> {
                               try {
                                 await s.api?.updateRuleProvider(p.name);
                               } catch (e) {
-                                if (mounted) snack(context, tr('更新失败：{0}', [e]));
+                                if (context.mounted) {
+                                  snack(context, tr('更新失败：{0}', [e]));
+                                }
                               }
                               _updating.remove(p.name);
                               await _load();
@@ -548,10 +601,7 @@ Future<String?> showRuleDialog(
                   value: 'append',
                   child: Text(tr('最后一条 MATCH 之前')),
                 ),
-                DropdownMenuItem(
-                  value: 'prepend',
-                  child: Text(tr('所有订阅规则之前')),
-                ),
+                DropdownMenuItem(value: 'prepend', child: Text(tr('所有配置规则之前'))),
               ],
               onChanged: (v) => set(() => position = v!),
             ),

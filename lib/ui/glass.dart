@@ -5,6 +5,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 
 import 'dock/navigation_dock.dart' as dock;
 import 'prism_bridge.dart';
+import 'glass_style.dart';
 
 import 'theme.dart';
 
@@ -142,26 +143,24 @@ class GlassSegments<T> extends StatelessWidget {
         excluding: !enabled,
         child: IgnorePointer(
           ignoring: !enabled,
-          child: Opacity(
-            opacity: enabled ? 1 : 0.45,
-            child: SizedBox(
-              height: height,
-              child: dock.FloatingNavigationBar(
-                key: ValueKey(enabled),
-                destinations: [
-                  for (final segment in segments)
-                    dock.NavigationDockDestination.text(
-                      label: segment.label,
-                      icon: segment.icon,
-                    ),
-                ],
-                selectedIndex: index < 0 ? 0 : index,
-                labelSize: fontSize,
-                onSelected: (index) {
-                  final value = segments[index].value;
-                  if (value != selected) onChanged?.call(value);
-                },
-              ),
+          // A mode apply temporarily blocks input; keep the same lens and ink
+          // while its in-flight spring lands instead of dimming or remounting it.
+          child: SizedBox(
+            height: height,
+            child: dock.FloatingNavigationBar(
+              destinations: [
+                for (final segment in segments)
+                  dock.NavigationDockDestination.text(
+                    label: segment.label,
+                    icon: segment.icon,
+                  ),
+              ],
+              selectedIndex: index < 0 ? 0 : index,
+              labelSize: fontSize,
+              onSelected: (index) {
+                final value = segments[index].value;
+                if (value != selected) onChanged?.call(value);
+              },
             ),
           ),
         ),
@@ -192,9 +191,7 @@ class _ControlGlass extends StatelessWidget {
       );
     }
     return prism.LiquidGlass(
-      style: lens
-          ? prism.LiquidGlassStyle.lens(scheme)
-          : prism.LiquidGlassStyle.pill(scheme),
+      style: lens ? prism.LiquidGlassStyle.lens(scheme) : glassPill(scheme),
       pressed: pressed,
       child: DecoratedBox(
         decoration: BoxDecoration(
@@ -288,8 +285,9 @@ class _GlassIconButtonState extends State<GlassIconButton> {
   }
 }
 
-/// A frosted toggle: the track stays a thin pane, the knob springs across and
-/// the track warms to the accent when on.
+/// A glass track beneath Flutter's native two-state switch. Material still owns
+/// thumb dragging, gesture cancellation, keyboard actions and switch semantics;
+/// the decorative pane never adds an input target or a semantic node.
 class GlassSwitch extends StatelessWidget {
   const GlassSwitch({
     super.key,
@@ -306,49 +304,48 @@ class GlassSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    final on = accent ?? cs.primary;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onChanged == null ? null : () => onChanged!(!value),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOut,
-        width: 46,
-        height: 28,
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(14),
-          color: value ? on.withValues(alpha: onDark ? 0.75 : 0.90) : null,
-          border: Border.all(
-            color: value
-                ? on.withValues(alpha: 0.6)
-                : (onDark ? Colors.white : Colors.black).withValues(
-                    alpha: 0.18,
-                  ),
-          ),
-        ),
-        child: AnimatedAlign(
-          duration: const Duration(milliseconds: 260),
-          curve: Curves.easeOutBack,
-          alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-          child: Container(
-            width: 22,
-            height: 22,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: Colors.white,
-              boxShadow: [
-                BoxShadow(
-                  color: (value ? on : Colors.black).withValues(alpha: 0.25),
-                  blurRadius: 6,
-                  offset: const Offset(0, 1),
-                ),
-              ],
+    final colors = Theme.of(context).colorScheme;
+    final on = accent ?? colors.primary;
+    final off = onDark ? const Color(0xFF494949) : const Color(0xFFE0E0E0);
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        ExcludeSemantics(
+          child: IgnorePointer(
+            child: Opacity(
+              opacity: onChanged == null ? .38 : 1,
+              child: _ControlGlass(
+                child: const SizedBox(width: 52, height: 32),
+              ),
             ),
           ),
         ),
-      ),
+        Switch(
+          value: value,
+          onChanged: onChanged,
+          materialTapTargetSize: MaterialTapTargetSize.padded,
+          trackColor: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            final color = selected ? on : off;
+            return color.withValues(
+              alpha: states.contains(WidgetState.disabled)
+                  ? .24
+                  : (selected ? .68 : .40),
+            );
+          }),
+          thumbColor: WidgetStateProperty.resolveWith((states) {
+            final selected = states.contains(WidgetState.selected);
+            final color = selected
+                ? colors.onPrimary
+                : (onDark ? const Color(0xFFCACACA) : const Color(0xFF737373));
+            return states.contains(WidgetState.disabled)
+                ? color.withValues(alpha: .38)
+                : color;
+          }),
+          trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+          overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+        ),
+      ],
     );
   }
 }

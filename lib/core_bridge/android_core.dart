@@ -20,10 +20,14 @@ class AndroidCore extends CoreController {
       _ => CoreState.idle,
     };
     _running = state == CoreState.running;
-    return CoreStatus(state, error: m['error'] as String?);
+    return _currentStatus = CoreStatus(state, error: m['error'] as String?);
   }).asBroadcastStream();
 
   bool _running = false;
+  CoreStatus _currentStatus = CoreStatus.idle;
+
+  @override
+  CoreStatus get currentStatus => _currentStatus;
 
   @override
   Stream<CoreStatus> get status => _status;
@@ -99,13 +103,7 @@ class AndroidCore extends CoreController {
   }
 
   @override
-  Future<bool> isEmbedded() async {
-    try {
-      return await endpoint() is TcpEndpoint;
-    } catch (_) {
-      return false;
-    }
-  }
+  Future<bool> isEmbedded() async => true;
 
   @override
   bool get supportsPerApp => true;

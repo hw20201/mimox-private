@@ -9,7 +9,9 @@ import '../l10n/l10n.dart';
 import 'card_panel.dart';
 import 'common.dart';
 import 'import_page.dart';
+import 'capsule/popup.dart' as capsule;
 import 'prism_bridge.dart';
+import 'glass_style.dart';
 import 'prism_tiles.dart';
 import 'profile_panels.dart';
 import 'profiles_page.dart';
@@ -35,7 +37,7 @@ class ProfilePickerButton extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final busy = ref.watch(appStateProvider.select((s) => s.busy));
     return PrismBridge(
-      child: prism.PopupAnchor(
+      child: capsule.PopupAnchor(
         targetBuilder: (open) => prism.IconButton(
           onPressed: busy ? null : open,
           tooltip: tr('切换配置'),
@@ -45,7 +47,7 @@ class ProfilePickerButton extends ConsumerWidget {
             padding: EdgeInsets.zero,
             backgroundColor: Colors.transparent,
             backgroundBuilder: prism.LiquidGlass.buttonBackground(
-              (_) => prism.LiquidGlassStyle.regular(prismSchemeOf(context)),
+              (_) => glassControl(prismSchemeOf(context)),
             ),
           ),
         ),
@@ -100,7 +102,8 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
       _data = _load(s);
     }
     final lib = s.profiles.where((p) => p.kind == 'library').firstOrNull;
-    final subs = s.profiles.where((p) => p.kind != 'library').toList();
+    final subs = s.profiles.where((p) => p.kind == 'subscription').toList();
+    final locals = s.profiles.where((p) => p.kind == 'local_yaml').toList();
     final active = s.active;
     final list = FutureBuilder(
       future: _data,
@@ -108,7 +111,9 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
         final d = snap.data;
         final own = d?.$1 ?? const <Node>[];
         // Index sections rather than materializing a widget for every node.
-        final libraryRows = lib == null ? 0 : own.length + 2;
+        final libraryRows = lib == null
+            ? 0
+            : own.length + 2 + (locals.isEmpty ? 0 : locals.length + 1);
         return ListView.builder(
           shrinkWrap: !widget.anchored,
           padding: const EdgeInsets.only(bottom: 8),
@@ -131,12 +136,28 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
                 return _Choice(
                   icon: Icons.inventory_2_rounded,
                   title: tr('整个节点库'),
-                  subtitle: d == null ? null : tr('{0} 个节点，规则自由选择', [d.$2]),
+                  subtitle: d == null ? null : tr('{0} 个节点', [d.$2]),
                   selected: active?.id == lib.id && active?.soloNode == null,
                   onTap: s.busy
                       ? null
                       : () => _use(() {
                           if (!s.busy) s.setActive(lib.id);
+                        }),
+                );
+              }
+              final localIndex = index - own.length - 3;
+              if (index >= own.length + 2) {
+                if (localIndex < 0) return heading(tr('本地来源'));
+                final p = locals[localIndex];
+                return _Choice(
+                  icon: Icons.description_rounded,
+                  title: p.name,
+                  subtitle: tr('完整配置 · 保留原文、规则与 DNS'),
+                  selected: p.isActive,
+                  onTap: s.busy
+                      ? null
+                      : () => _use(() {
+                          if (!s.busy) s.setActive(p.id);
                         }),
                 );
               }
@@ -154,18 +175,16 @@ class _ProfilePickerState extends ConsumerState<_ProfilePicker> {
               );
             }
             final subIndex = index - libraryRows - 1;
-            if (subIndex < 0) return heading(tr('订阅与本地配置'));
+            if (subIndex < 0) return heading(tr('订阅'));
             if (subs.isEmpty) {
               return Padding(
                 padding: const EdgeInsets.all(20),
-                child: Text(tr('还没有订阅或本地配置')),
+                child: Text(tr('还没有订阅')),
               );
             }
             final p = subs[subIndex];
             return _Choice(
-              icon: p.kind == 'local_yaml'
-                  ? Icons.description_rounded
-                  : Icons.cloud_rounded,
+              icon: Icons.cloud_rounded,
               title: p.name,
               subtitle: d == null ? null : tr('{0} 个节点', [d.$3[p.id] ?? 0]),
               selected: p.isActive,

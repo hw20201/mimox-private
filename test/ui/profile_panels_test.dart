@@ -6,6 +6,7 @@ import 'package:mimox/app/providers.dart';
 import 'package:mimox/l10n/l10n.dart';
 import 'package:mimox/ui/prism_bridge.dart';
 import 'package:mimox/ui/prism_l10n.dart';
+import 'package:mimox/ui/capsule/popup.dart' as capsule;
 import 'package:mimox/ui/profile_panels.dart';
 import 'package:mimox/ui/profile_picker.dart';
 import 'package:mimox/ui/theme.dart';
@@ -76,9 +77,41 @@ Future<void> _pump(
 }
 
 void main() {
+  testWidgets('panel glass hands off the same material on opening and return', (
+    t,
+  ) async {
+    await _pump(t);
+    await t.tap(find.text(tr('查看节点')));
+    await t.pump(const Duration(milliseconds: 120));
+    final frame = find.byType(ProfilePanelFrame);
+    final pane = find.descendant(
+      of: frame,
+      matching: find.byType(capsule.PopupMenuCard),
+    );
+    expect(pane, findsOneWidget);
+    expect(t.widget<capsule.PopupMenuCard>(pane).bare, isTrue);
+    final opening = t.widget<capsule.PopupMenuCard>(pane);
+    await t.pumpAndSettle();
+    final settled = t.widget<capsule.PopupMenuCard>(pane);
+    expect(settled.bare, isFalse);
+    expect(settled.glass, opening.glass);
+    expect(settled.rim, isNotNull);
+    expect(settled.shadows, isNotEmpty);
+    final context = t.element(frame);
+    Navigator.of(context).pop();
+    await t.pump();
+    final returning = t.widget<capsule.PopupMenuCard>(pane);
+    expect(returning.bare, isTrue);
+    expect(returning.glass, settled.glass);
+    await t.pumpAndSettle();
+    expect(frame, findsNothing);
+    expect(find.text(tr('查看节点')).hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('node control starts the real popup on pointer down', (t) async {
     await _pump(t);
-    expect(find.byType(prism.PopupAnchor), findsOneWidget);
+    expect(find.byType(capsule.PopupAnchor), findsOneWidget);
     final gesture = await t.startGesture(t.getCenter(find.text(tr('查看节点'))));
     await t.pump();
     expect(find.byType(ProfilePanelFrame), findsOneWidget);
