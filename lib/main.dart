@@ -36,6 +36,8 @@ DesktopShell? desktopShell;
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Compile and decode alongside independent startup IO, ahead of the first globe.
+  unawaited(Globe.preload());
   demoMode = args.contains('--demo');
   if (demoMode) {
     // Settings in memory only: the user's settings file is never written.
@@ -60,15 +62,6 @@ Future<void> main(List<String> args) async {
     await desktopShell!.init(startHidden: args.contains(DesktopShell.minimizedFlag));
     unawaited(state.refreshTunStatus());
   }
-  if (!demoMode) {
-    if (DesktopShell.supported) unawaited(UrlSchemes.ensureRegistered());
-    await DeepLinks.instance.init(
-      args: args,
-      onActivate: () async {
-        await desktopShell?.show();
-      },
-    );
-  }
   runApp(ProviderScope(
     overrides: [appStateProvider.overrideWith((ref) => state)],
     child: const MimoXApp(),
@@ -79,10 +72,18 @@ Future<void> main(List<String> args) async {
       debugPrint('deferred geodata unavailable: $e');
     }));
     state.scheduleCorePreparation();
+    // HomeShell now listens for links and its Navigator is ready. Native
+    // initial-link retrieval must not delay runApp or the first frame.
+    if (!demoMode) {
+      if (DesktopShell.supported) unawaited(UrlSchemes.ensureRegistered());
+      unawaited(DeepLinks.instance.init(
+        args: args,
+        onActivate: () async {
+          await desktopShell?.show();
+        },
+      ));
+    }
   });
-  // The earth page then opens on the real earth: the shader and its textures
-  // are decoded while the user is still on the first screen.
-  unawaited(Globe.preload());
   final tour = args.indexOf('--tour');
   if (demoMode && tour >= 0 && tour + 1 < args.length) unawaited(runTour(state, args[tour + 1]));
 }

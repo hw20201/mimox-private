@@ -51,11 +51,14 @@ class AppState extends ChangeNotifier {
   static Future<AppState> open() async {
     // --demo (app/demo.dart): a temporary folder and an in-memory database,
     // never the user's own.
-    final dir = demoMode ? await Directory.systemTemp.createTemp('mimox-demo') : await getApplicationSupportDirectory();
+    final (dir, prefs) = await (
+      demoMode ? Directory.systemTemp.createTemp('mimox-demo') : getApplicationSupportDirectory(),
+      SharedPreferences.getInstance(),
+    ).wait;
     final db = AppDb(demoMode ? NativeDatabase.memory() : driftDatabase(name: 'mimox'));
     final core = CoreController.create();
     final repo = ProfileRepo(db, dir, validator: core.validate);
-    final settings = AppSettings(await SharedPreferences.getInstance());
+    final settings = AppSettings(prefs);
     final s = AppState._(db, repo, core, ConfigApplier(repo, core, dir), settings, dir);
     await s._init();
     return s;
@@ -158,14 +161,20 @@ class AppState extends ChangeNotifier {
 
   bool get running => status.state == CoreState.running;
 
-  Future<void> _init({bool checkUpdateNotice = true}) async {
+  Future<void> _restoreSystemProxy() async {
     // A backup left behind means the last run crashed with the proxy set.
     try {
       await core.restoreStaleSystemProxy();
     } catch (e) {
       lastError = tr('系统代理：{0}', ['$e']);
     }
-    libraryId = await repo.libraryId();
+  }
+
+  Future<void> _init({bool checkUpdateNotice = true}) async {
+    // These independent reads can overlap, but both finish before profiles
+    // become actionable or any core status subscription can attach.
+    final (_, id) = await (_restoreSystemProxy(), repo.libraryId()).wait;
+    libraryId = id;
     await refreshProfiles();
     if (active == null && libraryId != null) {
       await repo.setActive(libraryId!);
