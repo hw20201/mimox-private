@@ -745,7 +745,7 @@ class _GlobePainter extends CustomPainter {
       ..setFloat(7, sun.z)
       ..setFloat(8, v.t)
       ..setFloat(11, reveal);
-    canvas.drawRect(Rect.fromCircle(center: c, radius: r * 1.12), g.paint);
+    canvas.drawCircle(c, r * 1.10, g.paint);
   }
 
   /// Just the water, for the first beat of the arrival.

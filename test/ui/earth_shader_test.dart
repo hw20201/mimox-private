@@ -134,11 +134,11 @@ void main() {
         final g = packed.getUint8(i + 1);
         final b = packed.getUint8(i + 2);
         final a = packed.getUint8(i + 3);
-        hasNightSignal |= r != 0;
-        hasCloudSignal |= g != 0;
-        hasIndependentChannels |= r != g;
-        opaque &= a == 255;
-        blueIsZero &= b == 0;
+        hasNightSignal = hasNightSignal || r != 0;
+        hasCloudSignal = hasCloudSignal || g != 0;
+        hasIndependentChannels = hasIndependentChannels || r != g;
+        opaque = opaque && a == 255;
+        blueIsZero = blueIsZero && b == 0;
       }
       expect(hasNightSignal, isTrue, reason: 'packed R channel is empty');
       expect(hasCloudSignal, isTrue, reason: 'packed G channel is empty');
