@@ -93,19 +93,22 @@ class MimoXApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final s = ref.watch(settingsProvider);
+    final (language, dynamicColor, paletteId, uiMode, themeMode) = ref.watch(
+      settingsProvider.select((s) => (s.language, s.dynamicColor, s.palette, s.uiMode, s.themeMode)),
+    );
     // F-SET-6: "system" means English unless the system language is Chinese.
-    final lang = s.language == 'system'
+    final lang = language == 'system'
         ? (WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh' ? 'zh' : 'en')
-        : s.language;
+        : language;
     L10n.english = lang == 'en';
     return DynamicColorBuilder(builder: (light, dark) {
       // "动态取色" only swaps the accent; the rest of the palette stays MimoX.
       // Android only (Material You); desktop keeps the MimoX palette.
-      final dynamic = s.dynamicColor && Platform.isAndroid;
+      final dynamic = dynamicColor && Platform.isAndroid;
       final accent = dynamic ? light?.primary : null;
-      final palette = paletteById(s.palette);
-      final earth = s.uiMode == UiMode.earth;
+      final palette = paletteById(paletteId);
+      final earth = uiMode == UiMode.earth;
+      final darkTheme = buildMimoTheme(Brightness.dark, accent: dynamic ? dark?.primary : null, palette: palette, space: earth);
       return AnnotatedRegion<SystemUiOverlayStyle>(
         value: const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
         child: MaterialApp(
@@ -125,9 +128,9 @@ class MimoXApp extends ConsumerWidget {
           // Earth mode: every page in the globe's space colours (dark), so
           // the pages behind it match; standard and advanced follow the
           // chosen theme.
-          themeMode: earth ? ThemeMode.dark : s.themeMode,
-          theme: buildMimoTheme(Brightness.light, accent: accent, palette: palette),
-          darkTheme: buildMimoTheme(Brightness.dark, accent: dynamic ? dark?.primary : null, palette: palette, space: earth),
+          themeMode: earth ? ThemeMode.dark : themeMode,
+          theme: earth ? darkTheme : buildMimoTheme(Brightness.light, accent: accent, palette: palette),
+          darkTheme: darkTheme,
           // Windows: MimoX's own title bar over the pages.
           // Small windows: the compact panel over every page.
           // The prism theme sits above the navigator, so prism components and

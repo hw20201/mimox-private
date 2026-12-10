@@ -128,16 +128,26 @@ Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
   }
 }();
 
+int? _sunEpochSecond;
+({double x, double y, double z})? _cachedSun;
+
 /// Unit vector towards the sun (world space) at [t]: subsolar latitude from
-/// the solar declination, longitude from the UTC time of day.
+/// the solar declination, longitude from the UTC time of day. The original
+/// formula reads whole UTC seconds, so reuse it only inside that same second.
 ({double x, double y, double z}) sunVector(DateTime t) {
+  final micros = t.microsecondsSinceEpoch;
+  final second =
+      (micros - micros % Duration.microsecondsPerSecond) ~/
+      Duration.microsecondsPerSecond;
+  if (_sunEpochSecond == second) return _cachedSun!;
   final u = t.toUtc();
   final doy = u.difference(DateTime.utc(u.year)).inHours / 24.0;
   final decl =
       -23.44 * math.cos(2 * math.pi / 365 * (doy + 10)) * math.pi / 180;
   final hours = u.hour + u.minute / 60 + u.second / 3600;
   final lon = -(hours - 12) * 15 * math.pi / 180;
-  return (
+  _sunEpochSecond = second;
+  return _cachedSun = (
     x: math.cos(decl) * math.sin(lon),
     y: math.sin(decl),
     z: math.cos(decl) * math.cos(lon),

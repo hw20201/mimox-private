@@ -185,15 +185,37 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     if (mounted) setState(() {});
   }
 
+  bool _geoRequested = false;
+
+  void _requestGeoIpIfNeeded(AppState s, List<String> leaves) {
+    if (_geo != null || _geoRequested) return;
+    if (!leaves.any((name) {
+      if (nodeRegion(s, name) != null) return false;
+      final node = s.nodeByName[name];
+      if (node == null) return false;
+      try {
+        final server = nodeSpecOf(node)?['server'];
+        return server is String && server.isNotEmpty;
+      } catch (_) {
+        return false;
+      }
+    })) {
+      return;
+    }
+    _geoRequested = true;
+    // Don't compete with the first globe frame when names already locate nodes.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      loadGeoIp().then((_) {
+        if (mounted) setState(() {});
+      });
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     HostResolver.instance.addListener(_onHostResolved);
-    if (_geo == null) {
-      loadGeoIp().then((_) {
-        if (mounted) setState(() {});
-      });
-    }
   }
 
   @override
@@ -236,6 +258,7 @@ class _EarthPageState extends ConsumerState<EarthPage> {
     final s = ref.watch(appStateProvider);
     final g = s.primaryGroup;
     final leaves = g == null ? const <String>[] : s.leavesOf(g.name);
+    _requestGeoIpIfNeeded(s, leaves);
     final regions = groupByRegion(leaves, (n) => nodeRegion(s, n));
     final chain = g == null ? const <String>[] : s.chainOf(g.name);
     final leaf = chain.isEmpty ? null : chain.last;

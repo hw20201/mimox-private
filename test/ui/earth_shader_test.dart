@@ -1,7 +1,11 @@
+import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mimox/ui/theme.dart';
 
 const _canvasSize = 128;
 const _globeRadius = 48.0;
@@ -23,20 +27,23 @@ Future<ui.Image> _renderEarth(
   ui.FragmentShader shader,
   ui.Image day,
   ui.Image nightClouds,
-  double reveal,
-) async {
+  double reveal, {
+  double lon = 0,
+  double lat = 0,
+  ({double x, double y, double z}) sun = (x: 0, y: 0, z: 1),
+  double alpha = 1,
+  bool sphere = false,
+}) async {
   const center = ui.Offset(_canvasSize / 2, _canvasSize / 2);
   shader
     ..setFloat(0, center.dx)
     ..setFloat(1, center.dy)
     ..setFloat(2, _globeRadius)
-    ..setFloat(3, 0)
-    ..setFloat(4, 0)
-    // Face the fixed sun directly at the test globe. This keeps the result
-    // deterministic and makes both the surface and the reveal observable.
-    ..setFloat(5, 0)
-    ..setFloat(6, 0)
-    ..setFloat(7, 1)
+    ..setFloat(3, lon * math.pi / 180)
+    ..setFloat(4, lat * math.pi / 180)
+    ..setFloat(5, sun.x)
+    ..setFloat(6, sun.y)
+    ..setFloat(7, sun.z)
     ..setFloat(8, 0)
     // Keep the original 4096x2048 geographic shelf radius even though day is
     // decoded at targetWidth 2048.
@@ -48,9 +55,48 @@ Future<ui.Image> _renderEarth(
 
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
+  if (sphere) {
+    // The same loading sphere used below the production appear cross-fade.
+    canvas.drawCircle(
+      center,
+      _globeRadius * 1.22,
+      ui.Paint()
+        ..shader =
+            RadialGradient(
+              colors: [
+                Mimo.indigo.withValues(alpha: 0.35),
+                Mimo.violet.withValues(alpha: 0.10),
+                const Color(0x00000000),
+              ],
+              stops: const [0.78, 0.88, 1],
+            ).createShader(
+              ui.Rect.fromCircle(center: center, radius: _globeRadius * 1.22),
+            ),
+    );
+    canvas.drawCircle(
+      center,
+      _globeRadius,
+      ui.Paint()
+        ..shader =
+            const RadialGradient(
+              center: Alignment(-0.35, -0.4),
+              radius: 1.1,
+              colors: [Color(0xFF1E2A5E), Color(0xFF0A0F2C)],
+            ).createShader(
+              ui.Rect.fromCircle(center: center, radius: _globeRadius),
+            ),
+    );
+  }
+  if (alpha < 1) {
+    canvas.saveLayer(
+      ui.Rect.fromCircle(center: center, radius: _globeRadius * 1.12),
+      ui.Paint()..color = const ui.Color(0xFFFFFFFF).withValues(alpha: alpha),
+    );
+  }
   // Match the intended production clip. Pixels outside this circle must stay
   // transparent even though the fragment shader contains an atmosphere halo.
   canvas.drawCircle(center, _globeRadius * 1.10, ui.Paint()..shader = shader);
+  if (alpha < 1) canvas.restore();
   final picture = recorder.endRecording();
   try {
     return await picture.toImage(_canvasSize, _canvasSize);
@@ -103,6 +149,27 @@ void main() {
       // selects the dot-globe fallback. This direct load is the shader gate.
       final program = await ui.FragmentProgram.fromAsset('shaders/earth.frag');
       shader = program.fragmentShader();
+      const contract = {
+        'uCenter': (0, 2),
+        'uRadius': (2, 1),
+        'uView': (3, 2),
+        'uSun': (5, 3),
+        'uTime': (8, 1),
+        'uTexel': (9, 2),
+        'uReveal': (11, 1),
+      };
+      for (final entry in contract.entries) {
+        for (var i = 0; i < entry.value.$2; i++) {
+          expect(
+            shader.getUniformFloat(entry.key, i).shaderIndex,
+            entry.value.$1 + i,
+          );
+        }
+        expect(
+          () => shader!.getUniformFloat(entry.key, entry.value.$2),
+          throwsRangeError,
+        );
+      }
 
       day = await _decodeAsset('assets/earth/day.jpg', targetWidth: 2048);
       nightClouds = await _decodeAsset('assets/earth/night_clouds.png');
@@ -171,6 +238,128 @@ void main() {
       nightClouds?.dispose();
       day?.dispose();
       shader?.dispose();
+    }
+  });
+
+  test('fixed view, sun, reveal and alpha render matrix', () async {
+    // Optional local captures keep the pre-change output outside app assets.
+    // This test always renders the real shader; comparison is opt-in because
+    // no second, permanently frozen shader or platform-specific golden ships.
+    const outputPath = String.fromEnvironment('EARTH_SHADER_OUTPUT');
+    const baselinePath = String.fromEnvironment('EARTH_SHADER_BASELINE');
+    for (final path in [outputPath, baselinePath]) {
+      if (path.isNotEmpty) {
+        expect(path.startsWith('.dart_tool/'), isTrue);
+        expect(path.split('/'), isNot(contains('..')));
+      }
+    }
+    final output = outputPath.isEmpty ? null : Directory(outputPath);
+    await output?.create(recursive: true);
+    final program = await ui.FragmentProgram.fromAsset('shaders/earth.frag');
+    final shader = program.fragmentShader();
+    final day = await _decodeAsset('assets/earth/day.jpg', targetWidth: 2048);
+    final nightClouds = await _decodeAsset('assets/earth/night_clouds.png');
+    const views = [
+      (lon: -150.0, lat: -35.0),
+      (lon: 0.0, lat: 0.0),
+      (lon: 110.0, lat: 18.0),
+    ];
+    final suns = [
+      (x: 0.0, y: 0.0, z: 1.0),
+      (x: 1.0, y: 0.0, z: 0.0),
+      (x: -0.4, y: 0.3, z: -math.sqrt(0.75)),
+    ];
+    const steps = [0.0, 0.5, 1.0];
+    var frames = 0;
+    var changedFrames = 0;
+    var changedChannels = 0;
+    var maxDelta = 0;
+    var totalDelta = 0;
+    try {
+      for (var vi = 0; vi < views.length; vi++) {
+        for (var si = 0; si < suns.length; si++) {
+          for (var ri = 0; ri < steps.length; ri++) {
+            for (var ai = 0; ai < steps.length; ai++) {
+              for (final sphere in [false, true]) {
+                final name =
+                    'view${vi}_sun${si}_reveal${ri}_alpha${ai}_${sphere ? 'sphere' : 'clear'}';
+                final image = await _renderEarth(
+                  shader,
+                  day,
+                  nightClouds,
+                  steps[ri],
+                  lon: views[vi].lon,
+                  lat: views[vi].lat,
+                  sun: suns[si],
+                  alpha: steps[ai],
+                  sphere: sphere,
+                );
+                try {
+                  final data = await _rgba(image);
+                  final bytes = data.buffer.asUint8List(
+                    data.offsetInBytes,
+                    data.lengthInBytes,
+                  );
+                  expect(bytes.length, _canvasSize * _canvasSize * 4);
+                  if (!sphere) {
+                    expect(_alphaAt(data, 0, 0), 0);
+                    expect(
+                      _alphaAt(data, _canvasSize ~/ 2, _canvasSize ~/ 2),
+                      (steps[ai] * 255).round(),
+                    );
+                  }
+                  if (output != null) {
+                    await File('${output.path}/$name.rgba').writeAsBytes(bytes);
+                    final png = (await image.toByteData(
+                      format: ui.ImageByteFormat.png,
+                    ))!;
+                    await File('${output.path}/$name.png').writeAsBytes(
+                      png.buffer.asUint8List(
+                        png.offsetInBytes,
+                        png.lengthInBytes,
+                      ),
+                    );
+                  }
+                  if (baselinePath.isNotEmpty) {
+                    final before = await File('$baselinePath/$name.rgba')
+                        .readAsBytes();
+                    expect(before.length, bytes.length);
+                    var changed = false;
+                    for (var i = 0; i < bytes.length; i++) {
+                      final delta = (before[i] - bytes[i]).abs();
+                      if (delta == 0) continue;
+                      changed = true;
+                      changedChannels++;
+                      totalDelta += delta;
+                      maxDelta = math.max(maxDelta, delta);
+                    }
+                    if (changed) changedFrames++;
+                  }
+                  frames++;
+                } finally {
+                  image.dispose();
+                }
+              }
+            }
+          }
+        }
+      }
+      expect(frames, 162);
+      if (baselinePath.isNotEmpty) {
+        // ignore: avoid_print
+        print(
+          'earth pixel comparison: $frames frames, $changedFrames changed frames, $changedChannels changed channels, max delta $maxDelta, total absolute delta $totalDelta',
+        );
+        expect(
+          changedChannels,
+          0,
+          reason: 'fixed render output changed; inspect the local capture before accepting a shader optimization',
+        );
+      }
+    } finally {
+      nightClouds.dispose();
+      day.dispose();
+      shader.dispose();
     }
   });
 }
