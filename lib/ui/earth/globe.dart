@@ -74,15 +74,31 @@ class Globe extends StatefulWidget {
 /// The shader and its land texture, loaded once. Null when the GPU path is
 /// unavailable; the dot-matrix globe is used then.
 class _Gpu {
-  _Gpu(this.shader, this.day, this.night, this.clouds);
+  _Gpu(this.shader, this.day, this.nightClouds) {
+    shader
+      // Keep the original geographic shelf radius after day downsampling.
+      ..setFloat(9, 1 / 4096)
+      ..setFloat(10, 1 / 2048)
+      ..setImageSampler(0, day, filterQuality: FilterQuality.medium)
+      ..setImageSampler(1, nightClouds, filterQuality: FilterQuality.medium);
+    paint = Paint()..shader = shader;
+  }
   final ui.FragmentShader shader;
-  final ui.Image day, night, clouds;
+  final ui.Image day, nightClouds;
+  late final Paint paint;
 }
 
-Future<ui.Image> _asset(String path) async {
+Future<ui.Image> _asset(String path, {int? targetWidth}) async {
   final data = await rootBundle.load(path);
-  final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
-  return (await codec.getNextFrame()).image;
+  final codec = await ui.instantiateImageCodec(
+    data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+    targetWidth: targetWidth,
+  );
+  try {
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec.dispose();
+  }
 }
 
 Future<_Gpu?>? _gpuLoad;
@@ -92,22 +108,21 @@ Future<_Gpu?>? _gpuLoad;
 _Gpu? _gpuReady;
 
 Future<_Gpu?> _loadGpu() => _gpuLoad ??= () async {
+  final images = <ui.Image>[];
+  ui.FragmentShader? shader;
   try {
     final program = await ui.FragmentProgram.fromAsset('shaders/earth.frag');
-    // NASA Blue Marble / Black Marble (public domain), clouds by Solar
-    // System Scope (CC BY 4.0); see assets/earth/README.md.
-    final imgs = await Future.wait([
-      _asset('assets/earth/day.jpg'),
-      _asset('assets/earth/night.jpg'),
-      _asset('assets/earth/clouds.jpg'),
-    ]);
-    return _gpuReady = _Gpu(
-      program.fragmentShader(),
-      imgs[0],
-      imgs[1],
-      imgs[2],
-    );
+    // Sequential decoding bounds peak native memory. The packed image keeps
+    // night in R and drifting clouds in G, with opaque alpha (no premultiply).
+    images.add(await _asset('assets/earth/day.jpg', targetWidth: 2048));
+    images.add(await _asset('assets/earth/night_clouds.png'));
+    shader = program.fragmentShader();
+    return _gpuReady = _Gpu(shader, images[0], images[1]);
   } catch (e) {
+    shader?.dispose();
+    for (final image in images) {
+      image.dispose();
+    }
     debugPrint('earth shader unavailable: $e');
     return null;
   }
@@ -729,16 +744,8 @@ class _GlobePainter extends CustomPainter {
       ..setFloat(6, sun.y)
       ..setFloat(7, sun.z)
       ..setFloat(8, v.t)
-      ..setFloat(9, 1 / g.day.width)
-      ..setFloat(10, 1 / g.day.height)
-      ..setFloat(11, reveal)
-      ..setImageSampler(0, g.day, filterQuality: FilterQuality.medium)
-      ..setImageSampler(1, g.night, filterQuality: FilterQuality.medium)
-      ..setImageSampler(2, g.clouds, filterQuality: FilterQuality.medium);
-    canvas.drawRect(
-      Rect.fromCircle(center: c, radius: r * 1.12),
-      Paint()..shader = g.shader,
-    );
+      ..setFloat(11, reveal);
+    canvas.drawRect(Rect.fromCircle(center: c, radius: r * 1.12), g.paint);
   }
 
   /// Just the water, for the first beat of the arrival.

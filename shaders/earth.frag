@@ -10,11 +10,10 @@ uniform float uRadius;
 uniform vec2 uView;   // lon0, lat0 (radians): the point facing the viewer
 uniform vec3 uSun;    // unit vector towards the sun, world space
 uniform float uTime;
-uniform vec2 uTexel;  // 1 / day texture size
+uniform vec2 uTexel;  // original day texel size (geographic shelf radius)
 uniform float uReveal; // 0..1 arrival: the land and air grow out of the ocean
 uniform sampler2D uDay;    // Blue Marble (flat navy ocean)
-uniform sampler2D uNight;  // city lights, grey
-uniform sampler2D uClouds; // cloud cover, grey
+uniform sampler2D uNightClouds; // R: city lights, G: cloud cover, opaque alpha
 
 out vec4 fragColor;
 
@@ -115,7 +114,7 @@ void main() {
 
   // ---- clouds drift eastward slowly
   vec2 cuv = vec2(fract(uv.x + uTime * 0.0006), uv.y);
-  float cloud = texture(uClouds, cuv).r;
+  float cloud = texture(uNightClouds, cuv).g;
   cloud = smoothstep(0.12, 0.85, cloud) * grow;
 
   // ---- lighting
@@ -132,7 +131,7 @@ void main() {
 
   // ---- night: Black Marble lights, faint moonlit continents
   float night = 1.0 - dayAmt;
-  float lights = texture(uNight, uv).r;
+  float lights = texture(uNightClouds, uv).r;
   lights = smoothstep(0.08, 0.9, lights);
   col += vec3(1.0, 0.72, 0.40) * lights * night * 1.25 * (1.0 - cloud * 0.75);
   col += (surface * 0.07 + vec3(0.004, 0.008, 0.022)) * night;

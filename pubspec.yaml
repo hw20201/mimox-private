@@ -85,7 +85,9 @@ flutter:
   # Initial geodata (MetaCubeX/meta-rules-dat, GPL-3.0), see lib/app/geodata.dart
   assets:
     - assets/geo/
-    - assets/earth/
+    - assets/earth/day.jpg
+    - assets/earth/night_clouds.png
+    - assets/earth/README.md
     - assets/icon/icon_1024.png
     - assets/icon/tray.ico
 
