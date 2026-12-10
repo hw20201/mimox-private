@@ -164,6 +164,8 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
   final _v = _View();
   late final Ticker _ticker;
   Duration _last = Duration.zero;
+  double _idlePaintElapsed = 0;
+  static const _idlePaintInterval = 1 / 30;
   bool _dragging = false;
   double _zoomAtStart = 1;
   double _idleFor = 10; // seconds since the last interaction
@@ -288,6 +290,14 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
     final dt = ((now - _last).inMicroseconds / 1e6).clamp(0.0, 0.1);
     _last = now;
     if (_popupPin != null) return;
+    // Read before advancing the animations so their final frame is full rate.
+    final idle =
+        !_dragging &&
+        _anim == null &&
+        _spinLon.abs() <= 0.5 &&
+        _idleFor > 6 &&
+        !_gpuLoading &&
+        (_gpu == null || (_v.appear >= 1 && _v.reveal >= 1));
     _v.t += dt;
     if (_gpu != null) {
       // The arrival starts when the earth can actually be drawn: while the
@@ -319,6 +329,15 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
       } else if (_idleFor > 6) {
         _v.lon += 3.5 * dt; // idle drift, west to east
       }
+    }
+    // Keep simulation time and angular speed at vsync; only the expensive
+    // painter/label notifications are limited while the globe drifts idle.
+    if (idle) {
+      _idlePaintElapsed += dt;
+      if (_idlePaintElapsed < _idlePaintInterval) return;
+      _idlePaintElapsed %= _idlePaintInterval;
+    } else {
+      _idlePaintElapsed = 0;
     }
     _v.tick();
   }
@@ -407,10 +426,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
               selected: pin.selected,
               onPressed: enabled ? begin : null,
               child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                 child: Text(
                   pin.label,
                   key: ValueKey('region-capsule-${pin.id}'),
@@ -1083,14 +1099,16 @@ class _GlobePainter extends CustomPainter {
 class StarField extends StatelessWidget {
   const StarField({super.key});
   @override
-  Widget build(BuildContext context) =>
-      CustomPaint(painter: _Stars(), size: Size.infinite);
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: CustomPaint(painter: _Stars(), size: Size.infinite),
+  );
 }
 
 class _Stars extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final rnd = math.Random(7);
+    final paint = Paint();
     for (var i = 0; i < 140; i++) {
       final o = Offset(
         rnd.nextDouble() * size.width,
@@ -1099,7 +1117,7 @@ class _Stars extends CustomPainter {
       canvas.drawCircle(
         o,
         rnd.nextDouble() * 1.1 + 0.2,
-        Paint()
+        paint
           ..color = Colors.white.withValues(
             alpha: rnd.nextDouble() * 0.5 + 0.1,
           ),
