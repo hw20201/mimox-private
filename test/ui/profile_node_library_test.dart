@@ -227,6 +227,18 @@ Future<void> _pumpInfo(WidgetTester t, AppState state) async {
   await t.pumpAndSettle();
 }
 
+
+/// Yields a few real event-loop turns so background isolate work
+/// (loadOfflineGroups / config generation via compute()) finishes before a
+/// runAsync DB read. A read issued while a compute() isolate is still
+/// starting can stall the drift query in the test environment.
+Future<void> _settleBackground(WidgetTester t) async {
+  for (var i = 0; i < 5; i++) {
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await t.pump(const Duration(milliseconds: 16));
+  }
+}
+
 Future<void> _change(
   WidgetTester t,
   AppState state,
@@ -569,6 +581,7 @@ void main() {
         () => f.state.dataRevision > revision && !f.state.busy,
       );
       expect(find.byType(ImportPage), findsNothing);
+      await _settleBackground(t);
       final own = await t.runAsync(
         () => f.state.repo.nodesOf(f.state.libraryId!),
       );
@@ -611,6 +624,7 @@ rules:
         () => f.state.active?.id == id && !f.state.busy,
       );
       expect(f.state.active?.kind, 'local_yaml');
+      await _settleBackground(t);
       expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
         f.sub[0].id,
         f.own[0],

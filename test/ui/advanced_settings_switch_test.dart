@@ -234,6 +234,9 @@ void main() {
       await _show(t, 'unified-delay');
       final explicitOff = _track(t, 'unified-delay');
       await _show(t, 'tcp-concurrent');
+      // The inherited row's switch is built once its settings state loads;
+      // wait for it instead of assuming it is already in the tree.
+      await _wait(t, () => _hasSwitch('tcp-concurrent'));
       expect(f.state.settings.advancedAt('tcp-concurrent'), isNull);
       expect(_control(t, 'tcp-concurrent').value, isFalse);
       final inheritedOff = _track(t, 'tcp-concurrent');
