@@ -277,6 +277,13 @@ void main() {
     await t.pump(const Duration(milliseconds: 600));
     expect(route.animation!.status, AnimationStatus.completed);
     expectTypography();
+    expect(
+      find.ancestor(
+        of: find.byType(CustomScrollView),
+        matching: find.byType(prism.LiquidGlass),
+      ),
+      findsOneWidget,
+    );
     await t.binding.handlePopRoute();
     await t.pump();
     await t.pump(const Duration(milliseconds: 120));
@@ -300,6 +307,10 @@ void main() {
     expect(find.text('Hidden 2'), findsNothing);
     expect(
       find.descendant(of: _anchor, matching: find.byType(prism.LiquidGlass)),
+      findsNothing,
+    );
+    expect(
+      find.descendant(of: _anchor, matching: find.byType(prism.PressSurface)),
       findsOneWidget,
     );
     expect(t.takeException(), isNull);

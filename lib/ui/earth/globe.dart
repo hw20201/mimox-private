@@ -398,27 +398,25 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
                   }
                 : null,
             child: prism.PressSurface(
-              fill: Colors.transparent,
+              fill: const Color(0xA6101628),
               shape: const StadiumBorder(),
+              side: const BorderSide(color: Color(0x33FFFFFF), width: 0.75),
               minimum: const BoxConstraints(),
               tapTarget: Size.zero,
               textStyle: style,
               selected: pin.selected,
               onPressed: enabled ? begin : null,
-              child: prism.LiquidGlass(
-                style: prism.LiquidGlassStyle.regular(prismSchemeOf(context)),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 3,
-                  ),
-                  child: Text(
-                    pin.label,
-                    key: ValueKey('region-capsule-${pin.id}'),
-                    style: style,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 6,
+                  vertical: 3,
+                ),
+                child: Text(
+                  pin.label,
+                  key: ValueKey('region-capsule-${pin.id}'),
+                  style: style,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
             ),
