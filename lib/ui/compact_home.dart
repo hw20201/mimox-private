@@ -475,11 +475,12 @@ Future<void> _pickNode(BuildContext context, AppState s) => prism.showFloatingDi
       }),
     );
 
-class _SpeedStrip extends StatelessWidget {
+class _SpeedStrip extends ConsumerWidget {
   const _SpeedStrip({required this.s});
   final AppState s;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final m = Mimo.of(context);
     Widget rate(IconData i, Color c, String v) => Expanded(
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [

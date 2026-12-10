@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 import '../app/app_state.dart';
+import '../app/providers.dart';
 import '../core_bridge/mihomo_api.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
@@ -18,7 +20,7 @@ import 'widgets.dart';
 /// cores, a large live rate chart, every policy group's choice, and the
 /// connections moving the most data. It reads the core directly while it is
 /// on screen (memory stream, connections every 2 s).
-class ProDashboard extends StatefulWidget {
+class ProDashboard extends ConsumerStatefulWidget {
   const ProDashboard({super.key, required this.s, this.columns = 2});
   final AppState s;
 
@@ -26,10 +28,10 @@ class ProDashboard extends StatefulWidget {
   final int columns;
 
   @override
-  State<ProDashboard> createState() => _ProDashboardState();
+  ConsumerState<ProDashboard> createState() => _ProDashboardState();
 }
 
-class _ProDashboardState extends State<ProDashboard> {
+class _ProDashboardState extends ConsumerState<ProDashboard> {
   MihomoApi? _api;
   StreamSubscription<int>? _mem;
   Timer? _poll, _tick;
@@ -108,6 +110,7 @@ class _ProDashboardState extends State<ProDashboard> {
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(trafficStatsProvider);
     final s = widget.s;
     final m = Mimo.of(context);
     if (!s.running) {

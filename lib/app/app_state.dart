@@ -107,6 +107,10 @@ class AppState extends ChangeNotifier {
   final testing = <String>{};
   Traffic traffic = const Traffic(0, 0);
 
+  /// High-frequency telemetry has its own signal; it must not rebuild pages
+  /// that only display profiles, node locations or connection state.
+  final trafficStatsRevision = ValueNotifier<int>(0);
+
   /// Last 60 samples for the rate chart (F-MON-1).
   final trafficHistory = <Traffic>[];
 
@@ -749,7 +753,7 @@ class AppState extends ChangeNotifier {
       traffic = t;
       trafficHistory.add(t);
       if (trafficHistory.length > 60) trafficHistory.removeAt(0);
-      notifyListeners();
+      trafficStatsRevision.value++;
     }, onError: (_) {});
     _logSub = a.logs(level: 'info').listen((l) {
       recentLogs.add(l);
@@ -760,8 +764,10 @@ class AppState extends ChangeNotifier {
     _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
       if (uiBackground) return;
       try {
-        stats = await a.stats();
-        notifyListeners();
+        final next = await a.stats();
+        if (_disposed || uiBackground || !identical(api, a)) return;
+        stats = next;
+        trafficStatsRevision.value++;
       } catch (_) {}
     });
   }
@@ -802,6 +808,7 @@ class AppState extends ChangeNotifier {
     // while connecting.
     traffic = const Traffic(0, 0);
     trafficHistory.clear();
+    if (!_disposed) trafficStatsRevision.value++;
     // Back to the offline view of the nodes (not on the way out: the
     // database is closed right after dispose, and the callback would both
     // outlive the state and touch it after it was disposed).
@@ -2160,6 +2167,7 @@ class AppState extends ChangeNotifier {
     _statusSub?.cancel();
     settings.removeListener(_onSettingsChanged);
     _detach();
+    trafficStatsRevision.dispose();
     _dnsAdvisories.close();
     _notices.close();
     _takeoverNeeds.close();

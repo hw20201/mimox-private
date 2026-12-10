@@ -346,7 +346,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           // (it insets its own panels).
           ? SafeArea(left: false, top: !imm, child: p)
           : SafeArea(top: !imm, bottom: false, child: p);
-      return imm ? Theme(data: buildMimoTheme(Brightness.dark, space: true), child: p) : p;
+      return imm ? Theme(data: earthPageTheme, child: p) : p;
     }
 
     final body = Stack(
@@ -883,11 +883,12 @@ class _MiniPower extends StatelessWidget {
 
 /// The sidebar's live card: state and a connect button, the exit in use,
 /// what is taken over (desktop), the speeds and their last minute.
-class _StatusCard extends StatelessWidget {
+class _StatusCard extends ConsumerWidget {
   const _StatusCard({required this.s});
   final AppState s;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final m = Mimo.of(context);
     final on = s.running;
     final g = s.primaryGroup;

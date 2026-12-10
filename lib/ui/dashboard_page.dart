@@ -123,12 +123,13 @@ class _Phone extends StatelessWidget {
 }
 
 /// Gradient card with the connect orb, live rates and a sparkline.
-class _HeroCard extends StatelessWidget {
+class _HeroCard extends ConsumerWidget {
   const _HeroCard({required this.s});
   final AppState s;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final m = Mimo.of(context);
     final on = s.running;
     final busy = _busy(s);
@@ -815,11 +816,12 @@ class _DesktopHero extends StatelessWidget {
   }
 }
 
-class _RatePanel extends StatelessWidget {
+class _RatePanel extends ConsumerWidget {
   const _RatePanel({required this.s});
   final AppState s;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final m = Mimo.of(context);
     Widget big(String label, String v, Color c, IconData icon) => Row(
       children: [

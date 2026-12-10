@@ -54,7 +54,9 @@ class _EarthState extends ChangeNotifier implements AppState {
   @override
   Set<String> get testing => const {};
   @override
-  Traffic get traffic => const Traffic(0, 0);
+  Traffic traffic = const Traffic(0, 0);
+  @override
+  final trafficStatsRevision = ValueNotifier<int>(0);
   @override
   NetStats get stats => NetStats.zero;
   @override
@@ -83,6 +85,7 @@ class _EarthState extends ChangeNotifier implements AppState {
   @override
   void dispose() {
     settings.dispose();
+    trafficStatsRevision.dispose();
     super.dispose();
   }
 
@@ -160,6 +163,40 @@ Future<void> _pumpGlobe(
 }
 
 void main() {
+  for (final size in [const Size(390, 844), const Size(1200, 900)]) {
+    testWidgets('telemetry updates rates without rebuilding globe at $size', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final state = _EarthState();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [appStateProvider.overrideWith((ref) => state)],
+          child: MaterialApp(
+            theme: buildMimoTheme(Brightness.dark, space: true),
+            localizationsDelegates: const [MimoUiLocalizationsDelegate()],
+            builder: (context, child) => PrismBridge(child: child!),
+            home: const Scaffold(body: EarthPage()),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      await t.pump();
+      final globe = t.widget<Globe>(find.byType(Globe));
+      state.traffic = const Traffic(123, 456);
+      state.trafficStatsRevision.value++;
+      await t.pump();
+      expect(find.text('123 B/s'), findsOneWidget);
+      expect(find.text('456 B/s'), findsOneWidget);
+      expect(t.widget<Globe>(find.byType(Globe)), same(globe));
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
   testWidgets('real Earth region popup keeps badge and Prism row typography', (
     t,
   ) async {

@@ -95,6 +95,14 @@ const spaceShade = Shade(
   muted: Color(0xFF8A90A8),
 );
 
+final _earthPageThemes = <Palette, ThemeData>{};
+
+/// Shared by the shell and earth page; palette changes get their own theme.
+ThemeData get earthPageTheme => _earthPageThemes.putIfAbsent(
+  Mimo.current,
+  () => buildMimoTheme(Brightness.dark, space: true),
+);
+
 /// [space]: dark, in the earth page's colours (Earth mode), whatever the
 /// palette's own dark shade.
 ThemeData buildMimoTheme(Brightness b, {Color? accent, Palette? palette, bool space = false}) {

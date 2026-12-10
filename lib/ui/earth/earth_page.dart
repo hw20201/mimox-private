@@ -341,7 +341,7 @@ class _EarthPageState extends ConsumerState<EarthPage> {
       ),
       child: Theme(
         // Space is always dark, whatever the app theme.
-        data: buildMimoTheme(Brightness.dark, space: true),
+        data: earthPageTheme,
         child: Builder(
           builder: (context) {
             final bg = Container(
@@ -1168,11 +1168,12 @@ class _EarthMode extends StatelessWidget {
 }
 
 /// Phone: one quiet line of numbers under the status line.
-class _StatsStrip extends StatelessWidget {
+class _StatsStrip extends ConsumerWidget {
   const _StatsStrip({required this.s});
   final AppState s;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final st = s.stats;
     final muted = Colors.white.withValues(alpha: 0.40);
     Widget item(IconData icon, String value) => Row(
@@ -1206,11 +1207,12 @@ class _StatsStrip extends StatelessWidget {
 }
 
 /// Desktop: rate chart and session totals.
-class _StatsCard extends StatelessWidget {
+class _StatsCard extends ConsumerWidget {
   const _StatsCard({required this.s});
   final AppState s;
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final m = Mimo.of(context);
     final st = s.stats;
     Widget metric(String label, String v, Color c) => Expanded(
@@ -1274,7 +1276,7 @@ enum _Density { full, compact, mini }
 
 /// A sliver of a window: just the switch, the current node and the speed,
 /// centred over space. Grow the window and the globe comes back.
-class _MiniHome extends StatelessWidget {
+class _MiniHome extends ConsumerWidget {
   const _MiniHome({
     required this.s,
     required this.leaf,
@@ -1287,7 +1289,8 @@ class _MiniHome extends StatelessWidget {
   final VoidCallback? onNode;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(trafficStatsProvider);
     final m = Mimo.of(context);
     final pad = MediaQuery.paddingOf(context);
     return LayoutBuilder(
