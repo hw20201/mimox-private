@@ -84,6 +84,7 @@ class PrismBridge extends StatelessWidget {
             // Without Impeller the glass frosts instead of refracting; it is a
             // degradation, not a failure, so it stays on everywhere.
             enabled: true,
+            quality: prism.LiquidGlassQuality.standard,
             child: child,
           ),
         ),

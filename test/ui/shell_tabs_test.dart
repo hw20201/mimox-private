@@ -14,6 +14,7 @@ import 'package:mimox/data/db.dart';
 import 'package:mimox/ui/shell.dart';
 import 'package:mimox/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 class _FakeCore extends CoreController {
   final _ctrl = StreamController<CoreStatus>.broadcast();
@@ -45,7 +46,8 @@ class _FakeCore extends CoreController {
   Future<String?> reload(String configYaml) async => null;
 
   @override
-  Future<Map<String, Object?>> call(Map<String, Object?> request) async => const {};
+  Future<Map<String, Object?>> call(Map<String, Object?> request) async =>
+      const {};
 
   @override
   Future<ControllerEndpoint?> endpoint() async => null;
@@ -88,20 +90,34 @@ void main() {
     t.view.padding = const FakeViewPadding(top: 48, bottom: 48);
 
     final shot = GlobalKey();
-    await t.pumpWidget(ProviderScope(
-      overrides: [appStateProvider.overrideWith((ref) => state)],
-      child: RepaintBoundary(
-        key: shot,
-        child: MaterialApp(
-          debugShowCheckedModeBanner: false,
-          theme: buildMimoTheme(Brightness.dark, space: true),
-          home: const HomeShell(),
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [appStateProvider.overrideWith((ref) => state)],
+        child: RepaintBoundary(
+          key: shot,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: buildMimoTheme(Brightness.dark, space: true),
+            home: const HomeShell(),
+          ),
         ),
       ),
-    ));
+    );
     for (var i = 0; i < 20; i++) {
       await t.pump(const Duration(milliseconds: 100));
     }
+
+    state.busy = true;
+    state.notifyListeners();
+    await t.pump();
+    expect(
+      find.byType(prism.LinearProgressIndicator),
+      findsNothing,
+      reason: 'starting no longer paints a bar at the top of the screen',
+    );
+    state.busy = false;
+    state.notifyListeners();
+    await t.pump();
 
     // The dock is prism_ui's glass bar now: entries have no Material icons
     // to find, so tap them by the geometry the dock lays out (edge margin
@@ -109,7 +125,9 @@ void main() {
     Future<void> tapDock(int i) async {
       final r = t.getRect(find.byType(NavigationDock));
       final span = r.width - 2 * 21 - 2 * 4;
-      await t.tapAt(Offset(r.left + 21 + 4 + span * (i + 0.5) / 3, r.bottom - 21 - 31));
+      await t.tapAt(
+        Offset(r.left + 21 + 4 + span * (i + 0.5) / 3, r.bottom - 21 - 31),
+      );
     }
 
     for (var round = 0; round < 2; round++) {

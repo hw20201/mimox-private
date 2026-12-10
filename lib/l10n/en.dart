@@ -1,6 +1,10 @@
 // English UI strings (SPEC F-SET-6). Keys are the Chinese source strings
 // exactly as written in tr(...); test/l10n_test.dart keeps them in sync.
 const en = <String, String>{
+  '还没有订阅': 'No subscriptions yet',
+  '本地来源': 'Local sources',
+  '完整配置 · 保留原文、规则与 DNS': 'Full config · Original text, rules & DNS preserved',
+  '连接数': 'Connections',
   '订阅与本地配置': 'Subscriptions & local profiles',
   '还没有订阅或本地配置': 'No subscriptions or local profiles yet',
   '点右上角「＋」导入订阅地址、分享链接或 Clash 配置。': 'Tap + at the top right to import a subscription URL, share link or Clash config.',
@@ -594,8 +598,6 @@ const en = <String, String>{
   '实时速率': 'Live rate',
   '最近 60 秒': 'Last 60 seconds',
   '未识别地区': 'Unknown region',
-  '正在经由 {0}': 'Going through {0}',
-  '拖动地球，点地标选择节点': 'Drag the globe, tap a landmark to pick a node',
   '当前节点': 'Current node',
   '默认出口组里没有节点': 'The default exit group has no nodes',
   '连接后，节点会按地区出现在地球上': 'After connecting, nodes appear on the globe by region',
@@ -763,8 +765,6 @@ const en = <String, String>{
   '默认（{0}）': 'Default ({0})',
   '留空 = 默认': 'Empty = default',
   '每行一个，留空 = 默认': 'One per line, empty = default',
-  '正在下载新配置的规则集…': 'Downloading the new profile\'s rule sets…',
-  '正在应用配置…': 'Applying the profile…',
   '松手加入节点库': 'Release to add to the library',
   '已加入节点库：{0}': 'Added to the library: {0}',
   '全部自建节点': 'All own nodes',
@@ -1134,7 +1134,6 @@ const en = <String, String>{
   '重试': 'Retry',
   // ---- 0.6.3: process proxy on the TUN, card panels, offline delay test
   'MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务': 'The MimoX service is outdated: update it under "Process proxy and TUN → Service"',
-  '{0} 个节点，规则自由选择': '{0} nodes, any rules',
   '切换配置': 'Switch profile',
   '只有下面选中的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连': 'Only the programs chosen below go through MimoX (also games that ignore the system proxy); the rest connect directly',
   '只有你选的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连': 'Only the programs you choose go through MimoX (also games that ignore the system proxy); the rest connect directly',
