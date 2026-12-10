@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 import 'dart:convert';
 
 import '../core_bridge/core_controller.dart';
@@ -15,10 +15,24 @@ import '../domain/clash_profile.dart' show tryLoadYamlMap;
 import '../domain/generator.dart';
 import '../domain/member_ref.dart';
 import '../domain/overrides.dart';
+import '../domain/xray.dart' show XrayEndpoint;
 import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'timing.dart';
 import 'xray_ports.dart';
+
+typedef _GenerationRequest = ({
+  GenInput input,
+  Map<int, XrayEndpoint>? xrayEndpoints,
+  bool english,
+});
+
+// Only pure generation data crosses the isolate boundary. Core calls, database
+// writes, port allocation and overrides keep their existing owner and order.
+GenResult _generateConfig(_GenerationRequest request) {
+  L10n.english = request.english;
+  return generateConfig(request.input, xrayEndpoints: request.xrayEndpoints);
+}
 
 /// The exact deployed bytes, captured before changing the selected profile.
 class AppliedConfigSnapshot {
@@ -233,7 +247,11 @@ class ConfigApplier {
     final xray = persistOrphans
         ? await xrayPorts.forNodes([for (final n in input.nodes) if (n.xray != null) n.id])
         : null;
-    final gen = generateConfig(input, xrayEndpoints: xray);
+    final gen = await compute(_generateConfig, (
+      input: input,
+      xrayEndpoints: xray,
+      english: L10n.english,
+    ), debugLabel: 'generateConfig');
     final warnings = [for (final w in gen.warnings) '$w'];
     if (gen.xrayPlugin != null && await core.isEmbedded()) {
       final n = (gen.xrayPlugin!['inbounds'] as List?)?.length ?? 0;

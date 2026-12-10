@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/drift.dart' show BooleanExpressionOperators, OrderingTerm, Value;
 import 'package:drift_flutter/drift_flutter.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -998,15 +999,32 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void>? _offlineLoad;
+  (int?, int, int)? _offlineLoadKey;
+
   /// Before connecting: the active profile's groups and nodes, built from
   /// the generated config and the saved choices, so the globe and the node
   /// lists can show and switch nodes offline. The live core replaces them
   /// once connected.
-  Future<void> loadOfflineGroups() async {
-    if (_disposed || api != null || core.isRunning) return;
+  Future<void> loadOfflineGroups() {
+    if (_disposed || api != null || core.isRunning) return Future<void>.value();
+    final key = (active?.id, dataRevision, _preparationRevision);
+    if (_offlineLoadKey == key && _offlineLoad != null) return _offlineLoad!;
+    _offlineLoadKey = key;
+    final run = _buildOfflineGroups(key);
+    _offlineLoad = run;
+    return run.whenComplete(() {
+      if (identical(_offlineLoad, run)) {
+        _offlineLoad = null;
+        _offlineLoadKey = null;
+      }
+    });
+  }
+
+  Future<void> _buildOfflineGroups((int?, int, int) key) async {
     final p = active;
-    final revision = dataRevision;
-    bool stale() => _disposed || api != null || core.isRunning || dataRevision != revision;
+    bool stale() => _disposed || api != null || core.isRunning ||
+        (active?.id, dataRevision, _preparationRevision) != key;
     if (p == null) {
       groups = const [];
       notifyListeners();
@@ -1016,15 +1034,16 @@ class AppState extends ChangeNotifier {
       final out = await applier.build(p.id, managed: settings.managed);
       final g = out.gen;
       if (!out.ok || g == null || g.yaml == null || stale()) return;
-      final y = tryLoadYamlMap(g.yaml!);
-      if (y == null) return;
+      // Parse the final YAML (including overrides) off the UI isolate too.
+      final y = await compute(tryLoadYamlMap, g.yaml!, debugLabel: 'offline.parseYaml');
+      if (y == null || stale()) return;
       final sels = await repo.selections(p.id);
       if (stale()) return;
       final proxyNames = [
         for (final x in (y['proxies'] as List? ?? const []))
           if (x is Map) '${x['name']}',
       ];
-      _offlineProxies = {
+      final offlineProxies = {
         for (final x in (y['proxies'] as List? ?? const []))
           if (x is Map) '${x['name']}': Map<String, Object?>.from(x),
       };
@@ -1051,11 +1070,17 @@ class AppState extends ChangeNotifier {
         final now = saved != null && members.contains(saved) ? saved : members.firstOrNull;
         out2.add(ProxyGroup(name, type, now, members, fixed: type != 'Selector' && saved != null ? saved : null));
       }
+      final ids = g.nodeIdByName.values.toList();
+      final rows = await (db.select(db.nodes)..where((n) => n.id.isIn(ids))).get();
+      final byId = {for (final row in rows) row.id: row};
+      final index = {for (final entry in g.nodeIdByName.entries)
+        if (byId[entry.value] != null) entry.key: byId[entry.value]!};
       if (stale()) return;
       gen = g;
       _offlineConfigDirty = false;
+      _offlineProxies = offlineProxies;
       groups = out2;
-      await _loadNodeIndex();
+      nodeByName = index;
       notifyListeners();
     } catch (_) {
       // Offline preview only; connecting reports real problems.

@@ -328,9 +328,10 @@ GenResult generateConfig(GenInput input, {Map<int, XrayEndpoint>? xrayEndpoints}
   for (final g in input.groups) {
     final adds = additionsByGroup[g.name] ?? const [];
     final members = <String>[];
+    final seenMembers = <String>{};
     void add(MemberRef m) {
       final n = resolve(m, g.name);
-      if (n != null && !members.contains(n) && n != g.name) members.add(n);
+      if (n != null && n != g.name && seenMembers.add(n)) members.add(n);
     }
 
     for (final a in adds.where((a) => a.head)) {
