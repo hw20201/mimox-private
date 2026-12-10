@@ -73,7 +73,13 @@ Future<void> main(List<String> args) async {
     overrides: [appStateProvider.overrideWith((ref) => state)],
     child: const MimoXApp(),
   ));
-  WidgetsBinding.instance.addPostFrameCallback((_) => state.scheduleCorePreparation());
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    unawaited(state.prepareGeodata().catchError((Object e) {
+      // A later connect awaits the same Future and reports the failure to UI.
+      debugPrint('deferred geodata unavailable: $e');
+    }));
+    state.scheduleCorePreparation();
+  });
   // The earth page then opens on the real earth: the shader and its textures
   // are decoded while the user is still on the first screen.
   unawaited(Globe.preload());

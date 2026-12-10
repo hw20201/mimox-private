@@ -57,7 +57,6 @@ class AppState extends ChangeNotifier {
     final repo = ProfileRepo(db, dir, validator: core.validate);
     final settings = AppSettings(await SharedPreferences.getInstance());
     final s = AppState._(db, repo, core, ConfigApplier(repo, core, dir), settings, dir);
-    await ensureGeodata(mihomoHome(s));
     await s._init();
     return s;
   }
@@ -68,10 +67,13 @@ class AppState extends ChangeNotifier {
     required CoreController core,
     required SharedPreferences prefs,
     required Directory dataDir,
+    Future<void> Function()? geodataInitializer,
   }) async {
     final repo = ProfileRepo(db, dataDir, validator: core.validate);
     final settings = AppSettings(prefs);
     final s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
+    // Tests opt in to GeoData IO explicitly instead of copying bundled assets.
+    s._geodataInitializer = geodataInitializer ?? () async {};
     await s._init(checkUpdateNotice: false);
     return s;
   }
@@ -82,6 +84,15 @@ class AppState extends ChangeNotifier {
   final ConfigApplier applier;
   final AppSettings settings;
   final Directory dataDir;
+
+  Future<void> Function()? _geodataInitializer;
+  Future<void>? _geodataReady;
+
+  /// Started after the first frame, or lazily by a core operation. All callers
+  /// share one copy so the bundled files cannot race over the same .part path.
+  Future<void> prepareGeodata() => _geodataReady ??= Future<void>.sync(
+    _geodataInitializer ?? () => ensureGeodata(mihomoHome(this)),
+  );
 
   /// Recent connect/stop timing traces, exported with the diagnostics bundle.
   final TimingLog timing = TimingLog();
@@ -407,6 +418,8 @@ class AppState extends ChangeNotifier {
       if (!current()) return;
       final trace = timing.begin('prepare');
       try {
+        await prepareGeodata();
+        if (!current()) return;
         final built = await applier.build(
           profileId!,
           managed: settings.managed,
@@ -470,6 +483,7 @@ class AppState extends ChangeNotifier {
       unawaited(loadOfflineGroups());
       return true;
     }
+    await prepareGeodata();
     if (start) {
       await prefetchRuleSets(this);
       trace?.mark('rules.prefetched');
@@ -1132,6 +1146,8 @@ class AppState extends ChangeNotifier {
   /// profile's config so the engine loads the same nodes the lists show.
   Future<MihomoApi?> _residentApi() async {
     if (core is! AndroidCore || running) return null;
+    await prepareGeodata();
+    if (_disposed || running) return null;
     if (_offlineConfigDirty || _offlineProxies.isEmpty) await loadOfflineGroups();
     final config = gen?.yaml ?? '';
     // The resident engine keeps the config it was started with, so a changed
@@ -1956,7 +1972,10 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- geodata
 
   /// Local file status for `GeoSite.dat` and `geoip.metadb`.
-  Future<List<GeodataFileStatus>> geodataInfo() => geodataStatus(mihomoHome(this));
+  Future<List<GeodataFileStatus>> geodataInfo() async {
+    await prepareGeodata();
+    return geodataStatus(mihomoHome(this));
+  }
 
   File geodataFile(String name) =>
       File('${mihomoHome(this).path}${Platform.pathSeparator}$name');
@@ -1966,6 +1985,7 @@ class AppState extends ChangeNotifier {
   Future<List<GeodataFileStatus>> refreshGeodata({
     void Function(String name, int received, int total)? onProgress,
   }) async {
+    await prepareGeodata();
     final home = mihomoHome(this);
     final updated = await updateGeodata(
       home,
@@ -1981,6 +2001,7 @@ class AppState extends ChangeNotifier {
   /// Writes a backup to a temp file and returns it; encrypted when
   /// [passphrase] is given.
   Future<File> exportBackup({String? passphrase}) async {
+    await prepareGeodata();
     final zip = await buildBackup(db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings.export());
     final dir = Directory('${dataDir.path}/backup');
     if (await dir.exists()) await dir.delete(recursive: true);
@@ -2043,6 +2064,7 @@ class AppState extends ChangeNotifier {
           await core.stop();
           _detach();
         }
+        await prepareGeodata();
         await ensureGeodata(mihomoHome(this));
         await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
         repo.invalidateInFlight();
