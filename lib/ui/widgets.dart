@@ -603,6 +603,13 @@ class SettingsGroup extends StatelessWidget {
   }
 }
 
+/// Shared title inset for root pages. The 900px breakpoint matches HomeShell's
+/// wide layout, so a title keeps the same margins as the navigation around it.
+EdgeInsets pageHeaderPadding(BuildContext context) {
+  final wide = MediaQuery.sizeOf(context).width >= 900;
+  return EdgeInsets.fromLTRB(wide ? 28 : 20, wide ? 22 : 12, 16, 8);
+}
+
 /// Large page title with optional subtitle and actions (mobile pages and
 /// the desktop content header).
 class PageHeader extends StatelessWidget {
@@ -611,12 +618,18 @@ class PageHeader extends StatelessWidget {
     super.key,
     this.subtitle,
     this.actions = const [],
-    this.padding = const EdgeInsets.fromLTRB(20, 16, 12, 8),
+    this.padding,
   });
   final String title;
   final String? subtitle;
   final List<Widget> actions;
-  final EdgeInsetsGeometry padding;
+
+  /// Overrides [pageHeaderPadding]; leave null so every tab keeps one geometry.
+  final EdgeInsetsGeometry? padding;
+
+  /// One row height for every page, with or without trailing actions: the
+  /// 44dp import button no longer pushes the title off its baseline.
+  static const rowHeight = 44.0;
 
   @override
   Widget build(BuildContext context) {
@@ -626,29 +639,36 @@ class PageHeader extends StatelessWidget {
     // the bridge: prism's theme also sets an icon theme, and the actions are
     // still Material icons that answer to the page's own.
     return Padding(
-      padding: padding,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: PrismBridge(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: prism.AppTextStyle.pageTitle.of(context)),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 2),
+      padding: padding ?? pageHeaderPadding(context),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: rowHeight),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: PrismBridge(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
-                      subtitle!,
-                      style: TextStyle(color: m.muted, fontSize: 13),
+                      title,
+                      style: prism.AppTextStyle.pageTitle.of(context),
                     ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: TextStyle(color: m.muted, fontSize: 13),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-          ...actions,
-        ],
+            ...actions,
+          ],
+        ),
       ),
     );
   }

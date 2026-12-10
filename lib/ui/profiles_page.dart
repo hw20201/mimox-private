@@ -16,6 +16,7 @@ import 'local_profile_page.dart';
 import 'common.dart';
 import 'glass.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'profile_import_button.dart';
 import 'profile_picker.dart';
 import 'profile_panels.dart';
@@ -60,6 +61,12 @@ class _Drag {
   final String list;
 }
 
+/// What the profiles UI redraws for: data edits and the busy flag. Traffic
+/// ticks call notifyListeners() every second but leave this record equal, so
+/// Riverpod skips the page instead of rebuilding it (and its header blur).
+({int revision, bool busy}) _profilesSignal(AppState s) =>
+    (revision: s.dataRevision, busy: s.busy);
+
 class _ProfilesPageState extends ConsumerState<ProfilesPage> {
   Future<_Info>? _info;
   int _rev = -1;
@@ -77,87 +84,89 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
+    final signal = ref.watch(appStateProvider.select(_profilesSignal));
+    final s = ref.read(appStateProvider);
     // Reload only when the data changed, not on every traffic tick.
-    if (_rev != s.dataRevision || _info == null) {
-      _rev = s.dataRevision;
+    if (_rev != signal.revision || _info == null) {
+      _rev = signal.revision;
       _info = _load(s);
     }
     final lib = s.profiles.where((p) => p.kind == 'library').firstOrNull;
-    final subs = s.profiles.where((p) => p.kind != 'library').toList();
+    final subs = s.profiles.where((p) => p.kind == 'subscription').toList();
     final m = Mimo.of(context);
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: widget.standalone
-          ? mimoBar(context, tr('配置'), actions: [_importButton(context, s)])
-          : null,
-      body: PrismBridge(
-        child: Column(
+    final content = FutureBuilder<_Info>(
+      future: _info,
+      builder: (context, snap) {
+        final info = snap.data;
+        return _TwoPane(
+          padding: EdgeInsets.fromLTRB(
+            16,
+            4,
+            16,
+            24 + MediaQuery.paddingOf(context).bottom,
+          ),
           children: [
-            if (!widget.standalone)
-              PageHeader(
+            _currentBar(context, s, info),
+            _Section(tr('订阅')),
+            if (subs.isEmpty)
+              prism.Card(
+                inert: true,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(tr('还没有订阅')),
+                    const SizedBox(height: 6),
+                    Text(
+                      tr('点右上角「＋」导入订阅地址。节点和本地文件在节点库管理。'),
+                      style: TextStyle(color: m.muted, fontSize: 12.5),
+                    ),
+                  ],
+                ),
+              ),
+            for (final (i, p) in subs.indexed)
+              _RiseIn(
+                key: ValueKey('rise-${p.id}'),
+                index: i,
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _SubscriptionCard(
+                    s: s,
+                    p: p,
+                    nodes: info?.byProfile[p.id],
+                  ),
+                ),
+              ),
+            // Sources stay left and node management right on wide layouts.
+            const _PaneBreak(),
+            _Section(tr('节点')),
+            if (lib != null) _libraryCard(context, s, lib, info),
+          ],
+        );
+      },
+    );
+    return widget.standalone
+        ? MimoPageScaffold(
+            backgroundColor: Colors.transparent,
+            appBar: mimoBar(
+              context,
+              tr('配置'),
+              actions: [_importButton(context, s)],
+            ),
+            body: PrismBridge(child: content),
+          )
+        // Inside the shell the outer Scaffold already owns the page: adding a
+        // second one only doubled the padding and broke the shared SafeArea.
+        : PrismBridge(
+            child: MimoPageChrome(
+              safeTop: true,
+              header: PageHeader(
                 tr('配置'),
-                padding: const EdgeInsets.fromLTRB(20, 12, 16, 8),
                 actions: [_importButton(context, s)],
               ),
-            Expanded(
-              child: FutureBuilder<_Info>(
-                future: _info,
-                builder: (context, snap) {
-                  final info = snap.data;
-                  return _TwoPane(
-                    padding: EdgeInsets.fromLTRB(
-                      16,
-                      4,
-                      16,
-                      24 + MediaQuery.paddingOf(context).bottom,
-                    ),
-                    children: [
-                      _currentBar(context, s, info),
-                      _Section(tr('订阅与本地配置')),
-                      if (subs.isEmpty)
-                        prism.Card(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(tr('还没有订阅或本地配置')),
-                              const SizedBox(height: 6),
-                              Text(
-                                tr('点右上角「＋」导入订阅地址、分享链接或 Clash 配置。'),
-                                style: TextStyle(
-                                  color: m.muted,
-                                  fontSize: 12.5,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      for (final (i, p) in subs.indexed)
-                        _RiseIn(
-                          key: ValueKey('rise-${p.id}'),
-                          index: i,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 10),
-                            child: _SubscriptionCard(
-                              s: s,
-                              p: p,
-                              nodes: info?.byProfile[p.id],
-                            ),
-                          ),
-                        ),
-                      // Sources stay left and node management right on wide layouts.
-                      const _PaneBreak(),
-                      _Section(tr('节点')),
-                      if (lib != null) _libraryCard(context, s, lib, info),
-                    ],
-                  );
-                },
-              ),
+              child: content,
             ),
-          ],
-        ),
-      ),
-    );
+          );
   }
 
   /// The saved selection uses the same label and picker as the home page.
@@ -187,7 +196,7 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
               s.busy
                   ? tr('处理中…')
                   : active == null
-                  ? tr('选择订阅、本地配置或节点')
+                  ? tr('选择订阅、节点库或本地来源')
                   : [
                       tr('已选择'),
                       if (nodes != null) tr('{0} 个节点', [nodes]),
@@ -226,10 +235,18 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
   ) {
     final m = Mimo.of(context);
     final whole = lib.isActive && lib.soloNode == null;
-    final own = info?.byProfile[lib.id] ?? const <Node>[];
+    final localIds = {
+      lib.id,
+      for (final p in s.profiles)
+        if (p.kind == 'local_yaml') p.id,
+    };
     final count = info == null
         ? null
-        : own.length + info.picks.where((n) => n.ownerProfile != lib.id).length;
+        : {
+            for (final id in localIds)
+              for (final n in info.byProfile[id] ?? const <Node>[]) n.id,
+            ...info.pickIds,
+          }.length;
     return _ProfileCard(
       key: const ValueKey('profile-node-library'),
       active: whole,
@@ -304,13 +321,23 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
               ],
             ),
           ),
+          if (s.profiles.any((p) => p.kind == 'local_yaml'))
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+              child: ProfilePanelButton(
+                enabled: !s.busy,
+                label: tr('本地来源'),
+                icon: Icons.description_outlined,
+                popupBuilder: (_) => _LocalSourcesPanel(origin: context),
+              ),
+            ),
         ],
       ),
     );
   }
 }
 
-/// The saved collection and own nodes that remain outside that collection.
+/// Saved members and local nodes remain visible without rewriting membership.
 class _LibraryNodes extends StatelessWidget {
   const _LibraryNodes({
     required this.s,
@@ -320,7 +347,9 @@ class _LibraryNodes extends StatelessWidget {
     required this.onDrag,
     this.error,
     this.panelOrigin,
+    this.query = '',
   });
+  final String query;
   final AppState s;
   final int profileId;
   final _Info? info;
@@ -354,56 +383,89 @@ class _LibraryNodes extends StatelessWidget {
       );
     } else {
       final own = data.byProfile[profileId] ?? const <Node>[];
-      final unpicked = own.where((n) => !data.pickIds.contains(n.id)).toList();
-      Widget nodeList(List<Node> nodes, {required bool picked}) => _NodeList(
-        s: s,
-        list: picked ? 'lib' : 'own',
-        nodes: nodes,
-        sliver: inPanel,
-        libraryNodes: true,
-        panelOrigin: panelOrigin,
-        activeId: s.active?.id == profileId ? s.active?.soloNode : null,
-        inLibrary: data.pickIds,
-        onTap: (n) {
-          if (n.ownerProfile == profileId) {
-            s.activateNode(n.id);
-          } else {
-            push(panelOrigin ?? context, NodePage(nodeId: n.id));
-          }
-        },
-        onReorder: (ids) {
-          if (picked) {
-            s.setLibraryPicks(ids);
-          } else {
-            // Retain picked own nodes in their existing database order slots.
-            final reordered = ids.iterator;
-            s.reorderNodes([
-              for (final n in own)
-                if (data.pickIds.contains(n.id))
-                  n.id
-                else if (reordered.moveNext())
-                  reordered.current,
-            ]);
-          }
-        },
-        onRemove: picked ? (n) => s.removeLibraryPick(n.id) : null,
-        onDrag: onDrag,
-      );
-      if (data.picks.isEmpty && unpicked.isEmpty) {
+      final locals = s.profiles.where((p) => p.kind == 'local_yaml');
+      bool matches(Node n) =>
+          query.isEmpty ||
+          '${n.remark ?? ''} ${n.upstreamName} ${n.type} ${_NodeListState._server(n)}'
+              .toLowerCase()
+              .contains(query.toLowerCase());
+      final picks = data.picks.where(matches).toList();
+      final unpicked = own
+          .where((n) => !data.pickIds.contains(n.id) && matches(n))
+          .toList();
+      final localNodes = {
+        for (final p in locals)
+          p.id: (data.byProfile[p.id] ?? const <Node>[])
+              .where((n) => !data.pickIds.contains(n.id) && matches(n))
+              .toList(),
+      };
+      Widget nodeList(List<Node> nodes, {required bool picked, int? localId}) =>
+          _NodeList(
+            s: s,
+            list: picked
+                ? 'lib'
+                : localId == null
+                ? 'own'
+                : 'local:$localId',
+            canReorder: query.isEmpty,
+            nodes: nodes,
+            sliver: inPanel,
+            libraryNodes: true,
+            panelOrigin: panelOrigin,
+            activeId: s.active?.id == profileId ? s.active?.soloNode : null,
+            inLibrary: data.pickIds,
+            onTap: (n) {
+              if (n.ownerProfile == profileId) {
+                s.activateNode(n.id);
+              } else {
+                push(panelOrigin ?? context, NodePage(nodeId: n.id));
+              }
+            },
+            onReorder: (ids) {
+              if (picked) {
+                s.setLibraryPicks(ids);
+              } else {
+                // Keep selected nodes in their original owner/order slots.
+                final ordered = localId == null
+                    ? own
+                    : data.byProfile[localId]!;
+                final reordered = ids.iterator;
+                s.reorderNodes([
+                  for (final n in ordered)
+                    if (data.pickIds.contains(n.id))
+                      n.id
+                    else if (reordered.moveNext())
+                      reordered.current,
+                ]);
+              }
+            },
+            onRemove: picked ? (n) => s.removeLibraryPick(n.id) : null,
+            onDrag: onDrag,
+          );
+      if (picks.isEmpty &&
+          unpicked.isEmpty &&
+          localNodes.values.every((nodes) => nodes.isEmpty)) {
         content.add(
           message(
             Text(
-              tr('添加自建节点，或从订阅中挑选节点。'),
+              query.isEmpty ? tr('添加自建节点，或从订阅中挑选节点。') : tr('没有匹配的节点'),
               style: TextStyle(color: m.muted, fontSize: 12.5),
             ),
           ),
         );
       } else {
-        if (data.picks.isNotEmpty) {
-          content.add(nodeList(data.picks, picked: true));
+        if (picks.isNotEmpty) {
+          content.add(nodeList(picks, picked: true));
         }
         if (unpicked.isNotEmpty) {
           content.add(nodeList(unpicked, picked: false));
+        }
+        for (final entry in localNodes.entries) {
+          if (entry.value.isNotEmpty) {
+            content.add(
+              nodeList(entry.value, picked: false, localId: entry.key),
+            );
+          }
         }
       }
     }
@@ -429,45 +491,43 @@ class _LibraryNodesPanel extends ConsumerStatefulWidget {
 class _LibraryNodesPanelState extends ConsumerState<_LibraryNodesPanel> {
   Future<_Info>? _data;
   int? _revision;
+  String _query = '';
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
-    if (_data == null || _revision != s.dataRevision) {
-      _revision = s.dataRevision;
+    final signal = ref.watch(appStateProvider.select(_profilesSignal));
+    final s = ref.read(appStateProvider);
+    if (_data == null || _revision != signal.revision) {
+      _revision = signal.revision;
       _data = _ProfilesPageState._load(s);
     }
     return FutureBuilder<_Info>(
       future: _data,
       builder: (context, snap) => ProfilePanelFrame(
         title: tr('节点库'),
-        footer: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+        child: Column(
           children: [
-            _LibraryDropTarget(s: s, pickedIds: snap.data?.pickIds),
-            prism.TextButton(
-              onPressed: s.busy
-                  ? null
-                  : () => closeProfilePanel(context, () {
-                      if (widget.origin.mounted && !s.busy) {
-                        push(
-                          widget.origin,
-                          NodesPage(profileId: widget.profileId),
-                        );
-                      }
-                    }),
-              child: Text(tr('全部自建节点')),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+              child: prism.TextField(
+                decoration: prism.InputDecoration(hintText: tr('搜索节点')),
+                onChanged: (value) => setState(() => _query = value.trim()),
+              ),
+            ),
+            Expanded(
+              child: _LibraryNodes(
+                s: s,
+                profileId: widget.profileId,
+                info: snap.data,
+                error: snap.error,
+                query: _query,
+                onRetry: () =>
+                    setState(() => _data = _ProfilesPageState._load(s)),
+                onDrag: (_) {},
+                panelOrigin: widget.origin,
+              ),
             ),
           ],
-        ),
-        child: _LibraryNodes(
-          s: s,
-          profileId: widget.profileId,
-          info: snap.data,
-          error: snap.error,
-          onRetry: () => setState(() => _data = _ProfilesPageState._load(s)),
-          onDrag: (_) {},
-          panelOrigin: widget.origin,
         ),
       ),
     );
@@ -536,10 +596,133 @@ class _AddNodeButton extends StatelessWidget {
   }
 }
 
+/// Full local configs keep their source identity and activation semantics.
+/// Only their management location moves under the library.
+class _LocalSourcesPanel extends ConsumerStatefulWidget {
+  const _LocalSourcesPanel({required this.origin});
+  final BuildContext origin;
+
+  @override
+  ConsumerState<_LocalSourcesPanel> createState() => _LocalSourcesPanelState();
+}
+
+class _LocalSourcesPanelState extends ConsumerState<_LocalSourcesPanel> {
+  int? _selected;
+
+  void _open(Widget page) {
+    final s = ref.read(appStateProvider);
+    closeProfilePanel(context, () {
+      if (widget.origin.mounted && !s.busy) push(widget.origin, page);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // Redraw for data edits only; traffic ticks leave dataRevision unchanged.
+    ref.watch(appStateProvider.select((s) => s.dataRevision));
+    final s = ref.read(appStateProvider);
+    final sources = s.profiles.where((p) => p.kind == 'local_yaml').toList();
+    final selected = sources.where((p) => p.id == _selected).firstOrNull;
+    if (selected != null) {
+      return _ProfileNodesPanel(
+        key: ValueKey(selected.id),
+        origin: widget.origin,
+        profile: selected,
+        onBack: () => setState(() => _selected = null),
+      );
+    }
+    return ProfilePanelFrame(
+      title: tr('本地来源'),
+      child: ListView.builder(
+        itemCount: sources.length,
+        itemBuilder: (context, index) {
+          final p = sources[index];
+          return PrismTile(
+            key: ValueKey('profile-local-source-${p.id}'),
+            leading: const Icon(Icons.description_outlined),
+            title: Text(p.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+            subtitle: Text(tr('完整配置 · 保留原文、规则与 DNS')),
+            selected: p.isActive,
+            onTap: s.busy || p.isActive
+                ? null
+                : () => closeProfilePanel(context, () {
+                    if (widget.origin.mounted && !s.busy) s.setActive(p.id);
+                  }),
+            trailing: s.busy
+                ? const SizedBox(width: 44)
+                : PrismMenuButton(
+                    tooltip: tr('更多'),
+                    icon: const Icon(Icons.more_vert_rounded),
+                    items: () => [
+                      prism.PopupMenuItem(
+                        label: tr('查看节点'),
+                        onPressed: () {
+                          if (mounted && !s.busy) {
+                            setState(() => _selected = p.id);
+                          }
+                        },
+                      ),
+                      prism.PopupMenuItem(
+                        label: tr('编辑原文'),
+                        onPressed: () => _open(LocalProfilePage(profile: p)),
+                      ),
+                      prism.PopupMenuItem(
+                        label: tr('加入其他来源的节点'),
+                        onPressed: () => closeProfilePanel(context, () {
+                          if (widget.origin.mounted && !s.busy) {
+                            openComposition(widget.origin, s, p);
+                          }
+                        }),
+                      ),
+                      if (p.ruleSource != null)
+                        prism.PopupMenuItem(
+                          label: tr('规则来源'),
+                          onPressed: () => _open(BorrowPage(profileId: p.id)),
+                        ),
+                      prism.PopupMenuItem(
+                        label: tr('删除'),
+                        danger: true,
+                        onPressed: () => closeProfilePanel(context, () async {
+                          if (!widget.origin.mounted || s.busy) return;
+                          final borrowers = await s.repo.borrowersOf(p.id);
+                          if (!widget.origin.mounted) return;
+                          final extra = borrowers.isEmpty
+                              ? ''
+                              : tr('\n\n{0}正在借用它的规则，删除后会改用内置模板「绕过大陆」。', [
+                                  borrowers
+                                      .map((b) => tr('「{0}」', [b.name]))
+                                      .join(tr('、')),
+                                ]);
+                          if (await confirm(
+                            widget.origin,
+                            tr('删除「{0}」？', [p.name]),
+                            tr('这个本地来源的原文、节点及其修改都会删除。{0}', [extra]),
+                            ok: tr('删除'),
+                            danger: true,
+                          )) {
+                            await s.deleteProfile(p.id);
+                          }
+                        }),
+                      ),
+                    ],
+                  ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 class _ProfileNodesPanel extends ConsumerStatefulWidget {
-  const _ProfileNodesPanel({required this.origin, required this.profile});
+  const _ProfileNodesPanel({
+    super.key,
+    required this.origin,
+    required this.profile,
+    this.onBack,
+  });
   final BuildContext origin;
   final Profile profile;
+  final VoidCallback? onBack;
 
   @override
   ConsumerState<_ProfileNodesPanel> createState() => _ProfileNodesPanelState();
@@ -557,9 +740,10 @@ class _ProfileNodesPanelState extends ConsumerState<_ProfileNodesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
-    if (_data == null || _revision != s.dataRevision) {
-      _revision = s.dataRevision;
+    final signal = ref.watch(appStateProvider.select(_profilesSignal));
+    final s = ref.read(appStateProvider);
+    if (_data == null || _revision != signal.revision) {
+      _revision = signal.revision;
       _data = _load(s);
     }
     void open(Widget page) => closeProfilePanel(context, () {
@@ -571,14 +755,24 @@ class _ProfileNodesPanelState extends ConsumerState<_ProfileNodesPanel> {
         final data = snapshot.data;
         final nodes = data?.$1;
         return ProfilePanelFrame(
-          title: tr('节点'),
+          title: widget.profile.name,
           footer: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _LibraryDropTarget(s: s, pickedIds: data?.$2),
+              if (widget.profile.kind == 'subscription')
+                _LibraryDropTarget(
+                  s: s,
+                  pickedIds: data?.$2,
+                  sourceId: widget.profile.id,
+                ),
               Wrap(
                 spacing: 8,
                 children: [
+                  if (widget.onBack != null)
+                    prism.TextButton(
+                      onPressed: s.busy ? null : widget.onBack,
+                      child: Text(tr('本地来源')),
+                    ),
                   prism.TextButton(
                     onPressed: s.busy
                         ? null
@@ -630,15 +824,27 @@ class _ProfileNodesPanelState extends ConsumerState<_ProfileNodesPanel> {
 
 /// Panel-local target keeps adding unpicked nodes available without outer rows.
 class _LibraryDropTarget extends StatelessWidget {
-  const _LibraryDropTarget({required this.s, required this.pickedIds});
+  const _LibraryDropTarget({
+    required this.s,
+    required this.pickedIds,
+    required this.sourceId,
+  });
   final AppState s;
   final Set<int>? pickedIds;
+  final int sourceId;
+
+  bool accepts(_Drag drag) =>
+      !s.busy &&
+      drag.list == 'sub:$sourceId' &&
+      drag.node.ownerProfile == sourceId &&
+      !(pickedIds?.contains(drag.node.id) ?? true);
 
   @override
   Widget build(BuildContext context) => DragTarget<_Drag>(
-    onWillAcceptWithDetails: (d) =>
-        !s.busy && !(pickedIds?.contains(d.data.node.id) ?? true),
-    onAcceptWithDetails: (d) => s.addLibraryPick(d.data.node.id),
+    onWillAcceptWithDetails: (d) => accepts(d.data),
+    onAcceptWithDetails: (d) {
+      if (accepts(d.data)) s.addLibraryPick(d.data.node.id);
+    },
     builder: (context, candidates, _) => Padding(
       padding: const EdgeInsets.all(8),
       child: Text(
@@ -670,22 +876,31 @@ class _TwoPane extends StatelessWidget {
       builder: (context, c) {
         final at = children.indexWhere((w) => w is _PaneBreak);
         final two = twoColumns(c.maxWidth) && at >= 0;
-        return LayoutSwitchFade(layout: two, child: _layout(two, at, c));
+        return LayoutSwitchFade(
+          layout: two,
+          child: _layout(context, two, at, c),
+        );
       },
     );
   }
 
-  Widget _layout(bool two, int at, BoxConstraints c) {
+  Widget _layout(BuildContext context, bool two, int at, BoxConstraints c) {
     if (!two) {
-      return ListView(padding: padding, children: children);
+      return ListView(
+        padding: MimoPageInsets.padding(context, padding),
+        children: children,
+      );
     }
     final extra = ((c.maxWidth - 1400) / 2).clamp(0.0, double.infinity);
     Widget col(List<Widget> w) =>
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: w);
     return SingleChildScrollView(
-      padding: padding.copyWith(
-        left: padding.left + extra,
-        right: padding.right + extra,
+      padding: MimoPageInsets.padding(
+        context,
+        padding.copyWith(
+          left: padding.left + extra,
+          right: padding.right + extra,
+        ),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -715,11 +930,13 @@ class _NodeList extends StatefulWidget {
     this.lazy = false,
     this.sliver = false,
     this.libraryNodes = false,
+    this.canReorder = true,
     this.panelOrigin,
   });
   final bool lazy;
   final bool sliver;
   final bool libraryNodes;
+  final bool canReorder;
   final BuildContext? panelOrigin;
   final AppState s;
   final String list;
@@ -796,6 +1013,7 @@ class _NodeListState extends State<_NodeList> {
     return DragTarget<_Drag>(
       onWillAcceptWithDetails: (d) =>
           !widget.s.busy &&
+          widget.canReorder &&
           d.data.list == widget.list &&
           d.data.node.id != n.id,
       onAcceptWithDetails: (d) {
@@ -807,7 +1025,7 @@ class _NodeListState extends State<_NodeList> {
         widget.onReorder(ids);
       },
       builder: (context, cand, _) => LongPressDraggable<_Drag>(
-        maxSimultaneousDrags: widget.s.busy ? 0 : 1,
+        maxSimultaneousDrags: widget.s.busy || !widget.canReorder ? 0 : 1,
         data: _Drag(n, widget.list),
         onDragStarted: () => widget.onDrag(_Drag(n, widget.list)),
         onDragEnd: (_) => widget.onDrag(null),
@@ -856,6 +1074,9 @@ class _NodeListState extends State<_NodeList> {
     final own =
         widget.list == 'own' ||
         (widget.libraryNodes && n.ownerProfile == widget.s.libraryId);
+    final source = widget.s.profiles
+        .where((p) => p.id == n.ownerProfile)
+        .firstOrNull;
     // The row's menu chooses an action after its own return animation.
     final origin = widget.panelOrigin ?? context;
     Future<void> pick(String v) async {
@@ -980,9 +1201,17 @@ class _NodeListState extends State<_NodeList> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               if (widget.libraryNodes)
-                Tag(own ? tr('自建节点') : tr('订阅挑选'), color: m.muted),
+                Tag(
+                  own
+                      ? tr('自建节点')
+                      : source?.kind == 'local_yaml'
+                      ? tr('本地来源：{0}', [source!.name])
+                      : tr('订阅挑选'),
+                  color: m.muted,
+                ),
               NodeTags(n),
-              if (widget.list == 'own' && inLib == false)
+              if ((widget.list == 'own' || widget.list.startsWith('local:')) &&
+                  inLib == false)
                 Tag(tr('不在库中'), color: m.muted),
               if (widget.list.startsWith('sub:') && inLib == true)
                 Tag(tr('节点库')),

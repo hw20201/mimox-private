@@ -11,8 +11,11 @@ import '../domain/node_builder.dart';
 import '../domain/openvpn.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
+import 'capsule/popup.dart' as capsule;
+import 'glass_style.dart';
+import 'page_chrome.dart';
 import 'prism_bar.dart';
-import 'mimo_dropdown.dart';
+import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -34,9 +37,9 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
 
   /// 'mihomo' / 'xray'; null = the recommended one.
   String? _engine;
-  bool _addToLibrary = false;
   bool _saving = false;
   bool _showErrors = false;
+  String? _saveError;
 
   /// Bumped when a field is filled by a button, so text fields re-read it.
   int _gen = 0;
@@ -53,7 +56,10 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   }
 
   Future<void> _loadChainTargets() async {
-    final targets = await ref.read(appStateProvider).repo.availableDialerTargets();
+    final targets = await ref
+        .read(appStateProvider)
+        .repo
+        .availableDialerTargets();
     if (mounted) setState(() => _chainTargets = targets);
   }
 
@@ -116,16 +122,16 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
     child: Text(
       text,
-      style: prism.AppTextStyle.footnote.of(
-        ctx,
-        emphasized: true,
-      ).copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+      style: prism.AppTextStyle.footnote
+          .of(ctx, emphasized: true)
+          .copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
     ),
   );
 
   void _set(void Function() f) => setState(() {
     f();
     d.normalize();
+    _saveError = null;
   });
 
   String get _engineNow {
@@ -137,17 +143,21 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   }
 
   Future<void> _save() async {
+    if (_saving || ref.read(appStateProvider).busy) return;
     final err = d.problem;
     if (err != null) {
       setState(() => _showErrors = true);
       snack(context, err);
       return;
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
     try {
       final engine = _engineNow;
       final s = ref.read(appStateProvider);
-      await s.createBuiltNode(
+      final id = await s.createBuiltNode(
         mihomo: d.toMihomo(),
         xray: d.toXray(),
         name: d.name.trim().isNotEmpty
@@ -156,19 +166,26 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         // The recommended core stays on the auto engine (F-PRX-12); another
         // choice is the user's and is kept.
         engine: engine == d.recommended ? 'auto' : engine,
-        addToLibrary: _addToLibrary,
+        addToLibrary: true,
       );
       if (!mounted) return;
+      if (id == null) {
+        setState(() => _saveError = tr('添加节点失败，请重试'));
+        return;
+      }
       Navigator.pop(context);
       snack(
         context,
-        s.lastError ??
-            tr('已添加节点「{0}」', [
-              d.name.trim().isNotEmpty ? d.name.trim() : d.server.trim(),
-            ]),
+        s.lastError != null
+            ? tr('节点已保存，当前配置未能重新应用')
+            : tr('已添加节点「{0}」', [
+                d.name.trim().isNotEmpty ? d.name.trim() : d.server.trim(),
+              ]),
       );
-    } on FormatException catch (e) {
-      if (mounted) snack(context, e.message);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _saveError = tr('添加节点失败，请重试'));
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -216,19 +233,57 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
     List<(T, String)> items,
     ValueChanged<T> on,
   ) {
+    final selected = items.firstWhere((item) => item.$1 == value).$2;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
-      child: MimoDropdownField<T>(
-        key: ValueKey('$label-$value'),
-        initialValue: value,
-        decoration: InputDecoration(labelText: label),
-        items: [
-          for (final (v, l) in items)
-            DropdownMenuItem(value: v, child: Text(l)),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(left: 4, bottom: 6),
+            child: Text(
+              label,
+              style: prism.AppTextStyle.footnote
+                  .of(context)
+                  .copyWith(color: prismSchemeOf(context).onSurfaceVariant),
+            ),
+          ),
+          capsule.PopupAnchor(
+            targetBuilder: (open) => prism.TextButton(
+              onPressed: _saving ? null : open,
+              style: prism.ButtonStyle.from(
+                foregroundColor: prismSchemeOf(context).onSurface,
+                backgroundColor: Colors.transparent,
+                backgroundBuilder: prism.LiquidGlass.buttonBackground(
+                  (_) => glassControl(prismSchemeOf(context)),
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                minimumSize: const Size(0, 52),
+              ),
+              child: Row(
+                children: [
+                  Expanded(child: Text(selected)),
+                  const Icon(Icons.unfold_more_rounded, size: 20),
+                ],
+              ),
+            ),
+            popupBuilder: (_) => capsule.PopupMenu(
+              items: [
+                for (final (v, text) in items)
+                  prism.PopupMenuItem(
+                    label: text,
+                    checked: value == v,
+                    onPressed: () {
+                      if (mounted && !_saving) _set(() => on(v));
+                    },
+                  ),
+              ],
+            ),
+          ),
         ],
-        onChanged: (v) {
-          if (v != null) _set(() => on(v));
-        },
       ),
     );
   }
@@ -374,8 +429,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           padding: const EdgeInsets.fromLTRB(16, 6, 16, 6),
           child: prism.SegmentedControl<NodeSec>(
             segments: [
-              for (final s in secs)
-                (s, s == NodeSec.none ? tr('无') : s.label),
+              for (final s in secs) (s, s == NodeSec.none ? tr('无') : s.label),
             ],
             value: d.sec,
             onChanged: (v) => _set(() => d.sec = v),
@@ -438,7 +492,9 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
           tr('启用 ECH（加密 SNI）'),
           d.echEnable,
           (v) => d.echEnable = v,
-          subtitle: tr('隐藏握手时的真实 SNI；支持动态 DNS 查询（如 Cloudflare ECH）或静态 Base64 配置'),
+          subtitle: tr(
+            '隐藏握手时的真实 SNI；支持动态 DNS 查询（如 Cloudflare ECH）或静态 Base64 配置',
+          ),
         ),
         if (d.echEnable) ...[
           _text(
@@ -691,13 +747,14 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
         hint: 'apple.com',
       ),
     if (d.ssObfsMode == 'xray-http')
-      _text(tr('HTTP 伪装路径（默认 /）'), d.ssObfsPath, (v) => d.ssObfsPath = v, hint: '/'),
-    if (d.ssObfsMode == 'obfs-http' || d.ssObfsMode == 'obfs-tls')
-      _switch(
-        'TCP Fast Open (fast-open)',
-        d.ssTfo,
-        (v) => d.ssTfo = v,
+      _text(
+        tr('HTTP 伪装路径（默认 /）'),
+        d.ssObfsPath,
+        (v) => d.ssObfsPath = v,
+        hint: '/',
       ),
+    if (d.ssObfsMode == 'obfs-http' || d.ssObfsMode == 'obfs-tls')
+      _switch('TCP Fast Open (fast-open)', d.ssTfo, (v) => d.ssTfo = v),
   ];
 
   /// 链式代理 (`dialer-proxy`): route this node's connection to its server
@@ -708,7 +765,8 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       d.dialerProxy,
       (v) => d.dialerProxy = v,
       hint: tr('点右侧图标选择已有加密节点或策略组'),
-      suffix: (_chainTargets.groups.isNotEmpty || _chainTargets.nodes.isNotEmpty)
+      suffix:
+          (_chainTargets.groups.isNotEmpty || _chainTargets.nodes.isNotEmpty)
           ? prism.IconButton(
               tooltip: tr('选择前置节点或策略组'),
               icon: const Icon(Icons.account_tree_outlined),
@@ -758,8 +816,7 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
       child: SettingsGroup(
         title: tr('运行内核'),
         children: [
-          if (d.mihomoOk)
-            tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
+          if (d.mihomoOk) tile('mihomo', 'mihomo', tr('内置内核，省电，支持的协议最多')),
           if (d.xrayOk) tile('xray', 'Xray', tr('由 Xray 插件运行，Xray 的新特性最全')),
           if (why != null || !d.mihomoOk || !d.xrayOk)
             Container(
@@ -782,106 +839,112 @@ class _NodeBuilderPageState extends ConsumerState<NodeBuilderPage> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
-    final problem = d.problem;
+    final problem = _saveError ?? (_showErrors ? d.problem : null);
+    final busy = ref.watch(appStateProvider.select((s) => s.busy));
     final nets = netsOf(d.proto);
-    return Scaffold(
-      appBar: mimoBar(context, tr('填写节点参数')),
-      body: AdaptiveListView(
-        padding: const EdgeInsets.only(top: 8, bottom: 16),
-        children: [
-          _group(tr('协议'), [
-            _drop(tr('节点类型'), d.proto, [
-              for (final p in NodeProto.values) (p, p.label),
-            ], (v) {
-              const defaults = {443, 1194, 51820};
-              if (d.port == null || defaults.contains(d.port)) {
-                d.port = switch (v) {
-                  NodeProto.openvpn => 1194,
-                  NodeProto.wireguard => 51820,
-                  _ => 443,
-                };
-                _gen++;
-              }
-              d.proto = v;
-            }),
-          ]),
-          _group(tr('服务器'), [
-            _text(tr('名称（可不填）'), d.name, (v) => d.name = v),
-            _text(
-              tr('服务器地址'),
-              d.server,
-              (v) => d.server = v,
-              hint: tr('域名或 IP'),
-            ),
-            _text(
-              tr('端口'),
-              d.port?.toString() ?? '',
-              (v) => d.port = int.tryParse(v.trim()),
-              number: true,
-            ),
-            ..._credentials(),
-          ]),
-          if (nets.isNotEmpty) _group(tr('传输'), _transport()),
-          if (d.proto == NodeProto.shadowsocks) _group(tr('伪装混淆'), _ssObfs()),
-          if (d.proto != NodeProto.nowhere &&
-              (nets.isNotEmpty || hasBuiltinTls(d.proto)))
-            _group(nets.isNotEmpty ? tr('安全') : 'TLS', _security()),
-          if (d.proto == NodeProto.nowhere) _group('Nowhere', _nowhere()),
-          if (d.proto == NodeProto.hysteria2) _group('Hysteria2', _hysteria()),
-          if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
-          if (d.proto == NodeProto.wireguard) _group('WireGuard', _wireguard()),
-          if (d.proto == NodeProto.openvpn) _group('OpenVPN', _openvpn()),
-          if (d.udpConfigurable)
-            SettingsGroup(
-              children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
-            ),
-          if (d.mihomoOk && d.proto != NodeProto.nowhere)
-            _group(tr('链式代理'), _chain()),
-          _engines(),
-          // Kept Material: prism_ui has no radio button/group.
-          RadioGroup<bool>(
-            groupValue: _addToLibrary,
-            onChanged: (v) => setState(() => _addToLibrary = v ?? false),
-            child: SettingsGroup(
-              title: tr('自建节点'),
+    return PrismBridge(
+      child: MimoPageScaffold(
+        appBar: mimoBar(context, tr('填写节点参数')),
+        bottomBlur: true,
+        body: AdaptiveListView(
+          padding: const EdgeInsets.only(top: 8, bottom: 16),
+          children: [
+            _group(tr('协议'), [
+              _drop(
+                tr('节点类型'),
+                d.proto,
+                [for (final p in NodeProto.values) (p, p.label)],
+                (v) {
+                  const defaults = {443, 1194, 51820};
+                  if (d.port == null || defaults.contains(d.port)) {
+                    d.port = switch (v) {
+                      NodeProto.openvpn => 1194,
+                      NodeProto.wireguard => 51820,
+                      _ => 443,
+                    };
+                    _gen++;
+                  }
+                  d.proto = v;
+                },
+              ),
+            ]),
+            _group(tr('服务器'), [
+              _text(tr('名称（可不填）'), d.name, (v) => d.name = v),
+              _text(
+                tr('服务器地址'),
+                d.server,
+                (v) => d.server = v,
+                hint: tr('域名或 IP'),
+              ),
+              _text(
+                tr('端口'),
+                d.port?.toString() ?? '',
+                (v) => d.port = int.tryParse(v.trim()),
+                number: true,
+              ),
+              ..._credentials(),
+            ]),
+            if (nets.isNotEmpty) _group(tr('传输'), _transport()),
+            if (d.proto == NodeProto.shadowsocks) _group(tr('伪装混淆'), _ssObfs()),
+            if (d.proto != NodeProto.nowhere &&
+                (nets.isNotEmpty || hasBuiltinTls(d.proto)))
+              _group(nets.isNotEmpty ? tr('安全') : 'TLS', _security()),
+            if (d.proto == NodeProto.nowhere) _group('Nowhere', _nowhere()),
+            if (d.proto == NodeProto.hysteria2)
+              _group('Hysteria2', _hysteria()),
+            if (d.proto == NodeProto.tuic) _group('TUIC', _tuic()),
+            if (d.proto == NodeProto.wireguard)
+              _group('WireGuard', _wireguard()),
+            if (d.proto == NodeProto.openvpn) _group('OpenVPN', _openvpn()),
+            if (d.udpConfigurable)
+              SettingsGroup(
+                children: [_switch(tr('允许 UDP'), d.udp, (v) => d.udp = v)],
+              ),
+            if (d.mihomoOk && d.proto != NodeProto.nowhere)
+              _group(tr('链式代理'), _chain()),
+            _engines(),
+          ],
+        ),
+        bottomNavigationBar: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                RadioListTile<bool>(
-                  value: false,
-                  title: Text(tr('仅导入')),
-                  subtitle: Text(tr('保存为自建节点，点一下就能单独使用')),
-                ),
-                RadioListTile<bool>(
-                  value: true,
-                  title: Text(tr('导入并加入节点库')),
-                  subtitle: Text(tr('同时放进节点库，和库里的其他节点一起按节点库的规则使用')),
+                if (problem != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      problem,
+                      style: TextStyle(color: t.colorScheme.error),
+                    ),
+                  ),
+                SizedBox(
+                  width: double.infinity,
+                  child: prism.TextButton(
+                    onPressed: _saving || busy ? null : _save,
+                    style: prism.ButtonStyle.from(
+                      foregroundColor: prismSchemeOf(context).primary,
+                      backgroundColor: Colors.transparent,
+                      backgroundBuilder: prism.LiquidGlass.buttonBackground(
+                        (_) => glassControl(prismSchemeOf(context)),
+                      ),
+                      minimumSize: const Size(0, 52),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 20,
+                        vertical: 14,
+                      ),
+                    ),
+                    child: _saving
+                        ? const SizedBox.square(
+                            dimension: 22,
+                            child: prism.ActivityIndicator(),
+                          )
+                        : Text(tr('添加节点')),
+                  ),
                 ),
               ],
             ),
-          ),
-        ],
-      ),
-      bottomNavigationBar: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (_showErrors && problem != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    problem,
-                    style: TextStyle(color: t.colorScheme.error),
-                  ),
-                ),
-              SizedBox(
-                width: double.infinity,
-                child: prism.FilledButton(
-                  onPressed: _saving ? null : _save,
-                  child: Text(tr('添加节点')),
-                ),
-              ),
-            ],
           ),
         ),
       ),
@@ -944,9 +1007,11 @@ class _LabeledTextFieldState extends State<_LabeledTextField> {
           padding: const EdgeInsets.only(left: 4, bottom: 4),
           child: Text(
             widget.label,
-            style: prism.AppTextStyle.footnote.of(context).copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
-            ),
+            style: prism.AppTextStyle.footnote
+                .of(context)
+                .copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
           ),
         ),
         prism.TextField(
@@ -958,6 +1023,26 @@ class _LabeledTextFieldState extends State<_LabeledTextField> {
           style: widget.style,
           autocorrect: widget.autocorrect,
           decoration: prism.InputDecoration(
+            filled: true,
+            fillColor: prismSchemeOf(context).surfaceContainerHigh
+                .withValues(alpha: .55),
+            enabledBorder: prism.AppShape.input.copyWith(
+              borderSide: BorderSide(
+                color: prismSchemeOf(context).outlineVariant
+                    .withValues(alpha: .45),
+                width: .7,
+              ),
+            ),
+            focusedBorder: prism.AppShape.input.copyWith(
+              borderSide: BorderSide(
+                color: prismSchemeOf(context).primary,
+                width: 1.2,
+              ),
+            ),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 14,
+              vertical: 12,
+            ),
             hintText: widget.hint,
             suffixIcon: widget.suffixIcon,
           ),

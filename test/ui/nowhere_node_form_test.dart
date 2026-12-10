@@ -14,6 +14,7 @@ import 'package:mimox/domain/clash_profile.dart';
 import 'package:mimox/domain/node_builder.dart';
 import 'package:mimox/l10n/l10n.dart';
 import 'package:mimox/ui/mimo_dropdown.dart';
+import 'package:mimox/ui/capsule/popup.dart' as capsule;
 import 'package:mimox/ui/node_builder_page.dart';
 import 'package:mimox/ui/node_form.dart';
 import 'package:mimox/ui/prism_l10n.dart';
@@ -98,7 +99,11 @@ Future<void> _pump(
   for (var i = 0; i < 100; i++) {
     await t.runAsync(() => state.repo.availableDialerTargets());
     await t.pump();
-    if (find.byType(MimoDropdownField<String>).evaluate().isNotEmpty) break;
+    if (builder
+        ? find.text('VLESS').evaluate().isNotEmpty
+        : find.byType(MimoDropdownField<String>).evaluate().isNotEmpty) {
+      break;
+    }
   }
   await t.pumpAndSettle();
 }
@@ -116,6 +121,42 @@ MimoDropdownField<String> _choice(WidgetTester t, String label) => t
       find.byType(MimoDropdownField<String>),
     )
     .singleWhere((w) => w.decoration.labelText == label);
+
+Finder _builderChoice(String label) => find.descendant(
+  of: find.ancestor(of: find.text(label), matching: find.byType(Column)).first,
+  matching: find.byType(capsule.PopupAnchor),
+);
+
+Future<void> _openBuilderChoice(WidgetTester t, String label) async {
+  final choice = _builderChoice(label);
+  await Scrollable.ensureVisible(t.element(choice), alignment: .5);
+  await t.pumpAndSettle();
+  expect(choice.hitTestable(), findsOneWidget);
+  await t.tap(choice);
+  await t.pumpAndSettle();
+  expect(find.byType(capsule.PopupMenu), findsOneWidget);
+}
+
+Future<void> _pickBuilderChoice(WidgetTester t, String value) async {
+  final option = find.descendant(
+    of: find.byType(capsule.PopupMenu),
+    matching: find.text(value),
+  );
+  await t.ensureVisible(option);
+  await t.pumpAndSettle();
+  expect(option.hitTestable(), findsOneWidget);
+  await t.tap(option);
+  await t.pumpAndSettle();
+}
+
+Future<void> _tapBuilderToggle(WidgetTester t, String label) async {
+  final target = find.text(label);
+  await Scrollable.ensureVisible(t.element(target), alignment: .5);
+  await t.pumpAndSettle();
+  expect(target.hitTestable(), findsOneWidget);
+  await t.tap(target);
+  await t.pumpAndSettle();
+}
 
 Future<Map<String, Object?>> _yaml(WidgetTester t) async {
   t
@@ -238,28 +279,32 @@ void main() {
     'Android builder retains twelve protocols and false toggles across carrier changes',
     (t) async {
       await _pump(t, builder: true);
-      final protocol = t.widget<MimoDropdownField<NodeProto>>(
-        find.byType(MimoDropdownField<NodeProto>),
+      await _openBuilderChoice(t, '节点类型');
+      final protocol = t.widget<capsule.PopupMenu>(
+        find.byType(capsule.PopupMenu),
       );
-      expect(protocol.items.map((item) => item.value), NodeProto.values);
-      expect(NodeProto.values, hasLength(12));
+      expect(
+        protocol.items.map((item) => item.label),
+        NodeProto.values.map((p) => p.label),
+      );
+      expect(protocol.items, hasLength(12));
       expect(find.byType(RadioListTile<String>), findsNothing);
-      protocol.onChanged!(NodeProto.nowhere);
-      await t.pumpAndSettle();
+      await _pickBuilderChoice(t, 'Nowhere');
       expect(_toggle(t, '启用 Morph').value, true);
       expect(_toggle(t, '允许 UDP').value, true);
       expect(find.text('TLS / Reality'), findsNothing);
       expect(find.text('TCP Fast Open (fast-open)'), findsNothing);
       expect(find.text('前置节点或策略组（可不填）'), findsNothing);
-      _toggle(t, '启用 Morph').onChanged!(false);
-      await t.pump();
-      _toggle(t, '允许 UDP').onChanged!(false);
-      await t.pump();
-      _choice(t, '承载网络').onChanged!('udp');
-      await t.pump();
+      await _tapBuilderToggle(t, '启用 Morph');
+      await _tapBuilderToggle(t, '允许 UDP');
+      await _openBuilderChoice(t, '承载网络');
+      await _pickBuilderChoice(t, 'UDP');
       expect(_toggle(t, '启用 Morph').value, false);
       expect(_toggle(t, '允许 UDP').value, false);
-      expect(_choice(t, '承载网络').initialValue, 'udp');
+      expect(
+        find.descendant(of: _builderChoice('承载网络'), matching: find.text('UDP')),
+        findsOneWidget,
+      );
     },
     variant: TargetPlatformVariant.only(TargetPlatform.android),
   );

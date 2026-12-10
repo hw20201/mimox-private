@@ -2,6 +2,7 @@ import 'dart:ui' show Tristate;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/semantics.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
@@ -45,6 +46,72 @@ void _expectNeutral(Color color) {
 }
 
 void main() {
+  testWidgets('standalone glass switch retains native keyboard toggling', (
+    t,
+  ) async {
+    var value = false;
+    final changes = <bool>[];
+    await t.pumpWidget(
+      _host(
+        StatefulBuilder(
+          builder: (context, setState) => MimoSwitch(
+            value: value,
+            onChanged: (next) {
+              changes.add(next);
+              setState(() => value = next);
+            },
+          ),
+        ),
+      ),
+    );
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pumpAndSettle();
+    expect(changes, [true]);
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pumpAndSettle();
+    expect(changes, [true, false]);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('tile has one keyboard stop and long press resets separately', (
+    t,
+  ) async {
+    var value = false;
+    var resets = 0;
+    final changes = <bool>[];
+    await t.pumpWidget(
+      _host(
+        StatefulBuilder(
+          builder: (context, setState) => PrismSwitchTile(
+            title: const Text('Override'),
+            value: value,
+            onChanged: (next) {
+              changes.add(next);
+              setState(() => value = next);
+            },
+            onLongPress: () => resets++,
+          ),
+        ),
+      ),
+    );
+    await t.sendKeyEvent(LogicalKeyboardKey.tab);
+    await t.pump();
+    await t.sendKeyEvent(LogicalKeyboardKey.space);
+    await t.pumpAndSettle();
+    expect(changes, [true]);
+    final focused = FocusManager.instance.primaryFocus;
+    expect(focused, isNotNull);
+    expect(Focus.of(t.element(find.byType(Switch))).canRequestFocus, isFalse);
+    await t.longPress(find.text('Override'));
+    await t.pumpAndSettle();
+    expect(resets, 1);
+    expect(changes, [true]);
+    expect(value, isTrue);
+    expect(t.takeException(), isNull);
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('value controls switch colour in $brightness', (t) async {
       for (final value in [false, true]) {
@@ -57,7 +124,7 @@ void main() {
         expect(find.byType(prism.Switch), findsNothing);
         final resting = _track(t);
         if (value) {
-          expect(resting, primary);
+          expect(resting, primary.withValues(alpha: .68));
         } else {
           _expectNeutral(resting);
           expect(resting, isNot(primary));
@@ -178,7 +245,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 350));
       expect(changes, hasLength(6));
       expect(_track(t, {WidgetState.pressed}), off);
-      expect(find.byType(prism.LiquidGlass), findsNothing);
+      expect(find.byType(prism.LiquidGlass), findsOneWidget);
       await press.cancel();
       await t.pumpAndSettle();
       expect(changes, hasLength(6));

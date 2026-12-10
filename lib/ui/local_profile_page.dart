@@ -7,6 +7,7 @@ import '../data/custom_repo.dart';
 import '../data/db.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'profiles_page.dart' show showUpdateReport;
 import '../l10n/l10n.dart';
 
@@ -80,7 +81,7 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
           Navigator.pop(context);
         }
       },
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, tr('编辑「{0}」', [widget.profile.name]),
           actions: [
             prism.TextButton(
@@ -89,7 +90,9 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
             ),
           ],
         ),
-        body: _original == null
+        body: Builder(builder: (context) => Padding(
+          padding: MimoPageInsets.padding(context),
+          child: _original == null
             ? const Center(child: prism.ActivityIndicator())
             : Column(
                 children: [
@@ -128,6 +131,7 @@ class _LocalProfilePageState extends ConsumerState<LocalProfilePage> {
                   ),
                 ],
               ),
+        )),
       ),
     );
   }

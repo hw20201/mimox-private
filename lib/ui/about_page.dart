@@ -8,6 +8,7 @@ import '../core_bridge/mihomo_api.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'update_ui.dart';
@@ -24,7 +25,7 @@ class AboutPage extends ConsumerWidget {
     Widget icon(IconData i) => IconBadge(i, size: 32);
 
     return PrismBridge(
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, tr('关于')),
         body: AdaptiveListView(
           padding: const EdgeInsets.only(top: 8, bottom: 32),

@@ -11,6 +11,7 @@ import '../domain/member_ref.dart';
 import '../domain/rule_template.dart' show libraryRuleSource;
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_menu.dart';
@@ -125,8 +126,13 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
   Widget build(BuildContext context) {
     final s = ref.watch(appStateProvider);
     final p = s.profiles.where((x) => x.id == widget.profileId).firstOrNull;
-    if (p == null) return Scaffold(appBar: mimoBar(context, ''));
-    return Scaffold(
+    if (p == null) {
+      return MimoPageScaffold(
+        appBar: mimoBar(context, ''),
+        body: const SizedBox.shrink(),
+      );
+    }
+    return MimoPageScaffold(
       appBar: mimoBar(
         context,
         tr('{0} · 规则来源', [p.kind == 'library' ? tr('节点库') : p.name]),
@@ -136,9 +142,12 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
         builder: (context, snap) {
           final d = snap.data;
           if (d == null) {
-            return snap.hasError
-                ? Center(child: Text('${snap.error}'))
-                : const Center(child: prism.ActivityIndicator());
+            return Padding(
+              padding: MimoPageInsets.padding(context),
+              child: snap.hasError
+                  ? Center(child: Text('${snap.error}'))
+                  : const Center(child: prism.ActivityIndicator()),
+            );
           }
           return AdaptiveListView(
             padding: const EdgeInsets.only(bottom: 32),
@@ -207,7 +216,7 @@ class _BorrowPageState extends ConsumerState<BorrowPage> {
                         leading: const Icon(Icons.lightbulb_outline),
                         title: Text(
                           tr(
-                            '需要完整自定义分流时，在「导入」里把 Clash YAML 保存为本地配置，再在这里选择。单条规则在「设置 → 高级设置 → 自定义规则」中管理，并叠加在当前配置上。',
+                            '需要完整自定义分流时，在节点库导入 Clash YAML 并保留完整配置，再在这里选择本地来源。单条规则在「设置 → 高级设置 → 自定义规则」中管理，并叠加在当前配置上。',
                           ),
                         ),
                       ),

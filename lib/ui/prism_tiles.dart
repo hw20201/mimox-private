@@ -1,6 +1,8 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
+import 'glass.dart';
+
 /// Settings rows on prism_ui's list, while the pages migrate: the same
 /// arguments as Material's [ListTile] and [SwitchListTile], so swapping one
 /// for the other is a rename. The look lives here, not in every page.
@@ -63,36 +65,11 @@ class MimoSwitch extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final dark = theme.brightness == Brightness.dark;
-    // The space palette's surface colours carry a blue tint; off stays neutral.
-    final offTrack = dark ? const Color(0xFF494949) : const Color(0xFFE0E0E0);
-    final offThumb = dark ? const Color(0xFFCACACA) : const Color(0xFF737373);
-    return Switch(
-      value: value,
-      onChanged: onChanged,
-      trackColor: WidgetStateProperty.resolveWith((states) {
-        final color = states.contains(WidgetState.selected)
-            ? colors.primary
-            : offTrack;
-        return states.contains(WidgetState.disabled)
-            ? color.withValues(alpha: 0.38)
-            : color;
-      }),
-      thumbColor: WidgetStateProperty.resolveWith((states) {
-        final color = states.contains(WidgetState.selected)
-            ? colors.onPrimary
-            : offThumb;
-        return states.contains(WidgetState.disabled)
-            ? color.withValues(alpha: 0.38)
-            : color;
-      }),
-      trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
-      overlayColor: const WidgetStatePropertyAll(Colors.transparent),
-    );
-  }
+  Widget build(BuildContext context) => GlassSwitch(
+    value: value,
+    onChanged: onChanged,
+    onDark: Theme.of(context).brightness == Brightness.dark,
+  );
 }
 
 /// [PrismTile] with a switch on the trailing edge.

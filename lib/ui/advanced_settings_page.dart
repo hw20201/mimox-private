@@ -13,6 +13,7 @@ import '../domain/generator.dart' show managedLayer;
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 import 'rules_page.dart';
 import 'theme.dart';
@@ -522,7 +523,7 @@ class _AdvancedSettingsPageState extends ConsumerState<AdvancedSettingsPage> {
 
     Widget icon(IconData i, [Color? c]) => IconBadge(i, size: 32, color: c);
 
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(
         context,
         tr('高级设置'),

@@ -15,6 +15,9 @@ import 'package:mimox/data/db.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/l10n/l10n.dart';
 import 'package:mimox/ui/local_profile_page.dart';
+import 'package:mimox/ui/capsule/popup.dart' as capsule;
+import 'package:mimox/ui/import_page.dart';
+import 'package:mimox/ui/profile_picker.dart';
 import 'package:mimox/ui/node_form.dart';
 import 'package:mimox/ui/node_page.dart';
 import 'package:mimox/ui/prism_l10n.dart';
@@ -23,6 +26,7 @@ import 'package:mimox/ui/prism_tiles.dart';
 import 'package:mimox/ui/profiles_page.dart';
 import 'package:mimox/ui/profile_panels.dart';
 import 'package:mimox/ui/theme.dart';
+import 'package:mimox/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Core extends CoreController {
@@ -268,6 +272,8 @@ void main() {
       expect(_inPanel(find.text(tr('不在库中'))), findsOneWidget);
       expect(_inPanel(find.text(tr('查看节点'))), findsNothing);
       expect(_inPanel(find.text(tr('收起'))), findsNothing);
+      expect(_inPanel(find.text(tr('全部自建节点'))), findsNothing);
+      expect(_inPanel(find.text(tr('拖到这里加入节点库'))), findsNothing);
       await _closePanel(t, f.state);
       expect(find.text('Own only'), findsNothing);
       final picks = await t.runAsync(() => f.state.repo.libraryPickIds());
@@ -379,6 +385,79 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets(
+    'library search keeps stored membership and hides unrelated nodes',
+    (t) async {
+      final f = await _pump(t);
+      final before = await t.runAsync(() => f.state.repo.libraryPickIds());
+      final semantics = t.ensureSemantics();
+      await _openLibrary(t, f.state);
+      try {
+        expect(
+          t.getSemantics(_inPanel(find.byType(EditableText))).label,
+          tr('搜索节点'),
+        );
+      } finally {
+        semantics.dispose();
+      }
+      await t.enterText(_inPanel(find.byType(EditableText)), 'Own only');
+      await t.pumpAndSettle();
+      expect(_row('Own only'), findsOneWidget);
+      expect(_row('Sub A'), findsNothing);
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), before);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'subscription drop accepts a new member once and cancellation keeps picks',
+    (t) async {
+      final f = await _pump(t);
+      await t.runAsync(() => f.state.repo.setLibraryPicks([f.own.first]));
+      await t.runAsync(() => f.state.refreshProfiles());
+      await _pumpInfo(t, f.state);
+      await _openSource(t, f.state, f.sub.first.ownerProfile);
+      expect(_inPanel(find.text(tr('拖到这里加入节点库'))), findsOneWidget);
+      Future<void> drag({required bool drop}) async {
+        final gesture = await t.startGesture(
+          t.getCenter(_inPanel(find.text('Sub A'))),
+        );
+        await t.pump(kLongPressTimeout + const Duration(milliseconds: 100));
+        if (drop) {
+          await gesture.moveTo(
+            t.getCenter(_inPanel(find.text(tr('拖到这里加入节点库')))),
+          );
+          await t.pump();
+        }
+        await gesture.up();
+      }
+
+      await drag(drop: false);
+      await _pumpInfo(t, f.state);
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
+        f.own.first,
+      ]);
+      final revision = f.state.dataRevision;
+      await _change(
+        t,
+        f.state,
+        () => drag(drop: true),
+        () => f.state.dataRevision > revision && !f.state.busy,
+      );
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
+        f.own.first,
+        f.sub.first.id,
+      ]);
+      await drag(drop: true);
+      await _pumpInfo(t, f.state);
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
+        f.own.first,
+        f.sub.first.id,
+      ]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('holding an unpicked own node in place never adds membership', (
     t,
   ) async {
@@ -413,9 +492,13 @@ void main() {
         find.descendant(of: panel, matching: find.text('Own included')),
         findsOneWidget,
       );
-      final scroll = find
-          .descendant(of: panel, matching: find.byType(Scrollable))
-          .first;
+      // The search field also owns a horizontal Scrollable. Target the
+      // node viewport so the gesture actually traverses the lazy sliver list.
+      final scroll = find.descendant(
+        of: find.descendant(of: panel, matching: find.byType(CustomScrollView)),
+        matching: find.byType(Scrollable),
+      );
+      expect(scroll, findsOneWidget);
       await t.scrollUntilVisible(
         find.descendant(of: panel, matching: find.text('Extra 139')),
         400,
@@ -464,6 +547,79 @@ void main() {
     },
   );
 
+  testWidgets(
+    'ordinary import confirms directly into library without ownership choice',
+    (t) async {
+      final f = await _pump(t, empty: true);
+      Navigator.of(t.element(find.byType(ProfilesPage))).push(
+        MaterialPageRoute<void>(
+          builder: (_) => const ImportPage(
+            initialText: 'trojan://synthetic@import.example:443#Imported node',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text(tr('仅导入')), findsNothing);
+      expect(find.text(tr('导入并加入节点库')), findsNothing);
+      final revision = f.state.dataRevision;
+      await _change(
+        t,
+        f.state,
+        () => t.tap(find.text(tr('确认导入（{0}）', [1]))),
+        () => f.state.dataRevision > revision && !f.state.busy,
+      );
+      expect(find.byType(ImportPage), findsNothing);
+      final own = await t.runAsync(
+        () => f.state.repo.nodesOf(f.state.libraryId!),
+      );
+      expect(own!.single.upstreamName, 'Imported node');
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
+        own.single.id,
+      ]);
+      await _openLibrary(t, f.state);
+      expect(_inPanel(find.text('Imported node')), findsOneWidget);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'old local source remains selectable under library with its full rules',
+    (t) async {
+      final f = await _pump(t);
+      late int id;
+      await t.runAsync(() async {
+        id = await f.state.repo.createLocalProfile('Selectable local', '''
+proxies:
+  - {name: Local select, type: trojan, server: local.example, port: 443, password: synthetic}
+proxy-groups:
+  - {name: Local exit, type: select, proxies: [Local select, DIRECT]}
+rules:
+  - MATCH,Local exit
+''');
+        await f.state.refreshProfiles();
+      });
+      await _pumpInfo(t, f.state);
+      final origin = t.element(find.byType(ProfilesPage));
+      showProfilePicker(origin, showManageAction: false);
+      await _pumpInfo(t, f.state);
+      expect(find.text(tr('订阅与本地配置')), findsNothing);
+      expect(find.text(tr('本地来源')), findsWidgets);
+      await _change(
+        t,
+        f.state,
+        () => t.tap(find.text('Selectable local')),
+        () => f.state.active?.id == id && !f.state.busy,
+      );
+      expect(f.state.active?.kind, 'local_yaml');
+      expect(await t.runAsync(() => f.state.repo.libraryPickIds()), [
+        f.sub[0].id,
+        f.own[0],
+        f.sub[1].id,
+      ]);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   testWidgets('local source editing is reached inside its nodes popup', (
     t,
   ) async {
@@ -483,9 +639,41 @@ proxies:
       find.descendant(of: source, matching: find.text(tr('编辑原文'))),
       findsNothing,
     );
+    expect(
+      source,
+      findsNothing,
+      reason: 'Local YAML is not a subscription card',
+    );
     expect(find.text('Local node'), findsNothing);
-    await _openSource(t, f.state, id);
+    final picks = await t.runAsync(() => f.state.repo.libraryPickIds());
+    await _openLibrary(t, f.state);
     expect(_inPanel(find.text('Local node')), findsOneWidget);
+    expect(_inPanel(find.text(tr('本地来源：{0}', ['Test local']))), findsOneWidget);
+    await _closePanel(t, f.state);
+    expect(
+      await t.runAsync(() => f.state.repo.libraryPickIds()),
+      picks,
+      reason: 'Viewing old local nodes does not change the active library',
+    );
+    await t.tap(_inLibrary(find.text(tr('本地来源'))));
+    await _pumpInfo(t, f.state);
+    final localSource = find.byKey(ValueKey('profile-local-source-$id'));
+    expect(localSource, findsOneWidget);
+    await t.tap(
+      find.descendant(of: localSource, matching: find.byType(PrismMenuButton)),
+    );
+    await t.pumpAndSettle();
+    await t.tap(
+      find
+          .descendant(
+            of: find.byType(capsule.PopupMenu),
+            matching: find.text(tr('查看节点')),
+          )
+          .hitTestable(),
+    );
+    await _pumpInfo(t, f.state);
+    expect(_inPanel(find.text('Local node')), findsOneWidget);
+    expect(_inPanel(find.text(tr('拖到这里加入节点库'))), findsNothing);
     await t.tap(_inPanel(find.text(tr('编辑原文'))));
     for (
       var i = 0;
@@ -555,6 +743,24 @@ proxies:
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('traffic-only notifications do not rebuild the profiles page', (
+    t,
+  ) async {
+    final f = await _pump(t);
+    final before = t.widget(find.byType(PageHeader));
+    // displayChanged() notifies exactly like a traffic tick: no revision bump.
+    f.state.displayChanged();
+    await t.pump();
+    expect(identical(before, t.widget(find.byType(PageHeader))), isTrue);
+    // A real data change still reaches the page.
+    f.state.dataRevision++;
+    f.state.displayChanged();
+    await t.pump();
+    expect(identical(before, t.widget(find.byType(PageHeader))), isFalse);
+    await _pumpInfo(t, f.state);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'empty library keeps add and subscription pick controls together',

@@ -102,7 +102,9 @@ Future<void> _show(WidgetTester t, String path) async {
     scrollable: find.byType(Scrollable).first,
     maxScrolls: 40,
   );
+  await Scrollable.ensureVisible(t.element(_row(path)), alignment: .5);
   await t.pumpAndSettle();
+  expect(_row(path).hitTestable(), findsOneWidget);
 }
 
 Switch _control(WidgetTester t, String path) => t.widget<Switch>(_switch(path));
@@ -232,7 +234,6 @@ void main() {
       await _show(t, 'unified-delay');
       final explicitOff = _track(t, 'unified-delay');
       await _show(t, 'tcp-concurrent');
-      await _wait(t, () => _hasSwitch('tcp-concurrent'));
       expect(f.state.settings.advancedAt('tcp-concurrent'), isNull);
       expect(_control(t, 'tcp-concurrent').value, isFalse);
       final inheritedOff = _track(t, 'tcp-concurrent');
@@ -394,6 +395,12 @@ void main() {
         -300,
         scrollable: find.byType(Scrollable).first,
       );
+      await Scrollable.ensureVisible(
+        t.element(find.text(tr('重试'))),
+        alignment: .5,
+      );
+      await t.pumpAndSettle();
+      expect(find.text(tr('重试')).hitTestable(), findsOneWidget);
       await t.tap(find.text(tr('重试')));
       await _wait(t, () => _hasSwitch('unified-delay'));
       expect(_control(t, 'unified-delay').value, isFalse);

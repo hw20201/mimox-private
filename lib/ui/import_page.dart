@@ -13,6 +13,7 @@ import '../app/providers.dart';
 import '../domain/import_analyzer.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
@@ -40,9 +41,6 @@ class _ImportPageState extends ConsumerState<ImportPage> {
   final _text = TextEditingController();
   List<ImportItem> _items = const [];
   final _asProxy = <int>{};
-
-  /// 仅导入 (own node) or 导入并加入节点库.
-  bool _addToLibrary = false;
 
   /// The source action of the import dial is still running.
   late bool _waiting =
@@ -148,7 +146,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final s = ref.read(appStateProvider);
     final name = await promptText(
       context,
-      tr('本地配置名称'),
+      tr('本地来源名称'),
       initial: _fileName ?? tr('本地配置'),
     );
     if (name == null || name.trim().isEmpty) return;
@@ -158,7 +156,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
       snack(context, tr('没有保存：{0}', [s.lastError ?? '']));
     } else {
       Navigator.pop(context);
-      snack(context, tr('已保存为本地配置「{0}」', [name.trim()]));
+      snack(context, tr('已加入节点库，完整配置保存在本地来源「{0}」', [name.trim()]));
     }
   }
 
@@ -246,21 +244,6 @@ class _ImportPageState extends ConsumerState<ImportPage> {
     final s = ref.watch(appStateProvider);
     final t = Theme.of(context);
     final m = Mimo.of(context);
-    final nodes =
-        _items.where((i) => i.kind == ImportKind.node).length +
-        _items
-            .where(
-              (i) =>
-                  i.kind == ImportKind.ambiguousUrl &&
-                  _asProxy.contains(i.line),
-            )
-            .length +
-        _items
-            .where((i) => i.kind == ImportKind.xrayJson)
-            .fold<int>(0, (a, i) => a + i.xrayJson!.nodes.length) +
-        _items
-            .where((i) => i.kind == ImportKind.singboxJson)
-            .fold<int>(0, (a, i) => a + i.singboxJson!.nodes.length);
     final subs = _items
         .where(
           (i) =>
@@ -284,14 +267,14 @@ class _ImportPageState extends ConsumerState<ImportPage> {
 
     if (_waiting) {
       return PrismBridge(
-        child: Scaffold(
+        child: MimoPageScaffold(
           appBar: mimoBar(context, _title),
           body: const Center(child: prism.ActivityIndicator()),
         ),
       );
     }
     return PrismBridge(
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, _title),
         body: AdaptiveListView(
           padding: const EdgeInsets.only(top: 8, bottom: 16),
@@ -391,27 +374,6 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                 title: tr('识别结果（{0}）', [_items.length]),
                 children: [for (final i in _items) _itemTile(context, i)],
               ),
-            // F-IMP-8: own nodes are imported only, or also put into the library.
-            if (nodes > 0)
-              RadioGroup<bool>(
-                groupValue: _addToLibrary,
-                onChanged: (v) => setState(() => _addToLibrary = v ?? false),
-                child: SettingsGroup(
-                  title: tr('自建节点'),
-                  children: [
-                    RadioListTile<bool>(
-                      value: false,
-                      title: Text(tr('仅导入')),
-                      subtitle: Text(tr('保存为自建节点，点一下就能单独使用')),
-                    ),
-                    RadioListTile<bool>(
-                      value: true,
-                      title: Text(tr('导入并加入节点库')),
-                      subtitle: Text(tr('同时放进节点库，和库里的其他节点一起按节点库的规则使用')),
-                    ),
-                  ],
-                ),
-              ),
             if (subs > 0)
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 0, 22, 12),
@@ -428,7 +390,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
             child: clash
                 ? prism.FilledButton(
                     onPressed: s.busy ? null : _saveLocal,
-                    child: Text(tr('保存为本地配置')),
+                    child: Text(tr('导入节点库并保留完整配置')),
                   )
                 : prism.FilledButton(
                     onPressed: usable.isEmpty
@@ -437,7 +399,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                             if (s.busy) return;
                             final msg = await s.confirmImport(
                               _items,
-                              addToLibrary: _addToLibrary,
+                              addToLibrary: true,
                               ambiguousAsProxy: _asProxy,
                               subscriptionName:
                                   _text.text.trim() ==
@@ -502,7 +464,7 @@ class _ImportPageState extends ConsumerState<ImportPage> {
                 ImportKind.subscriptionUrl => tr('订阅地址（确认后才会下载）'),
                 ImportKind.ambiguousUrl =>
                   _asProxy.contains(i.line) ? tr('作为 HTTP 代理节点') : tr('作为订阅地址'),
-                ImportKind.clashYaml => tr('整篇 Clash 配置：可以保存为本地配置'),
+                ImportKind.clashYaml => tr('整篇 Clash 配置：加入节点库并保留原文、规则与 DNS'),
                 _ => i.error ?? '',
               },
             ].join(' · '),

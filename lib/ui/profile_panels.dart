@@ -11,6 +11,7 @@ import '../l10n/l10n.dart';
 import 'capsule/popup.dart' as capsule;
 import 'prism_bridge.dart';
 import 'glass_style.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -132,7 +133,7 @@ class ProfilePanelFrame extends StatelessWidget {
                     ],
                   ),
                 ),
-                Expanded(child: child),
+                Expanded(child: MimoScrollEdges(child: child)),
                 if (footer != null)
                   ConstrainedBox(
                     constraints: BoxConstraints(
@@ -301,7 +302,7 @@ class _ProfileLibraryPickerState extends ConsumerState<ProfileLibraryPicker> {
                 if (rows.isEmpty) {
                   return Padding(
                     padding: const EdgeInsets.all(16),
-                    child: Text(tr('还没有订阅或本地配置。先导入订阅，再来挑选节点。')),
+                    child: Text(tr('还没有可挑选的来源。先导入订阅或本地文件。')),
                   );
                 }
                 final row = rows[index - 1];

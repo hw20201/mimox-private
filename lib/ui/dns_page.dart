@@ -12,6 +12,7 @@ import '../domain/yaml_writer.dart';
 import 'common.dart';
 import 'option_sheet.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
@@ -99,7 +100,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
   @override
   Widget build(BuildContext context) {
     final st = ref.watch(settingsProvider);
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('DNS 与 TUN')),
       body: AdaptiveListView(
         padding: const EdgeInsets.only(bottom: 32),

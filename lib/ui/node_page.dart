@@ -21,6 +21,7 @@ import 'widgets.dart' show EngineTag;
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 
 /// One node: remark, favourite, export (link / QR / YAML, F-PRX-8), edit.
 class NodePage extends ConsumerStatefulWidget {
@@ -56,11 +57,14 @@ class _NodePageState extends ConsumerState<NodePage> {
     final s = ref.watch(appStateProvider);
     final n = _n;
     if (n == null) {
-      return Scaffold(
+      return MimoPageScaffold(
         appBar: mimoBar(context, ''),
-        body: _loaded
-            ? Empty(Icons.error_outline, tr('节点已不存在'))
-            : const Center(child: prism.ActivityIndicator()),
+        body: Builder(builder: (context) => Padding(
+          padding: MimoPageInsets.padding(context),
+          child: _loaded
+              ? Empty(Icons.error_outline, tr('节点已不存在'))
+              : const Center(child: prism.ActivityIndicator()),
+        )),
       );
     }
     final spec = s.repo.effectiveSpec(n);
@@ -80,7 +84,7 @@ class _NodePageState extends ConsumerState<NodePage> {
     final isLib = n.source == 'user';
     final liveName = s.gen?.nameByNodeId[n.id];
 
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, n.remark ?? n.upstreamName,
         actions: [
           prism.IconButton(
@@ -412,11 +416,13 @@ class _XrayOutboundEditorState extends State<XrayOutboundEditor> {
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, tr('Xray 出站'),
         actions: [TextButton(onPressed: _save, child: Text(tr('保存')))],
       ),
-      body: Column(
+      body: Builder(builder: (context) => Padding(
+        padding: MimoPageInsets.padding(context),
+        child: Column(
         children: [
           if (_error != null)
             Padding(
@@ -443,6 +449,7 @@ class _XrayOutboundEditorState extends State<XrayOutboundEditor> {
           ),
         ],
       ),
+      )),
     );
   }
 }

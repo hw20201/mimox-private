@@ -13,6 +13,7 @@ import '../domain/yaml_writer.dart';
 import '../l10n/l10n.dart';
 import 'adaptive.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_tiles.dart';
 
 /// SPEC §6.3: schema-driven node editor. Basic fields stay open; transport,
@@ -788,7 +789,6 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
 
   String? _error;
   bool _loaded = false;
-  bool _addToLibrary = false;
   bool _saving = false;
   ({List<String> groups, List<String> nodes}) _chainTargets = (
     groups: const [],
@@ -961,7 +961,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       }
       final s = ref.read(appStateProvider);
       if (widget.nodeId == null) {
-        await s.createNode(m, addToLibrary: _addToLibrary);
+        await s.createNode(m, addToLibrary: true);
       } else {
         await s.editNodes(() => s.repo.saveNodeSpec(widget.nodeId!, m));
       }
@@ -1086,9 +1086,12 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
   @override
   Widget build(BuildContext context) {
     if (!_loaded) {
-      return Scaffold(
+      return MimoPageScaffold(
         appBar: mimoBar(context, ''),
-        body: const Center(child: prism.ActivityIndicator()),
+        body: Builder(builder: (context) => Padding(
+          padding: MimoPageInsets.padding(context),
+          child: const Center(child: prism.ActivityIndicator()),
+        )),
       );
     }
     final type = _m['type'] as String? ?? '';
@@ -1103,7 +1106,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
     for (final f in fields) {
       (sections[f.section] ??= []).add(f);
     }
-    return Scaffold(
+    return MimoPageScaffold(
       appBar: mimoBar(context, widget.nodeId == null ? tr('新建节点') : tr('编辑节点'),
         actions: [
           Padding(
@@ -1195,16 +1198,10 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
                   title: Text(e.key),
                   children: e.value.map(_field).toList(),
                 ),
-            if (widget.nodeId == null)
-              PrismSwitchTile(
-                value: _addToLibrary,
-                title: Text(tr('同时加入节点库')),
-                subtitle: Text(tr('不开就只保存为自建节点')),
-                onChanged: (v) => setState(() => _addToLibrary = v),
-              ),
           ],
         ],
       ),
+      bottomBlur: true,
       bottomNavigationBar: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),

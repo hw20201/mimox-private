@@ -41,15 +41,21 @@ class MimoEdgeBlur extends StatelessWidget {
     this.bottom = false,
     this.sigma = 16,
     this.tint,
+    this.strength = 1,
   });
 
   final bool bottom;
   final double sigma;
   final Color? tint;
+
+  /// 0 hides the effect entirely (no BackdropFilter is built), 1 is the full
+  /// edge treatment. Scroll-linked headers drive this from their offset.
+  final double strength;
   static const bands = 8;
 
   @override
   Widget build(BuildContext context) {
+    if (strength <= 0) return const SizedBox.shrink();
     final surface = tint ?? Theme.of(context).scaffoldBackgroundColor;
     return IgnorePointer(
       child: ExcludeSemantics(
@@ -67,8 +73,8 @@ class MimoEdgeBlur extends StatelessWidget {
                     child: ClipRect(
                       child: BackdropFilter(
                         filter: ImageFilter.blur(
-                          sigmaX: sigma * _strength(i),
-                          sigmaY: sigma * _strength(i),
+                          sigmaX: sigma * _strength(i) * strength,
+                          sigmaY: sigma * _strength(i) * strength,
                         ),
                         child: const SizedBox.expand(),
                       ),
@@ -84,8 +90,8 @@ class MimoEdgeBlur extends StatelessWidget {
                           ? Alignment.topCenter
                           : Alignment.bottomCenter,
                       colors: [
-                        surface.withValues(alpha: .70),
-                        surface.withValues(alpha: .36),
+                        surface.withValues(alpha: .70 * strength),
+                        surface.withValues(alpha: .36 * strength),
                         surface.withValues(alpha: 0),
                       ],
                       stops: const [0, .48, 1],
@@ -107,7 +113,9 @@ class MimoEdgeBlur extends StatelessWidget {
 }
 
 /// Floats a measured header above a viewport. The first item rests below the
-/// header, but scrolls through its backdrop. Header ink is painted after blur.
+/// header, but scrolls through its backdrop. Header ink is painted after blur,
+/// and the blur follows the page scroll: it fades in over the first 24dp so a
+/// resting page pays nothing and the edge never appears as a hard line.
 /// Child scrollables consume [MimoPageInsets.padding] exactly once. Do not wrap
 /// the viewport in a top SafeArea; chrome owns that clearance.
 class MimoPageChrome extends StatefulWidget {
@@ -136,6 +144,12 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
   double _height = 0;
   final _bodyKey = GlobalKey();
 
+  /// 0 at the top of the page, 1 once content has slid a full [_fadeDistance]
+  /// under the header. Only the blur subtree listens to it, so scrolling never
+  /// rebuilds the page body.
+  final _topProgress = ValueNotifier<double>(0);
+  static const _fadeDistance = 24.0;
+
   @override
   void initState() {
     super.initState();
@@ -145,7 +159,14 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
   @override
   void dispose() {
     FocusManager.instance.removeListener(_focusChanged);
+    _topProgress.dispose();
     super.dispose();
+  }
+
+  void _onMetrics(ScrollMetrics metrics) {
+    if (metrics.axis != Axis.vertical) return;
+    final next = (metrics.extentBefore / _fadeDistance).clamp(0.0, 1.0);
+    if ((next - _topProgress.value).abs() > .01) _topProgress.value = next;
   }
 
   void _focusChanged() {
@@ -210,9 +231,21 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
                       child: MediaQuery.removePadding(
                         context: context,
                         removeTop: true,
-                        child: SizedBox.expand(
-                          key: _bodyKey,
-                          child: widget.child,
+                        child: NotificationListener<ScrollMetricsNotification>(
+                          onNotification: (n) {
+                            if (n.depth == 0) _onMetrics(n.metrics);
+                            return false;
+                          },
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (n) {
+                              if (n.depth == 0) _onMetrics(n.metrics);
+                              return false;
+                            },
+                            child: SizedBox.expand(
+                              key: _bodyKey,
+                              child: widget.child,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -221,7 +254,11 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
                       top: 0,
                       right: 0,
                       height: height,
-                      child: const MimoEdgeBlur(),
+                      child: ValueListenableBuilder<double>(
+                        valueListenable: _topProgress,
+                        builder: (context, progress, _) =>
+                            MimoEdgeBlur(strength: progress),
+                      ),
                     ),
                     if (widget.bottomBlur)
                       const Positioned(

@@ -10,6 +10,7 @@ import 'adaptive.dart';
 import 'option_sheet.dart';
 import 'palettes.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'theme.dart';
@@ -47,7 +48,7 @@ class AppearancePage extends ConsumerWidget {
         : paletteById(st.palette).name;
 
     return PrismBridge(
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, tr('外观')),
         body: AdaptiveListView(
           padding: const EdgeInsets.only(top: 8, bottom: 32),

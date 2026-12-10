@@ -126,6 +126,17 @@ class ProfileRepo {
                 .getSingleOrNull();
         if (existing != null) {
           ids.add(existing.id);
+          if (pick) {
+            await db
+                .into(db.libraryPicks)
+                .insert(
+                  LibraryPicksCompanion.insert(
+                    nodeId: Value(existing.id),
+                    sortOrder: Value(await _nextPickOrder()),
+                  ),
+                  mode: InsertMode.insertOrIgnore,
+                );
+          }
           continue;
         }
         final id = await db
@@ -133,7 +144,7 @@ class ProfileRepo {
             .insert(_nodeCompanion(lib, 'user', n));
         ids.add(id);
         // M3.4: a new own node joins the library (it can be taken out later),
-        // unless the user chose 仅导入.
+        // unless an explicit compatibility caller opts out.
         if (pick) {
           await db
               .into(db.libraryPicks)
@@ -702,11 +713,11 @@ class ProfileRepo {
   }
 
   /// Appends one node (own or from a subscription) to the library.
-  Future<void> addLibraryPick(int nodeId) async {
+  Future<void> addLibraryPick(int nodeId) => db.transaction(() async {
     final ids = await libraryPickIds();
     if (ids.contains(nodeId)) return;
     await setLibraryPicks([...ids, nodeId]);
-  }
+  });
 
   /// Takes one node out of the library; an own node itself is kept.
   Future<void> removeLibraryPick(int nodeId) =>
@@ -730,7 +741,7 @@ class ProfileRepo {
   /// Replaces the library's members, in order (M3.4: own nodes included).
   Future<void> setLibraryPicks(List<int> nodeIds) => db.transaction(() async {
     await db.delete(db.libraryPicks).go();
-    for (final (i, id) in nodeIds.indexed) {
+    for (final (i, id) in nodeIds.toSet().indexed) {
       await db
           .into(db.libraryPicks)
           .insert(

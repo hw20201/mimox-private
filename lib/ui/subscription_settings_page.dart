@@ -7,6 +7,7 @@ import 'adaptive.dart';
 import 'common.dart';
 import 'option_sheet.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_tiles.dart';
 import 'profiles_page.dart';
@@ -25,7 +26,7 @@ class SubscriptionSettingsPage extends ConsumerWidget {
     Widget icon(IconData i) => IconBadge(i, size: 32);
 
     return PrismBridge(
-      child: Scaffold(
+      child: MimoPageScaffold(
         appBar: mimoBar(context, tr('订阅')),
         body: AdaptiveListView(
           padding: const EdgeInsets.only(top: 8, bottom: 32),

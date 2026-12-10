@@ -10,6 +10,7 @@ import '../core_bridge/core_controller.dart';
 import '../l10n/l10n.dart';
 import 'common.dart';
 import 'prism_bar.dart';
+import 'page_chrome.dart';
 import 'prism_bridge.dart';
 import 'prism_menu.dart';
 import 'prism_tiles.dart';
@@ -340,7 +341,7 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
             () => _sel.contains(a.package) ? _sel.remove(a.package) : _sel.add(a.package),
           ),
         );
-    return PrismBridge(child: Scaffold(
+    return PrismBridge(child: MimoPageScaffold(
       appBar: mimoBar(context, tr('分应用代理'),
         actions: [
           if (_mode != AppMode.all)
@@ -363,7 +364,9 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
           prism.TextButton(onPressed: _save, child: Text(tr('保存'))),
         ],
       ),
-      body: Column(children: [
+      body: Builder(builder: (context) => Padding(
+        padding: MimoPageInsets.padding(context),
+        child: Column(children: [
         Padding(
           padding: const EdgeInsets.all(12),
           child: GlassSegments<AppMode>(
@@ -409,23 +412,25 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
             ),
           ),
           Expanded(
-            child: _apps == null
+            child: MimoScrollEdges(bottom: false, child: _apps == null
                 ? const Center(child: prism.ActivityIndicator())
                 : LayoutBuilder(builder: (context, c) {
                     final cols = (c.maxWidth / 380).floor().clamp(1, 3);
                     if (cols == 1) {
-                      return ListView.builder(itemCount: apps.length, itemBuilder: (_, i) => tile(apps[i]));
+                      return ListView.builder(padding: EdgeInsets.zero, itemCount: apps.length, itemBuilder: (_, i) => tile(apps[i]));
                     }
                     return GridView.builder(
+                      padding: EdgeInsets.zero,
                       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisExtent: 72),
                       itemCount: apps.length,
                       itemBuilder: (_, i) => tile(apps[i]),
                     );
-                  }),
+                  })),
           ),
         ] else
           Expanded(child: Empty(Icons.apps, tr('所有应用都走代理（MimoX 自身除外）'))),
       ]),
+      )),
     ));
   }
 }

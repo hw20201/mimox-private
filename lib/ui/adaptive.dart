@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'common.dart' show SectionTitle;
+import 'page_chrome.dart';
 import 'widgets.dart' show SettingsGroup;
 
 /// From this width, pages of setting groups lay out in two columns (a phone
@@ -31,34 +32,58 @@ class AdaptiveSection extends StatelessWidget {
 /// both columns are about as long; a page without groups is centred at a
 /// readable width instead of stretching.
 class AdaptiveListView extends StatelessWidget {
-  const AdaptiveListView({super.key, required this.children, this.padding, this.controller});
+  const AdaptiveListView({
+    super.key,
+    required this.children,
+    this.padding,
+    this.controller,
+  });
   final List<Widget> children;
   final EdgeInsetsGeometry? padding;
   final ScrollController? controller;
 
   static bool _starts(Widget w) =>
-      w is SettingsGroup || w is SectionTitle || w is RadioGroup || w is AdaptiveSection;
+      w is SettingsGroup ||
+      w is SectionTitle ||
+      w is RadioGroup ||
+      w is AdaptiveSection;
 
   static double _weight(Widget w) => switch (w) {
-        SettingsGroup g => 1.5 + g.children.length,
-        RadioGroup r when r.child is SettingsGroup => 1.5 + (r.child as SettingsGroup).children.length,
-        AdaptiveSection a => a.weight,
-        _ => 1,
-      };
+    SettingsGroup g => 1.5 + g.children.length,
+    RadioGroup r when r.child is SettingsGroup =>
+      1.5 + (r.child as SettingsGroup).children.length,
+    AdaptiveSection a => a.weight,
+    _ => 1,
+  };
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, c) {
-      final two = twoColumns(c.maxWidth);
-      return LayoutSwitchFade(layout: two ? 'two' : 'one', child: _build(context, c, two));
-    });
+    return LayoutBuilder(
+      builder: (context, c) {
+        final two = twoColumns(c.maxWidth);
+        return LayoutSwitchFade(
+          layout: two ? 'two' : 'one',
+          child: _build(context, c, two),
+        );
+      },
+    );
   }
 
   Widget _build(BuildContext context, BoxConstraints c, bool two) {
     {
-      final pad = (padding ?? EdgeInsets.zero).resolve(Directionality.of(context));
+      final original =
+          padding ??
+          EdgeInsets.only(
+            top: MediaQuery.paddingOf(context).top,
+            bottom: MediaQuery.paddingOf(context).bottom,
+          );
+      final pad = MimoPageInsets.padding(context, original);
       if (!two) {
-        return ListView(controller: controller, padding: padding, children: children);
+        return ListView(
+          controller: controller,
+          padding: pad,
+          children: children,
+        );
       }
       final sections = <List<Widget>>[];
       final weights = <double>[];
@@ -72,10 +97,16 @@ class AdaptiveListView extends StatelessWidget {
       }
       final starts = sections.where((s) => _starts(s.first)).length;
       if (starts < 2) {
-        final extra = ((c.maxWidth - kReadableWidth) / 2).clamp(0.0, double.infinity);
+        final extra = ((c.maxWidth - kReadableWidth) / 2).clamp(
+          0.0,
+          double.infinity,
+        );
         return ListView(
           controller: controller,
-          padding: pad.copyWith(left: pad.left + extra, right: pad.right + extra),
+          padding: pad.copyWith(
+            left: pad.left + extra,
+            right: pad.right + extra,
+          ),
           children: children,
         );
       }
@@ -95,12 +126,15 @@ class AdaptiveListView extends StatelessWidget {
       // Very wide windows: the columns stop growing.
       final extra = ((c.maxWidth - 1400) / 2).clamp(0.0, double.infinity);
       Widget col(Iterable<List<Widget>> s) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [for (final x in s) ...x],
-          );
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [for (final x in s) ...x],
+      );
       return SingleChildScrollView(
         controller: controller,
-        padding: pad.copyWith(left: pad.left + 8 + extra, right: pad.right + 8 + extra),
+        padding: pad.copyWith(
+          left: pad.left + 8 + extra,
+          right: pad.right + 8 + extra,
+        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -117,7 +151,11 @@ class AdaptiveListView extends StatelessWidget {
 /// side / stacked): when [layout] changes, the new arrangement settles in
 /// (fade, a slight zoom and rise) instead of snapping. Still on first show.
 class LayoutSwitchFade extends StatefulWidget {
-  const LayoutSwitchFade({super.key, required this.layout, required this.child});
+  const LayoutSwitchFade({
+    super.key,
+    required this.layout,
+    required this.child,
+  });
   final Object layout;
   final Widget child;
   @override

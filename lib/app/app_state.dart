@@ -1892,15 +1892,15 @@ class AppState extends ChangeNotifier {
 
   // ---------------------------------------------------------------- import (SPEC §2.2 F-IMP-8)
 
-  /// Imports the confirmed preview items. Nodes become own nodes (自建节点)
-  /// and, when [addToLibrary] is set, are also added to the node library.
+  /// Imports confirmed nodes directly into the library by default.
+  /// Explicit [addToLibrary] false remains available to compatibility callers.
   /// 订阅只提供节点，运行规则和 DNS 由应用生成。
   ///
   /// [ambiguousAsProxy] holds the line numbers of ambiguous http(s) URLs the
   /// user marked as "HTTP proxy"; the others are treated as subscriptions.
   Future<String> confirmImport(
     List<ImportItem> items, {
-    bool addToLibrary = false,
+    bool addToLibrary = true,
     Set<int> ambiguousAsProxy = const {},
     String? subscriptionName,
   }) async {
@@ -1936,13 +1936,8 @@ class AppState extends ChangeNotifier {
     var added = 0;
     await _guard(() async {
       if (nodes.isNotEmpty) {
-        final ids = await repo.addNodesToLibrary(nodes, pick: false);
-        added = ids.length;
-        if (addToLibrary) {
-          for (final id in ids) {
-            await repo.addLibraryPick(id);
-          }
-        }
+        final ids = await repo.addNodesToLibrary(nodes, pick: addToLibrary);
+        added = ids.toSet().length;
       }
       final suggestedName = subscriptionName?.trim();
       for (final url in subs) {
@@ -1966,27 +1961,28 @@ class AppState extends ChangeNotifier {
   }
 
   /// Saves a node built in the form editor to the library (F-PRX-7).
-  Future<void> createNode(ProxyMap spec, {bool addToLibrary = false}) => editNodes(() async {
-        final ids = await repo.addToLibrary([spec], pick: false);
-        if (addToLibrary) await repo.addLibraryPick(ids.single);
-      });
+  Future<void> createNode(ProxyMap spec, {bool addToLibrary = true}) =>
+      editNodes(() async { await repo.addToLibrary([spec], pick: addToLibrary); });
 
   /// F-PRX-7: a node filled in by hand (NodeBuilderPage). [mihomo] is null
   /// when only Xray can run it; [engine] is 'auto' for the recommended core.
-  Future<void> createBuiltNode({
+  Future<int?> createBuiltNode({
     ProxyMap? mihomo,
     XrayOutbound? xray,
     required String name,
     required String engine,
-    required bool addToLibrary,
-  }) =>
-      editNodes(() async {
+    bool addToLibrary = true,
+  }) async {
+    int? createdId;
+    await editNodes(() async {
         final input = mihomo != null
             ? NodeInput(mihomo, xray: xray, engine: engine)
             : NodeInput(xraySummary(xray!, name: name), xray: xray, xrayOnly: true, engine: engine);
-        final ids = await repo.addNodesToLibrary([input], pick: false);
-        if (addToLibrary) await repo.addLibraryPick(ids.single);
+        final ids = await repo.addNodesToLibrary([input], pick: addToLibrary);
+        createdId = ids.single;
       });
+    return createdId;
+  }
 
   /// F-PRX-12: run a node on mihomo or on the Xray plugin.
   Future<void> setNodeEngine(int nodeId, String engine) => editNodes(() => repo.setEngine(nodeId, engine));
@@ -2014,8 +2010,17 @@ class AppState extends ChangeNotifier {
   Future<int?> createLocalProfile(String name, String yaml) async {
     int? id;
     await _guard(() async {
-      id = await repo.createLocalProfile(name, yaml);
+      // Keep the full source intact; membership references its existing IDs.
+      // Existing local profiles are never implicitly picked on startup/read.
+      id = await db.transaction(() async {
+        final sourceId = await repo.createLocalProfile(name, yaml);
+        final picks = await repo.libraryPickIds();
+        final nodes = await repo.nodesOf(sourceId);
+        await repo.setLibraryPicks([...picks, for (final n in nodes) n.id]);
+        return sourceId;
+      });
       await refreshProfiles();
+      if (active?.kind == 'library' && active?.soloNode == null) await _apply();
     });
     return id;
   }
