@@ -992,6 +992,7 @@ class AppState extends ChangeNotifier {
     final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
     final g = groups.where((x) => x.name == group).firstOrNull;
     await repo.saveSelection(p.id, group, ref, fixed: g?.isAuto ?? false);
+    _offlineSelectionRevision++;
     groups = [
       for (final x in groups)
         x.name == group ? ProxyGroup(x.name, x.type, member, x.members, fixed: x.isAuto ? member : x.fixed) : x,
@@ -1000,7 +1001,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void>? _offlineLoad;
-  (int?, int, int)? _offlineLoadKey;
+  var _offlineSelectionRevision = 0;
+  (int?, int, int, int)? _offlineLoadKey;
 
   /// Before connecting: the active profile's groups and nodes, built from
   /// the generated config and the saved choices, so the globe and the node
@@ -1008,23 +1010,31 @@ class AppState extends ChangeNotifier {
   /// once connected.
   Future<void> loadOfflineGroups() {
     if (_disposed || api != null || core.isRunning) return Future<void>.value();
-    final key = (active?.id, dataRevision, _preparationRevision);
+    final key = (active?.id, dataRevision, _preparationRevision, _offlineSelectionRevision);
     if (_offlineLoadKey == key && _offlineLoad != null) return _offlineLoad!;
     _offlineLoadKey = key;
-    final run = _buildOfflineGroups(key);
-    _offlineLoad = run;
-    return run.whenComplete(() {
+    late final Future<void> run;
+    run = _buildOfflineGroups(key).whenComplete(() {
       if (identical(_offlineLoad, run)) {
         _offlineLoad = null;
         _offlineLoadKey = null;
       }
+      // Settings/lifecycle changes can invalidate a cold preview without
+      // explicitly requesting another one. Keep its callers waiting for the
+      // latest snapshot; a failure at the same revision is never retried here.
+      if (!_disposed && api == null && !core.isRunning &&
+          (active?.id, dataRevision, _preparationRevision, _offlineSelectionRevision) != key) {
+        return loadOfflineGroups();
+      }
     });
+    _offlineLoad = run;
+    return run;
   }
 
-  Future<void> _buildOfflineGroups((int?, int, int) key) async {
+  Future<void> _buildOfflineGroups((int?, int, int, int) key) async {
     final p = active;
     bool stale() => _disposed || api != null || core.isRunning ||
-        (active?.id, dataRevision, _preparationRevision) != key;
+        (active?.id, dataRevision, _preparationRevision, _offlineSelectionRevision) != key;
     if (p == null) {
       groups = const [];
       notifyListeners();
@@ -1105,6 +1115,7 @@ class AppState extends ChangeNotifier {
     if (a != null) {
       await refreshGroups();
     } else {
+      _offlineSelectionRevision++;
       groups = [
         for (final x in groups) x.name == group ? ProxyGroup(x.name, x.type, x.now, x.members, fixed: null) : x,
       ];

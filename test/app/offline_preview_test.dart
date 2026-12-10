@@ -106,17 +106,43 @@ rules:
     },
   );
 
-  test('a settings change invalidates the pending offline preview', () async {
-    final before = state.gen;
-    final pending = state.loadOfflineGroups();
-    await core.entered!.future;
-    state.settings.mixedPort = 18765;
-    await Future<void>.delayed(Duration.zero);
-    core.gate!.complete();
-    await pending;
-    expect(state.gen, same(before));
-    await state.loadOfflineGroups();
-    expect(core.builds, 2);
-    expect(state.gen!.yaml, contains('18765'));
-  });
+  test(
+    'a settings change automatically replaces the pending offline preview',
+    () async {
+      final before = state.gen;
+      final pending = state.loadOfflineGroups();
+      await core.entered!.future;
+      state.settings.mixedPort = 18765;
+      await Future<void>.delayed(Duration.zero);
+      core.gate!.complete();
+      await pending;
+      expect(state.gen, isNot(same(before)));
+      expect(core.builds, 2);
+      expect(state.gen!.yaml, contains('18765'));
+      expect(state.nodeByName.keys, contains('Japan test'));
+    },
+  );
+
+  for (final change in ['background/resume', 'appearance']) {
+    test('cold preview survives $change without another UI request', () async {
+      state.gen = null;
+      state.groups = const [];
+      state.nodeByName = {};
+      final pending = state.loadOfflineGroups();
+      final duplicate = state.loadOfflineGroups();
+      await core.entered!.future;
+      if (change == 'background/resume') {
+        state.setUiBackground(true);
+        state.setUiBackground(false);
+      } else {
+        state.settings.palette = 'ocean';
+      }
+      await Future<void>.delayed(Duration.zero);
+      core.gate!.complete();
+      await Future.wait([pending, duplicate]);
+      expect(core.builds, 2);
+      expect(state.primaryGroup!.members, contains('Japan test'));
+      expect(state.nodeByName.keys, contains('Japan test'));
+    });
+  }
 }
