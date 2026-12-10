@@ -41,9 +41,11 @@ class SettingsPage extends ConsumerWidget {
 
     return PrismBridge(
       child: AdaptiveListView(
-        // The dock floats over the page: keep the last row above it.
+        // The dock floats over the page: keep the last row above it. The top
+        // gap adds to the shared header's 8dp so the first group title keeps
+        // a 24dp rhythm under the page title.
         padding: EdgeInsets.only(
-          top: 8,
+          top: 16,
           bottom: 24 + MediaQuery.paddingOf(context).bottom,
         ),
         children: [

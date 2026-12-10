@@ -112,7 +112,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       if (!mounted || _offering) return;
       _offering = true;
       try {
-        final ok = need == 'ndis' ? await ensureNdis(context, s) : await ensureService(context, s);
+        final ok = need == 'ndis'
+            ? await ensureNdis(context, s)
+            : await ensureService(context, s);
         if (ok) await s.reapply();
       } finally {
         _offering = false;
@@ -122,7 +124,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     _dnsAdvisories = s.dnsAdvisories.listen(_showDnsAdvisory);
     final pending = DeepLinks.instance.takePending();
     if (pending != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _openDeepLink(pending));
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _openDeepLink(pending),
+      );
     }
   }
 
@@ -317,7 +321,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     // while no other page is pushed on top).
     final overDark = immersive && (ModalRoute.of(context)?.isCurrent ?? true);
     if (DesktopFrame.enabled && captionOverDark.value != overDark) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => captionOverDark.value = overDark);
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => captionOverDark.value = overDark,
+      );
     }
 
     // Each page carries its own safe area and theme, so a page that is
@@ -325,18 +331,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     Widget pageFor(_Dest x) {
       Widget p = x.build();
       if (x.header) {
-        p = MimoPageChrome(
-          header: PageHeader(
-            x.label,
-            padding: EdgeInsets.fromLTRB(
-              wide ? 28 : 20,
-              wide ? 22 : 12,
-              16,
-              4,
-            ),
-          ),
-          child: p,
-        );
+        p = MimoPageChrome(header: PageHeader(x.label), child: p);
       }
       final imm = x.id == 'home' && earth;
       final safeTop = !imm && !x.header && x.id != 'profiles';
@@ -344,33 +339,18 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           // The globe and floating headers own their top clearance.
           ? SafeArea(left: false, top: safeTop, child: p)
           : SafeArea(top: safeTop, bottom: false, child: p);
-      return imm ? Theme(data: buildMimoTheme(Brightness.dark, space: true), child: p) : p;
+      return imm
+          ? Theme(data: buildMimoTheme(Brightness.dark, space: true), child: p)
+          : p;
     }
 
-    final body = Stack(
-      children: [
-        Positioned.fill(
-          child: _TabStack(
-            current: d.id,
-            dir: _dir,
-            // The navigation runs top to bottom beside the pages: they move
-            // up and down with it; under a bottom tab bar, sideways.
-            vertical: wide || rail,
-            // Rail or tab bar shows the same pages: no new generation, so the
-            // earth page (and its globe) lives through a rotation.
-            generation: '$mode/$wide',
-            order: [for (final x in dests) x.id],
-            build: (id) => pageFor(dests.firstWhere((x) => x.id == id)),
-          ),
-        ),
-        if (s.busy)
-          const Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: prism.LinearProgressIndicator(minHeight: 2),
-          ),
-      ],
+    final body = _TabStack(
+      current: d.id,
+      dir: _dir,
+      vertical: wide || rail,
+      generation: '$mode/$wide',
+      order: [for (final x in dests) x.id],
+      build: (id) => pageFor(dests.firstWhere((x) => x.id == id)),
     );
 
     // Animated, so entering or leaving Earth fades the chrome instead of snapping.
@@ -380,7 +360,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         duration: const Duration(milliseconds: 320),
         curve: Curves.easeOutCubic,
         data: immersive
-            ? earthChromeTheme(base, category: MaterialLocalizations.of(context).scriptCategory)
+            ? earthChromeTheme(
+                base,
+                category: MaterialLocalizations.of(context).scriptCategory,
+              )
             : base,
         child: w,
       );
@@ -434,7 +417,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           ),
           child: wide || rail
               ? const SizedBox(key: ValueKey('no-tabs'), width: double.infinity)
-              : _TabBar(key: const ValueKey('tabs'), dests: dests, index: index, onSelect: go, earth: earth),
+              : _TabBar(
+                  key: const ValueKey('tabs'),
+                  dests: dests,
+                  index: index,
+                  onSelect: go,
+                  earth: earth,
+                ),
         ),
       ),
     );
@@ -594,7 +583,12 @@ class _TabStackState extends State<_TabStack>
 /// sidebar. Its width animates between them; the old navigation fades out
 /// at its own width (clipped) while the new one fades in.
 class _NavSlot extends StatefulWidget {
-  const _NavSlot({super.key, required this.mode, required this.sidebar, required this.rail});
+  const _NavSlot({
+    super.key,
+    required this.mode,
+    required this.sidebar,
+    required this.rail,
+  });
   final int mode;
   final Widget Function() sidebar, rail;
   @override
@@ -638,7 +632,9 @@ class _NavSlotState extends State<_NavSlot> {
           ignoring: !on,
           child: AnimatedOpacity(
             duration: on ? _d : _d * 0.6,
-            curve: on ? const Interval(0.3, 1, curve: Curves.easeOut) : Curves.easeIn,
+            curve: on
+                ? const Interval(0.3, 1, curve: Curves.easeOut)
+                : Curves.easeIn,
             opacity: on ? 1 : 0,
             child: build(),
           ),
@@ -651,10 +647,13 @@ class _NavSlotState extends State<_NavSlot> {
       curve: Curves.easeInOutCubic,
       width: _widths[widget.mode],
       child: ClipRect(
-        child: Stack(clipBehavior: Clip.none, children: [
-          if (_shown.contains(2)) layer(2, widget.sidebar),
-          if (_shown.contains(1)) layer(1, widget.rail),
-        ]),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (_shown.contains(2)) layer(2, widget.sidebar),
+            if (_shown.contains(1)) layer(1, widget.rail),
+          ],
+        ),
       ),
     );
   }
@@ -847,7 +846,10 @@ class _MiniPower extends StatelessWidget {
   Widget build(BuildContext context) {
     final m = Mimo.of(context);
     final on = s.running;
-    final busy = s.busy || s.status.state == CoreState.starting || s.status.state == CoreState.stopping;
+    final busy =
+        s.busy ||
+        s.status.state == CoreState.starting ||
+        s.status.state == CoreState.stopping;
     return Tooltip(
       message: on ? tr('断开') : tr('连接'),
       child: GestureDetector(
@@ -864,14 +866,28 @@ class _MiniPower extends StatelessWidget {
               gradient: on ? m.accent : null,
               color: on ? null : m.panelHigh,
               border: Border.all(color: on ? Colors.transparent : m.border),
-              boxShadow: on ? [BoxShadow(color: m.glow.withValues(alpha: 0.45), blurRadius: 12)] : null,
+              boxShadow: on
+                  ? [
+                      BoxShadow(
+                        color: m.glow.withValues(alpha: 0.45),
+                        blurRadius: 12,
+                      ),
+                    ]
+                  : null,
             ),
             child: busy
                 ? Padding(
                     padding: EdgeInsets.all(size * 0.28),
-                    child: prism.ActivityIndicator(size: size * 0.44, color: on ? Colors.white : m.muted),
+                    child: prism.ActivityIndicator(
+                      size: size * 0.44,
+                      color: on ? Colors.white : m.muted,
+                    ),
                   )
-                : Icon(Icons.power_settings_new_rounded, size: size * 0.5, color: on ? Colors.white : m.muted),
+                : Icon(
+                    Icons.power_settings_new_rounded,
+                    size: size * 0.5,
+                    color: on ? Colors.white : m.muted,
+                  ),
           ),
         ),
       ),
@@ -896,11 +912,24 @@ class _StatusCard extends StatelessWidget {
     final modes = [
       if (TunService.supported) ...[
         ('sys', tr('系统代理'), st.systemProxy, s.systemProxyActive),
-        ('proc', tr('进程'), capture == 'proc', s.tunStatus.proxify || (s.tunStatus.running && s.tunStatus.only)),
-        ('tun', 'TUN', capture == 'tun', s.tunStatus.running && !s.tunStatus.only),
+        (
+          'proc',
+          tr('进程'),
+          capture == 'proc',
+          s.tunStatus.proxify || (s.tunStatus.running && s.tunStatus.only),
+        ),
+        (
+          'tun',
+          'TUN',
+          capture == 'tun',
+          s.tunStatus.running && !s.tunStatus.only,
+        ),
       ],
     ];
-    TextStyle num = const TextStyle(fontSize: 12, fontFeatures: [FontFeature.tabularFigures()]);
+    TextStyle num = const TextStyle(
+      fontSize: 12,
+      fontFeatures: [FontFeature.tabularFigures()],
+    );
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
       decoration: BoxDecoration(
@@ -920,7 +949,10 @@ class _StatusCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(on ? tr('已连接') : tr('未连接'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                    Text(
+                      on ? tr('已连接') : tr('未连接'),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
                     Text(
                       exit ?? s.activeLabel,
                       maxLines: 1,
@@ -938,62 +970,100 @@ class _StatusCard extends StatelessWidget {
             // What is taken over; tap one to switch it (same as on the home
             // page). 系统代理 stands apart; 进程 and TUN share one track, only
             // one of them lit.
-            Builder(builder: (context) {
-              final cs = Theme.of(context).colorScheme;
-              Widget pill((String, String, bool, bool) x, {BorderRadius? radius, bool framed = true}) {
-                final (id, label, want, active) = x;
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: s.busy ? null : () => toggleTakeover(context, s, id),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    height: framed ? 24 : 22,
-                    alignment: Alignment.center,
-                    // Running: filled. Chosen, not running yet: outlined.
-                    decoration: BoxDecoration(
-                      gradient: want && active ? m.accent : null,
-                      color: want && active ? null : (want ? cs.primary.withValues(alpha: 0.08) : Colors.transparent),
-                      borderRadius: radius ?? BorderRadius.circular(8),
-                      border: want && !active
-                          ? Border.all(color: cs.primary, width: 1.2)
-                          : framed
-                              ? Border.all(color: want ? Colors.transparent : m.border)
-                              : null,
-                    ),
-                    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      Flexible(
-                        child: Text(label,
-                            maxLines: 1,
-                            overflow: TextOverflow.fade,
-                            softWrap: false,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: want ? (active ? Colors.white : cs.primary) : m.muted,
-                            )),
+            Builder(
+              builder: (context) {
+                final cs = Theme.of(context).colorScheme;
+                Widget pill(
+                  (String, String, bool, bool) x, {
+                  BorderRadius? radius,
+                  bool framed = true,
+                }) {
+                  final (id, label, want, active) = x;
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: s.busy ? null : () => toggleTakeover(context, s, id),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      height: framed ? 24 : 22,
+                      alignment: Alignment.center,
+                      // Running: filled. Chosen, not running yet: outlined.
+                      decoration: BoxDecoration(
+                        gradient: want && active ? m.accent : null,
+                        color: want && active
+                            ? null
+                            : (want
+                                  ? cs.primary.withValues(alpha: 0.08)
+                                  : Colors.transparent),
+                        borderRadius: radius ?? BorderRadius.circular(8),
+                        border: want && !active
+                            ? Border.all(color: cs.primary, width: 1.2)
+                            : framed
+                            ? Border.all(
+                                color: want ? Colors.transparent : m.border,
+                              )
+                            : null,
                       ),
-                    ]),
-                  ),
-                );
-              }
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.fade,
+                              softWrap: false,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: want
+                                    ? (active ? Colors.white : cs.primary)
+                                    : m.muted,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
 
-              return Row(children: [
-                Expanded(child: pill(modes[0])),
-                const SizedBox(width: 8),
-                Expanded(
-                  flex: 2,
-                  child: Container(
-                    height: 24,
-                    padding: const EdgeInsets.all(1),
-                    decoration: BoxDecoration(borderRadius: BorderRadius.circular(8), border: Border.all(color: m.border)),
-                    child: Row(children: [
-                      Expanded(child: pill(modes[1], framed: false, radius: BorderRadius.circular(7))),
-                      Expanded(child: pill(modes[2], framed: false, radius: BorderRadius.circular(7))),
-                    ]),
-                  ),
-                ),
-              ]);
-            }),
+                return Row(
+                  children: [
+                    Expanded(child: pill(modes[0])),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      flex: 2,
+                      child: Container(
+                        height: 24,
+                        padding: const EdgeInsets.all(1),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: m.border),
+                        ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: pill(
+                                modes[1],
+                                framed: false,
+                                radius: BorderRadius.circular(7),
+                              ),
+                            ),
+                            Expanded(
+                              child: pill(
+                                modes[2],
+                                framed: false,
+                                radius: BorderRadius.circular(7),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
           ],
           const SizedBox(height: 10),
           RateChart(s.trafficHistory, height: 34, showGrid: false),
@@ -1049,7 +1119,10 @@ class _TabBar extends StatelessWidget {
       child: dock.NavigationDock(
         destinations: [
           for (final d in dests)
-            dock.NavigationDockDestination(glyph: _glyphOf(d.id), label: d.label),
+            dock.NavigationDockDestination(
+              glyph: _glyphOf(d.id),
+              label: d.label,
+            ),
         ],
         selectedIndex: index,
         onSelected: onSelect,
@@ -1062,7 +1135,9 @@ class _TabBar extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: m.panel.withValues(alpha: 0.94),
-        border: Border(top: BorderSide(color: Colors.white.withValues(alpha: 0.06))),
+        border: Border(
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        ),
       ),
       child: SafeArea(
         top: false,
@@ -1159,7 +1234,9 @@ class _Rail extends StatelessWidget {
                                 children: [
                                   for (var i = 0; i < dests.length; i++)
                                     Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 4),
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 4,
+                                      ),
                                       child: Tooltip(
                                         message: dests[i].label,
                                         child: GestureDetector(
@@ -1168,20 +1245,30 @@ class _Rail extends StatelessWidget {
                                           child: SizedBox(
                                             width: _item,
                                             height: _item,
-                                            child: TweenAnimationBuilder<double>(
-                                              tween: Tween(end: i == index ? 1 : 0),
-                                              duration: const Duration(milliseconds: 300),
-                                              curve: Curves.easeOutCubic,
-                                              builder: (context, t, _) => Icon(
-                                                i == index ? dests[i].selected : dests[i].icon,
-                                                size: 22,
-                                                color: Color.lerp(
-                                                  m.muted,
-                                                  Theme.of(context).colorScheme.primary,
-                                                  t,
+                                            child:
+                                                TweenAnimationBuilder<double>(
+                                                  tween: Tween(
+                                                    end: i == index ? 1 : 0,
+                                                  ),
+                                                  duration: const Duration(
+                                                    milliseconds: 300,
+                                                  ),
+                                                  curve: Curves.easeOutCubic,
+                                                  builder: (context, t, _) =>
+                                                      Icon(
+                                                        i == index
+                                                            ? dests[i].selected
+                                                            : dests[i].icon,
+                                                        size: 22,
+                                                        color: Color.lerp(
+                                                          m.muted,
+                                                          Theme.of(context)
+                                                              .colorScheme
+                                                              .primary,
+                                                          t,
+                                                        ),
+                                                      ),
                                                 ),
-                                              ),
-                                            ),
                                           ),
                                         ),
                                       ),
@@ -1279,8 +1366,9 @@ class _TabItemState extends State<_TabItem> {
                 style: TextStyle(
                   fontSize: 10.5,
                   height: 1,
-                  fontWeight:
-                      widget.selected ? FontWeight.w600 : FontWeight.w500,
+                  fontWeight: widget.selected
+                      ? FontWeight.w600
+                      : FontWeight.w500,
                   color: color,
                 ),
               ),

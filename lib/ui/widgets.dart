@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
@@ -14,6 +15,7 @@ import '../domain/xray.dart';
 import '../domain/ip_family.dart';
 import '../domain/merge_patch.dart';
 import '../l10n/l10n.dart';
+import 'jelly_motion.dart';
 import 'prism_bridge.dart';
 import 'theme.dart';
 
@@ -223,6 +225,18 @@ class PowerOrb extends StatefulWidget {
 class _PowerOrbState extends State<PowerOrb>
     with SingleTickerProviderStateMixin {
   bool _down = false;
+  bool _reduceMotion = false;
+
+  bool get _enabled => !widget.busy && widget.onTap != null;
+
+  void _setPressed(bool pressed) {
+    final down = pressed && _enabled;
+    if (_down != down) setState(() => _down = down);
+  }
+
+  void _activate() {
+    if (_enabled) widget.onTap?.call();
+  }
 
   /// Drives one frost run; the run's tween and curve are set per direction.
   late final AnimationController _frost = AnimationController(
@@ -248,11 +262,32 @@ class _PowerOrbState extends State<PowerOrb>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion == reduceMotion) return;
+    _reduceMotion = reduceMotion;
+    if (_reduceMotion) {
+      _frost.stop();
+      _shown = widget.on ? 1 : 0;
+      _tween = Tween<double>(begin: _shown, end: _shown);
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant PowerOrb old) {
     super.didUpdateWidget(old);
+    if (!_enabled) _down = false;
     if (widget.on == old.on) return;
     final on = widget.on;
-    _tween = Tween<double>(begin: _shown, end: on ? 1 : 0);
+    final target = on ? 1.0 : 0.0;
+    _tween = Tween<double>(begin: _shown, end: target);
+    if (_reduceMotion) {
+      _frost.stop();
+      _shown = target;
+      _tween = Tween<double>(begin: target, end: target);
+      return;
+    }
     // Frosting in is quick and eased out: the press should answer at once.
     // Clearing keeps a flat, even rate for longer: an eased-out curve spends
     // most of the visible change in its middle and reads as a snap.
@@ -272,24 +307,44 @@ class _PowerOrbState extends State<PowerOrb>
     final m = Mimo.of(context);
     final s = widget.size;
     final accent = Theme.of(context).colorScheme.primary;
-    final core = Material(
-      type: MaterialType.transparency,
-      shape: const CircleBorder(),
-      clipBehavior: Clip.antiAlias,
-      child: Listener(
-        onPointerDown: (_) => setState(() => _down = true),
-        onPointerUp: (_) => setState(() => _down = false),
-        onPointerCancel: (_) => setState(() => _down = false),
+    final enabled = _enabled;
+    final core = Semantics(
+      button: true,
+      enabled: enabled,
+      toggled: widget.on,
+      label: widget.on ? tr('断开') : tr('连接'),
+      value: widget.busy ? tr('正在处理…') : (widget.on ? tr('已连接') : tr('未连接')),
+      onTap: enabled ? _activate : null,
+      excludeSemantics: true,
+      child: Material(
+        type: MaterialType.transparency,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
         child: prism.PressRegion(
-          onTap: widget.onTap,
+          key: ValueKey(enabled),
+          onTap: enabled ? _activate : null,
+          onPressedChanged: _setPressed,
+          excludeFromSemantics: true,
           shape: const CircleBorder(),
-          overlay: widget.onTap == null ? null : prism.PressRegion.pressOverlay,
-          child: Icon(
-            Icons.power_settings_new_rounded,
-            size: s * 0.3,
-            color: widget.on
-                ? Colors.white
-                : (widget.glass ? Colors.white.withValues(alpha: 0.85) : m.muted),
+          overlay: enabled ? prism.PressRegion.pressOverlay : null,
+          child: Center(
+            child: widget.busy
+                ? TickerMode(
+                    enabled: !_reduceMotion,
+                    child: prism.ActivityIndicator(
+                      size: s * 0.23,
+                      color: widget.glass || widget.on ? Colors.white : m.muted,
+                    ),
+                  )
+                : Icon(
+                    Icons.power_settings_new_rounded,
+                    size: s * 0.3,
+                    color: widget.on
+                        ? Colors.white
+                        : (widget.glass
+                              ? Colors.white.withValues(alpha: 0.85)
+                              : m.muted),
+                  ),
           ),
         ),
       ),
@@ -361,15 +416,15 @@ class _PowerOrbState extends State<PowerOrb>
     } else {
       disc = AnimatedContainer(
         curve: Curves.easeOutCubic,
-        duration: const Duration(milliseconds: 350),
+        duration: _reduceMotion
+            ? Duration.zero
+            : const Duration(milliseconds: 350),
         width: s * 0.7,
         height: s * 0.7,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: widget.on ? accent : m.panelHigh,
-          border: widget.on
-              ? null
-              : Border.all(color: m.border, width: 1.5),
+          border: widget.on ? null : Border.all(color: m.border, width: 1.5),
           boxShadow: widget.on
               ? [
                   BoxShadow(
@@ -386,11 +441,16 @@ class _PowerOrbState extends State<PowerOrb>
     return SizedBox.square(
       dimension: s,
       child: Center(
-        child: AnimatedScale(
-          scale: _down ? 0.94 : 1,
-          duration: const Duration(milliseconds: 160),
-          curve: Curves.easeOut,
-          child: disc,
+        child: JellyMotion(
+          enabled: enabled,
+          child: AnimatedScale(
+            scale: _down && !_reduceMotion ? 0.94 : 1,
+            duration: _reduceMotion
+                ? Duration.zero
+                : const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            child: disc,
+          ),
         ),
       ),
     );
@@ -543,6 +603,13 @@ class SettingsGroup extends StatelessWidget {
   }
 }
 
+/// Shared title inset for root pages. The 900px breakpoint matches HomeShell's
+/// wide layout, so a title keeps the same margins as the navigation around it.
+EdgeInsets pageHeaderPadding(BuildContext context) {
+  final wide = MediaQuery.sizeOf(context).width >= 900;
+  return EdgeInsets.fromLTRB(wide ? 28 : 20, wide ? 22 : 12, 16, 8);
+}
+
 /// Large page title with optional subtitle and actions (mobile pages and
 /// the desktop content header).
 class PageHeader extends StatelessWidget {
@@ -551,12 +618,18 @@ class PageHeader extends StatelessWidget {
     super.key,
     this.subtitle,
     this.actions = const [],
-    this.padding = const EdgeInsets.fromLTRB(20, 16, 12, 8),
+    this.padding,
   });
   final String title;
   final String? subtitle;
   final List<Widget> actions;
-  final EdgeInsetsGeometry padding;
+
+  /// Overrides [pageHeaderPadding]; leave null so every tab keeps one geometry.
+  final EdgeInsetsGeometry? padding;
+
+  /// One row height for every page, with or without trailing actions: the
+  /// 44dp import button no longer pushes the title off its baseline.
+  static const rowHeight = 44.0;
 
   @override
   Widget build(BuildContext context) {
@@ -566,29 +639,36 @@ class PageHeader extends StatelessWidget {
     // the bridge: prism's theme also sets an icon theme, and the actions are
     // still Material icons that answer to the page's own.
     return Padding(
-      padding: padding,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: PrismBridge(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: prism.AppTextStyle.pageTitle.of(context)),
-                  if (subtitle != null) ...[
-                    const SizedBox(height: 2),
+      padding: padding ?? pageHeaderPadding(context),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: rowHeight),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: PrismBridge(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
-                      subtitle!,
-                      style: TextStyle(color: m.muted, fontSize: 13),
+                      title,
+                      style: prism.AppTextStyle.pageTitle.of(context),
                     ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: TextStyle(color: m.muted, fontSize: 13),
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
-          ...actions,
-        ],
+            ...actions,
+          ],
+        ),
       ),
     );
   }
@@ -684,7 +764,11 @@ class NodeTags extends StatelessWidget {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           IpTag(nodeIpFamily(node)),
-          EngineTag(xray: defaultTargetPlatform != TargetPlatform.android && runsOnXray(node)),
+          EngineTag(
+            xray:
+                defaultTargetPlatform != TargetPlatform.android &&
+                runsOnXray(node),
+          ),
         ],
       ),
     );

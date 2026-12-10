@@ -96,6 +96,10 @@ void main() {
     final header = t.getRect(find.text('Header'));
     final first = t.getRect(find.text('Item 0'));
     expect(first.top, greaterThan(header.bottom));
+    // At rest the edge blur is fully faded: no backdrop filters at all.
+    expect(find.byType(BackdropFilter), findsNothing);
+    controller.jumpTo(48);
+    await t.pump();
     final filter = find.byType(BackdropFilter);
     expect(filter, findsNWidgets(MimoEdgeBlur.bands));
     for (final node in filter.evaluate()) {
@@ -105,11 +109,84 @@ void main() {
       find.ancestor(of: find.text('Header'), matching: filter),
       findsNothing,
     );
-    controller.jumpTo(48);
-    await t.pump();
     expect(t.getRect(find.text('Item 0')).top, lessThan(header.bottom));
     await t.tap(find.byIcon(Icons.add));
     expect(taps, 1);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('edge blur fades in with the first scroll and clears at top', (
+    t,
+  ) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await t.pumpWidget(
+      _host(
+        MimoPageChrome(
+          header: const SizedBox(height: 56, child: Text('H')),
+          child: Builder(
+            builder: (context) => ListView.builder(
+              controller: controller,
+              padding: MimoPageInsets.padding(context),
+              itemCount: 60,
+              itemBuilder: (_, i) =>
+                  SizedBox(height: 48, child: Text('Row $i')),
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 0);
+    controller.jumpTo(12);
+    await t.pump();
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, .5);
+    controller.jumpTo(40);
+    await t.pump();
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 1);
+    controller.jumpTo(0);
+    await t.pump();
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 0);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('nested vertical lists do not drive the header blur', (t) async {
+    final outer = ScrollController();
+    final inner = ScrollController();
+    addTearDown(outer.dispose);
+    addTearDown(inner.dispose);
+    await t.pumpWidget(
+      _host(
+        MimoPageChrome(
+          header: const SizedBox(height: 56, child: Text('H')),
+          child: Builder(
+            builder: (context) => ListView(
+              controller: outer,
+              padding: MimoPageInsets.padding(context),
+              children: [
+                SizedBox(
+                  height: 240,
+                  child: ListView.builder(
+                    controller: inner,
+                    itemCount: 40,
+                    itemExtent: 40,
+                    itemBuilder: (_, i) => Text('Inner $i'),
+                  ),
+                ),
+                const SizedBox(height: 1200),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    inner.jumpTo(80);
+    await t.pump();
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 0);
+    outer.jumpTo(30);
+    await t.pump();
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 1);
     expect(t.takeException(), isNull);
   });
 

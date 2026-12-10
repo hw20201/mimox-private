@@ -61,6 +61,12 @@ class _Drag {
   final String list;
 }
 
+/// What the profiles UI redraws for: data edits and the busy flag. Traffic
+/// ticks call notifyListeners() every second but leave this record equal, so
+/// Riverpod skips the page instead of rebuilding it (and its header blur).
+({int revision, bool busy}) _profilesSignal(AppState s) =>
+    (revision: s.dataRevision, busy: s.busy);
+
 class _ProfilesPageState extends ConsumerState<ProfilesPage> {
   Future<_Info>? _info;
   int _rev = -1;
@@ -78,10 +84,11 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
+    final signal = ref.watch(appStateProvider.select(_profilesSignal));
+    final s = ref.read(appStateProvider);
     // Reload only when the data changed, not on every traffic tick.
-    if (_rev != s.dataRevision || _info == null) {
-      _rev = s.dataRevision;
+    if (_rev != signal.revision || _info == null) {
+      _rev = signal.revision;
       _info = _load(s);
     }
     final lib = s.profiles.where((p) => p.kind == 'library').firstOrNull;
@@ -138,25 +145,28 @@ class _ProfilesPageState extends ConsumerState<ProfilesPage> {
         );
       },
     );
-    return MimoPageScaffold(
-      backgroundColor: Colors.transparent,
-      appBar: widget.standalone
-          ? mimoBar(context, tr('配置'), actions: [_importButton(context, s)])
-          : null,
-      body: PrismBridge(
-        child: widget.standalone
-            ? content
-            : MimoPageChrome(
-                safeTop: true,
-                header: PageHeader(
-                  tr('配置'),
-                  padding: const EdgeInsets.fromLTRB(20, 12, 16, 8),
-                  actions: [_importButton(context, s)],
-                ),
-                child: content,
+    return widget.standalone
+        ? MimoPageScaffold(
+            backgroundColor: Colors.transparent,
+            appBar: mimoBar(
+              context,
+              tr('配置'),
+              actions: [_importButton(context, s)],
+            ),
+            body: PrismBridge(child: content),
+          )
+        // Inside the shell the outer Scaffold already owns the page: adding a
+        // second one only doubled the padding and broke the shared SafeArea.
+        : PrismBridge(
+            child: MimoPageChrome(
+              safeTop: true,
+              header: PageHeader(
+                tr('配置'),
+                actions: [_importButton(context, s)],
               ),
-      ),
-    );
+              child: content,
+            ),
+          );
   }
 
   /// The saved selection uses the same label and picker as the home page.
@@ -485,9 +495,10 @@ class _LibraryNodesPanelState extends ConsumerState<_LibraryNodesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
-    if (_data == null || _revision != s.dataRevision) {
-      _revision = s.dataRevision;
+    final signal = ref.watch(appStateProvider.select(_profilesSignal));
+    final s = ref.read(appStateProvider);
+    if (_data == null || _revision != signal.revision) {
+      _revision = signal.revision;
       _data = _ProfilesPageState._load(s);
     }
     return FutureBuilder<_Info>(
@@ -607,7 +618,9 @@ class _LocalSourcesPanelState extends ConsumerState<_LocalSourcesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
+    // Redraw for data edits only; traffic ticks leave dataRevision unchanged.
+    ref.watch(appStateProvider.select((s) => s.dataRevision));
+    final s = ref.read(appStateProvider);
     final sources = s.profiles.where((p) => p.kind == 'local_yaml').toList();
     final selected = sources.where((p) => p.id == _selected).firstOrNull;
     if (selected != null) {
@@ -727,9 +740,10 @@ class _ProfileNodesPanelState extends ConsumerState<_ProfileNodesPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
-    if (_data == null || _revision != s.dataRevision) {
-      _revision = s.dataRevision;
+    final signal = ref.watch(appStateProvider.select(_profilesSignal));
+    final s = ref.read(appStateProvider);
+    if (_data == null || _revision != signal.revision) {
+      _revision = signal.revision;
       _data = _load(s);
     }
     void open(Widget page) => closeProfilePanel(context, () {

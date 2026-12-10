@@ -28,29 +28,83 @@ Future<void> showProfilePicker(
       _ProfilePicker(origin: from, showManageAction: showManageAction),
 );
 
-/// The arrow is the actual source control captured by PopupAnchor.
+/// The icon or labelled capsule is the actual source captured by PopupAnchor.
 class ProfilePickerButton extends ConsumerWidget {
-  const ProfilePickerButton({super.key, this.showManageAction = false});
+  const ProfilePickerButton({
+    super.key,
+    this.showManageAction = false,
+    this.label,
+  });
+
   final bool showManageAction;
+
+  /// Null keeps the compact 44 by 44 arrow used by configuration cards.
+  final String? label;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final busy = ref.watch(appStateProvider.select((s) => s.busy));
+    final scheme = prismSchemeOf(context);
+    final background = prism.LiquidGlass.buttonBackground(
+      (_) => glassControl(scheme),
+    );
     return PrismBridge(
       child: capsule.PopupAnchor(
-        targetBuilder: (open) => prism.IconButton(
-          onPressed: busy ? null : open,
-          tooltip: tr('切换配置'),
-          icon: const Icon(Icons.unfold_more_rounded, size: 22),
-          style: prism.ButtonStyle.from(
-            fixedSize: const Size.square(44),
-            padding: EdgeInsets.zero,
-            backgroundColor: Colors.transparent,
-            backgroundBuilder: prism.LiquidGlass.buttonBackground(
-              (_) => glassControl(prismSchemeOf(context)),
+        targetBuilder: (open) {
+          final name = label;
+          if (name != null) {
+            // Keep the home shortcut compact; the picker shows the full name.
+            return prism.Tooltip(
+              message: tr('切换配置'),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 112),
+                child: prism.TextButton(
+                  onPressed: busy ? null : open,
+                  style: prism.ButtonStyle.from(
+                    foregroundColor: scheme.onSurface,
+                    minimumSize: const Size(44, 44),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    textStyle: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                    backgroundColor: Colors.transparent,
+                    backgroundBuilder: background,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Icon(Icons.expand_more_rounded, size: 14),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          }
+          return prism.IconButton(
+            onPressed: busy ? null : open,
+            tooltip: tr('切换配置'),
+            icon: const Icon(Icons.unfold_more_rounded, size: 22),
+            style: prism.ButtonStyle.from(
+              fixedSize: const Size.square(44),
+              padding: EdgeInsets.zero,
+              backgroundColor: Colors.transparent,
+              backgroundBuilder: background,
             ),
-          ),
-        ),
+          );
+        },
         popupBuilder: (_) => _ProfilePicker(
           origin: context,
           showManageAction: showManageAction,

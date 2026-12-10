@@ -26,6 +26,7 @@ import 'package:mimox/ui/prism_tiles.dart';
 import 'package:mimox/ui/profiles_page.dart';
 import 'package:mimox/ui/profile_panels.dart';
 import 'package:mimox/ui/theme.dart';
+import 'package:mimox/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Core extends CoreController {
@@ -742,6 +743,24 @@ proxies:
       expect(t.takeException(), isNull);
     });
   }
+
+  testWidgets('traffic-only notifications do not rebuild the profiles page', (
+    t,
+  ) async {
+    final f = await _pump(t);
+    final before = t.widget(find.byType(PageHeader));
+    // displayChanged() notifies exactly like a traffic tick: no revision bump.
+    f.state.displayChanged();
+    await t.pump();
+    expect(identical(before, t.widget(find.byType(PageHeader))), isTrue);
+    // A real data change still reaches the page.
+    f.state.dataRevision++;
+    f.state.displayChanged();
+    await t.pump();
+    expect(identical(before, t.widget(find.byType(PageHeader))), isFalse);
+    await _pumpInfo(t, f.state);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'empty library keeps add and subscription pick controls together',

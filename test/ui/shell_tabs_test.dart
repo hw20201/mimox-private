@@ -14,6 +14,7 @@ import 'package:mimox/data/db.dart';
 import 'package:mimox/ui/shell.dart';
 import 'package:mimox/ui/theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 class _FakeCore extends CoreController {
   final _ctrl = StreamController<CoreStatus>.broadcast();
@@ -102,6 +103,15 @@ void main() {
     for (var i = 0; i < 20; i++) {
       await t.pump(const Duration(milliseconds: 100));
     }
+
+    state.busy = true;
+    state.notifyListeners();
+    await t.pump();
+    expect(find.byType(prism.LinearProgressIndicator), findsNothing,
+        reason: 'starting no longer paints a bar at the top of the screen');
+    state.busy = false;
+    state.notifyListeners();
+    await t.pump();
 
     // The dock is prism_ui's glass bar now: entries have no Material icons
     // to find, so tap them by the geometry the dock lays out (edge margin
