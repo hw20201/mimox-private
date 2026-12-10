@@ -232,6 +232,7 @@ void main() {
       await _show(t, 'unified-delay');
       final explicitOff = _track(t, 'unified-delay');
       await _show(t, 'tcp-concurrent');
+      await _wait(t, () => _hasSwitch('tcp-concurrent'));
       expect(f.state.settings.advancedAt('tcp-concurrent'), isNull);
       expect(_control(t, 'tcp-concurrent').value, isFalse);
       final inheritedOff = _track(t, 'tcp-concurrent');
