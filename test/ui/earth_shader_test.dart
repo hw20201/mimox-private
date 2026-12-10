@@ -44,21 +44,13 @@ Future<ui.Image> _renderEarth(
     ..setFloat(10, 1 / 2048)
     ..setFloat(11, reveal)
     ..setImageSampler(0, day, filterQuality: ui.FilterQuality.medium)
-    ..setImageSampler(
-      1,
-      nightClouds,
-      filterQuality: ui.FilterQuality.medium,
-    );
+    ..setImageSampler(1, nightClouds, filterQuality: ui.FilterQuality.medium);
 
   final recorder = ui.PictureRecorder();
   final canvas = ui.Canvas(recorder);
   // Match the intended production clip. Pixels outside this circle must stay
   // transparent even though the fragment shader contains an atmosphere halo.
-  canvas.drawCircle(
-    center,
-    _globeRadius * 1.10,
-    ui.Paint()..shader = shader,
-  );
+  canvas.drawCircle(center, _globeRadius * 1.10, ui.Paint()..shader = shader);
   final picture = recorder.endRecording();
   try {
     return await picture.toImage(_canvasSize, _canvasSize);
@@ -77,8 +69,7 @@ Future<ByteData> _rgba(ui.Image image) async {
 
 int _offset(int x, int y) => (y * _canvasSize + x) * 4;
 
-int _alphaAt(ByteData data, int x, int y) =>
-    data.getUint8(_offset(x, y) + 3);
+int _alphaAt(ByteData data, int x, int y) => data.getUint8(_offset(x, y) + 3);
 
 int _rgbAt(ByteData data, int x, int y) {
   final i = _offset(x, y);
@@ -162,12 +153,7 @@ void main() {
         greaterThan(0),
         reason: 'shader did not render a colored disc',
       );
-      for (final point in const [
-        (0, 0),
-        (127, 0),
-        (0, 127),
-        (127, 127),
-      ]) {
+      for (final point in const [(0, 0), (127, 0), (0, 127), (127, 127)]) {
         expect(
           _alphaAt(oceanPixels, point.$1, point.$2),
           0,
