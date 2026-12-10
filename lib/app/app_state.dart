@@ -57,9 +57,10 @@ class AppState extends ChangeNotifier {
     ).wait;
     final db = AppDb(demoMode ? NativeDatabase.memory() : driftDatabase(name: 'mimox'));
     final core = CoreController.create();
-    final repo = ProfileRepo(db, dir, validator: core.validate);
+    late final AppState s;
+    final repo = ProfileRepo(db, dir, validator: (yaml) => s.validateConfig(yaml));
     final settings = AppSettings(prefs);
-    final s = AppState._(db, repo, core, ConfigApplier(repo, core, dir), settings, dir);
+    s = AppState._(db, repo, core, ConfigApplier(repo, core, dir), settings, dir);
     await s._init();
     return s;
   }
@@ -72,9 +73,10 @@ class AppState extends ChangeNotifier {
     required Directory dataDir,
     Future<void> Function()? geodataInitializer,
   }) async {
-    final repo = ProfileRepo(db, dataDir, validator: core.validate);
+    late final AppState s;
+    final repo = ProfileRepo(db, dataDir, validator: (yaml) => s.validateConfig(yaml));
     final settings = AppSettings(prefs);
-    final s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
+    s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
     // Tests opt in to GeoData IO explicitly instead of copying bundled assets.
     s._geodataInitializer = geodataInitializer ?? () async {};
     await s._init(checkUpdateNotice: false);
@@ -96,6 +98,12 @@ class AppState extends ChangeNotifier {
   Future<void> prepareGeodata() => _geodataReady ??= Future<void>.sync(
     _geodataInitializer ?? () => ensureGeodata(mihomoHome(this)),
   );
+
+  /// Imports and editor validation can parse GEOIP/GEOSITE before connecting.
+  Future<String?> validateConfig(String yaml) async {
+    await prepareGeodata();
+    return core.validate(yaml);
+  }
 
   /// Recent connect/stop timing traces, exported with the diagnostics bundle.
   final TimingLog timing = TimingLog();

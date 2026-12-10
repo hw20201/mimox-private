@@ -937,7 +937,7 @@ class _NodeFormPageState extends ConsumerState<NodeFormPage> {
       ),
     );
     if (!r.ok) return r.errors.map((e) => e.message).join('\n');
-    return ref.read(appStateProvider).core.validate(r.yaml!);
+    return ref.read(appStateProvider).validateConfig(r.yaml!);
   }
 
   Future<void> _save() async {
