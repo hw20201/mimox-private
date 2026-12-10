@@ -959,7 +959,7 @@ class AppState extends ChangeNotifier {
     final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
     final auto = groups.where((g) => g.name == group).firstOrNull?.isAuto ?? false;
     await repo.saveSelection(p.id, group, ref, fixed: auto);
-    await refreshGroups(syncCardPick: false);
+    if (applyApi) await refreshGroups(syncCardPick: false);
     return true;
   }
 
@@ -973,7 +973,15 @@ class AppState extends ChangeNotifier {
     // An explicit in-app selection supersedes any older unread notification card tap.
     final c = core;
     if (c is AndroidCore) await c.ackCardPick(null);
-    await _persistSelection(p, group, member, applyApi: true);
+    final grp = groups.where((g) => g.name == group).firstOrNull;
+    // Remember an explicit default choice without a controller round trip.
+    // Auto groups still need the API call to pin their current member.
+    await _persistSelection(
+      p,
+      group,
+      member,
+      applyApi: grp?.isSelect != true || grp?.now != member,
+    );
   }
 
   /// Not connected: remember the choice (connecting applies it through
@@ -1573,7 +1581,7 @@ class AppState extends ChangeNotifier {
     // Innermost first, so the outer group switches to a group already set.
     for (final (g, m) in steps) {
       final grp = byName[g];
-      if (grp == null || (!grp.isSelect && !grp.isAuto) || grp.now == m) continue;
+      if (grp == null || (!grp.isSelect && !grp.isAuto)) continue;
       await select(g, m);
     }
   }

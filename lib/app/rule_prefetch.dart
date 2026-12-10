@@ -10,7 +10,7 @@ Directory mihomoHome(AppState s) {
     final base = demoMode
         ? '${Directory.systemTemp.path}${Platform.pathSeparator}mimox-demo-core'
         : (Platform.environment['APPDATA'] ?? Directory.systemTemp.path);
-    return Directory('$base\MimoX\mihomo');
+    return Directory('$base${Platform.pathSeparator}MimoX${Platform.pathSeparator}mihomo');
   }
   return Directory('${s.dataDir.path}/mihomo'); // Android: CoreProtocol.homeDir
 }

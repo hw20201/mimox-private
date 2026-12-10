@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimox/app/app_state.dart';
 import 'package:mimox/app/config_applier.dart';
 import 'package:mimox/core_bridge/mihomo_api.dart';
+import 'package:mimox/data/custom_repo.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/subscription_fetcher.dart';
 import 'package:mimox/domain/clash_profile.dart';
@@ -43,6 +44,41 @@ proxy-groups:
 rules:
   - MATCH,Airport
 ''';
+
+class _SelectionApi extends MihomoApi {
+  _SelectionApi(List<ProxyGroup> groups)
+    : current = [...groups],
+      super(const TcpEndpoint('127.0.0.1', 0, ''));
+
+  List<ProxyGroup> current;
+  final selected = <(String, String)>[];
+  int reads = 0;
+
+  @override
+  Future<(List<ProxyGroup>, Map<String, int>)> proxies() async {
+    reads++;
+    return (current, const <String, int>{});
+  }
+
+  @override
+  Future<void> select(String group, String member) async {
+    final target = current.singleWhere((g) => g.name == group);
+    expect(target.members, contains(member));
+    selected.add((group, member));
+    current = [
+      for (final g in current)
+        g.name == group
+            ? ProxyGroup(
+                g.name,
+                g.type,
+                member,
+                g.members,
+                fixed: g.isAuto ? member : g.fixed,
+              )
+            : g,
+    ];
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -103,6 +139,12 @@ void main() {
       reason:
           'VLESS Reality and Hysteria2 options must survive the product entry',
     );
+    expect(await state.repo.selections(library), isEmpty);
+    expect(
+      state.primaryGroup!.now,
+      state.gen!.nameByNodeId[nodes.first.id],
+      reason: 'The first explicit pick starts as the unsaved default',
+    );
     for (final node in nodes) {
       final leaf = state.gen!.nameByNodeId[node.id]!;
       await state.selectLeaf(leaf);
@@ -145,10 +187,15 @@ void main() {
         group['name'] as String: (group['proxies'] as List).first as String,
     };
     final requests = <(String, String)>[];
+    final controllerCalls = <(String, String)>[];
     HttpOverrides.global = null;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
     server.listen((request) async {
+      controllerCalls.add((
+        request.method,
+        '/${request.uri.pathSegments.join('/')}',
+      ));
       request.response.headers.contentType = ContentType.json;
       final segments = request.uri.pathSegments;
       if (request.method == 'PUT' &&
@@ -198,19 +245,90 @@ void main() {
     await state.refreshGroups();
     final primary = state.primaryGroup!.name;
     expect(primary.runes.any((rune) => rune > 127), isTrue);
+    expect(await state.repo.selections(library), isEmpty);
+    expect(state.primaryGroup!.now, state.gen!.nameByNodeId[nodes.first.id]);
     for (final node in nodes) {
       final leaf = state.gen!.nameByNodeId[node.id]!;
+      final callsBefore = controllerCalls.length;
+      final alreadyCurrent = state.primaryGroup!.now == leaf;
       await state.selectLeaf(leaf);
       expect(state.lastError, isNull);
       expect(selected[primary], leaf);
       expect(state.primaryGroup!.now, leaf);
       expect((await state.repo.selections(library))[primary], NodeRef(node.id));
+      expect(
+        controllerCalls.skip(callsBefore),
+        alreadyCurrent
+            ? isEmpty
+            : equals([('PUT', '/proxies/$primary'), ('GET', '/proxies')]),
+        reason: 'Remembering a current leaf needs no controller reload',
+      );
     }
+    final callsBeforeRepeat = controllerCalls.length;
+    await state.selectLeaf(state.gen!.nameByNodeId[nodes.last.id]!);
+    expect(controllerCalls.length, callsBeforeRepeat);
     expect(
       requests,
       contains((primary, state.gen!.nameByNodeId[nodes.last.id]!)),
     );
   });
+
+  for (final auto in [false, true]) {
+    test(
+      auto
+          ? 'the current auto leaf is pinned before its parent selects the group'
+          : 'nested leaf selections persist inner nodes and switch inside out',
+      () async {
+        final type = auto ? 'url-test' : 'select';
+        final innerMembers = auto
+            ? 'Reality-A, Hysteria-B'
+            : 'Hysteria-B, Reality-A';
+        final profile = await state.repo.createLocalProfile(
+          'nested selection',
+          _subscription.replaceFirst(
+            '- {name: Airport, type: select, proxies: [Reality-A, Hysteria-B]}',
+            '- {name: Airport, type: select, proxies: [Hysteria-B, Inner]}\n'
+                '  - {name: Inner, type: $type, proxies: [$innerMembers], '
+                'url: https://example.invalid/generate_204, interval: 300}',
+          ),
+        );
+        await state.setActive(profile);
+        await state.loadOfflineGroups();
+        final node = (await state.repo.nodesOf(profile)).singleWhere(
+          (n) => n.upstreamName == 'Reality-A',
+        );
+        final leaf = state.gen!.nameByNodeId[node.id]!;
+        final controller = _SelectionApi(state.groups);
+        state.api = controller;
+        state.setUiBackground(true);
+        expect(state.primaryGroup!.now, 'Hysteria-B');
+        expect(
+          state.groups.singleWhere((g) => g.name == 'Inner').now,
+          auto ? leaf : 'Hysteria-B',
+        );
+
+        await state.selectLeaf(leaf);
+
+        expect(state.lastError, isNull);
+        expect(controller.selected, [('Inner', leaf), ('Airport', 'Inner')]);
+        expect(controller.reads, 2);
+        expect(state.chainOf('Airport'), ['Inner', leaf]);
+        final saved = await state.repo.selections(profile);
+        expect(saved['Inner'], NodeRef(node.id));
+        expect(saved['Airport'], const GroupRef('Inner'));
+        final row = (await state.db.select(state.db.selections).get()).singleWhere(
+          (r) => r.profileId == profile && r.groupName == 'Inner',
+        );
+        expect(row.fixed, auto);
+        if (!auto) {
+          controller.selected.clear();
+          await state.selectLeaf(leaf);
+          expect(controller.selected, isEmpty);
+          expect(controller.reads, 2);
+        }
+      },
+    );
+  }
 
   test('adding a subscription pick preserves the active subscription and chosen leaf', () async {
     final picked = nodes.last;
