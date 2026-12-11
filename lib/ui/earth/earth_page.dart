@@ -653,7 +653,7 @@ class _GlassReadout extends StatelessWidget {
       children: [
         Positioned.fill(
           child: prism.LiquidGlass(
-            style: glassControl(prismSchemeOf(context)),
+            style: glassPane(prismSchemeOf(context)),
             borderRadius: BorderRadius.circular(22),
           ),
         ),

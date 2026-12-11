@@ -394,7 +394,7 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
                   ? (
                       from: glassControl(colorScheme),
                       to: glassMenu(colorScheme),
-                      rim: LiquidGlassRim.menu(colorScheme),
+                      rim: glassMenuRim(colorScheme),
                       coarse:
                           LiquidGlassScope.qualityOf(context) ==
                           LiquidGlassQuality.standard,
@@ -483,7 +483,7 @@ class PopupPanelSurface extends StatelessWidget {
       fill: SurfaceLevel.floatingOf(scheme).colorOf(scheme),
       dim: const Color(0x00000000),
       glass: glass ? glassMenu(scheme) : null,
-      rim: glass ? LiquidGlassRim.menu(scheme) : null,
+      rim: glass ? glassMenuRim(scheme) : null,
       bare: bare,
       child: child,
     );
@@ -2922,7 +2922,7 @@ class _PopupMenuState extends State<PopupMenu>
     final step = receding ? null : level.step;
     final colorScheme = context.colorScheme;
     final glass = LiquidGlassScope.of(context) ? glassMenu(colorScheme) : null;
-    final rim = glass == null ? null : LiquidGlassRim.menu(colorScheme);
+    final rim = glass == null ? null : glassMenuRim(colorScheme);
     final fill = SurfaceLevel.floatingOf(colorScheme).colorOf(colorScheme);
     // A card behind a sub menu takes a tap as one outside that sub menu.
     return GestureDetector(

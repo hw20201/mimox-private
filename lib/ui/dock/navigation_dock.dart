@@ -27,6 +27,7 @@ import 'package:prism_ui/typography.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:prism_ui/liquid_glass.dart';
+
 import '../glass_style.dart';
 
 const double _barHeight = 62;
@@ -1492,7 +1493,10 @@ class _Lens extends StatelessWidget {
     final tone = colorScheme.brightness == Brightness.dark ? 12.0 : 90.0;
     final accent = Hct.fromInt(colorScheme.primary.toARGB32());
     final hct = Hct.from(accent.hue, math.min(8, accent.chroma), tone);
-    final platter = Color(hct.toInt()).withValues(alpha: 0.85);
+    final platterOpacity = colorScheme.brightness == Brightness.dark
+        ? 0.50
+        : 0.74;
+    final platter = Color(hct.toInt()).withValues(alpha: platterOpacity);
     return PositionedDirectional(
       start: rect.left,
       top: rect.top,

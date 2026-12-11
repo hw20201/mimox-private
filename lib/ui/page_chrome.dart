@@ -31,93 +31,124 @@ class MimoPageInsets extends InheritedWidget {
       top != oldWidget.top || bottom != oldWidget.bottom;
 }
 
-/// Bounded, sampled gradient blur. Each disjoint band samples the actual page
-/// backdrop with a decreasing sigma; the tint is only a legibility aid. Keeping
-/// bands disjoint avoids filtering a preceding band's output again. There is no
-/// full-screen capture, saveLayer mask, or filter attached to individual rows.
+/// Local backdrop blur whose radius and surface tint ease out toward the page.
+/// Bands share a backdrop input, so Gaussian samples near their boundaries do
+/// not read a preceding band's filtered output. The last radius is nearly zero
+/// before the clip ends. At rest no filter is built.
 class MimoEdgeBlur extends StatelessWidget {
   const MimoEdgeBlur({
     super.key,
     this.bottom = false,
-    this.sigma = 16,
     this.tint,
     this.strength = 1,
-  });
+    this.hold = 0,
+    this.sigma = 16,
+    this.blur = true,
+  }) : assert(hold >= 0 && hold < 1),
+       assert(sigma >= 0);
 
   final bool bottom;
-  final double sigma;
   final Color? tint;
 
-  /// 0 hides the effect entirely (no BackdropFilter is built), 1 is the full
-  /// edge treatment. Scroll-linked headers drive this from their offset.
+  /// 0 hides the effect entirely, 1 is the full edge treatment. Scroll-linked
+  /// headers drive this from their offset.
   final double strength;
+
+  /// Share of the height kept at the full scrim before the falloff starts.
+  /// A tall header holds a short band near the status bar; a short list edge
+  /// fades across its whole band.
+  final double hold;
+
+  /// Backdrop blur radius at full strength.
+  final double sigma;
+
+  /// Whether the backdrop is filtered. Thin page-bottom edges use tint only.
+  final bool blur;
+
   static const bands = 8;
+  static const _steps = 8;
+  static const _alpha = .86;
 
   @override
   Widget build(BuildContext context) {
-    if (strength <= 0) return const SizedBox.shrink();
+    final s = strength.clamp(0.0, 1.0);
+    if (s <= 0) return const SizedBox.shrink();
     final surface = tint ?? Theme.of(context).scaffoldBackgroundColor;
     return IgnorePointer(
       child: ExcludeSemantics(
         child: ClipRect(
-          child: LayoutBuilder(
-            builder: (context, constraints) => Stack(
-              fit: StackFit.expand,
-              children: [
-                for (var i = 0; i < bands; i++)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: constraints.maxHeight * i / bands,
-                    height: constraints.maxHeight / bands,
-                    child: ClipRect(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(
-                          sigmaX: sigma * _strength(i) * strength,
-                          sigmaY: sigma * _strength(i) * strength,
-                        ),
-                        child: const SizedBox.expand(),
-                      ),
-                    ),
-                  ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: bottom
-                          ? Alignment.bottomCenter
-                          : Alignment.topCenter,
-                      end: bottom
-                          ? Alignment.topCenter
-                          : Alignment.bottomCenter,
-                      colors: [
-                        surface.withValues(alpha: .70 * strength),
-                        surface.withValues(alpha: .36 * strength),
-                        surface.withValues(alpha: 0),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              if (blur && sigma > 0)
+                BackdropGroup(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) => Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        for (var i = 0; i < bands; i++)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            top: constraints.maxHeight * i / bands,
+                            height: constraints.maxHeight / bands,
+                            child: ClipRect(
+                              child: BackdropFilter.grouped(
+                                filter: ImageFilter.blur(
+                                  sigmaX: sigma * s * _falloff(i),
+                                  sigmaY: sigma * s * _falloff(i),
+                                ),
+                                child: const SizedBox.expand(),
+                              ),
+                            ),
+                          ),
                       ],
-                      stops: const [0, .48, 1],
                     ),
                   ),
                 ),
-              ],
-            ),
+              DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: bottom
+                        ? Alignment.bottomCenter
+                        : Alignment.topCenter,
+                    end: bottom ? Alignment.topCenter : Alignment.bottomCenter,
+                    stops: [
+                      for (var i = 0; i <= _steps; i++)
+                        hold + (1 - hold) * i / _steps,
+                    ],
+                    colors: [
+                      for (var i = 0; i <= _steps; i++)
+                        surface.withValues(
+                          alpha:
+                              _alpha *
+                              s *
+                              (1 - Curves.easeInOut.transform(i / _steps)),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  double _strength(int band) {
-    final t = (bottom ? bands - band - .5 : band + .5) / bands;
+  double _falloff(int band) {
+    final position = (bottom ? bands - band - .5 : band + .5) / bands;
+    final t = ((position - hold) / (1 - hold)).clamp(0.0, 1.0);
     return 1 - Curves.easeInOut.transform(t);
   }
 }
 
 /// Floats a measured header above a viewport. The first item rests below the
-/// header, but scrolls through its backdrop. Header ink is painted after blur,
-/// and the blur follows the page scroll: it fades in over the first 24dp so a
-/// resting page pays nothing and the edge never appears as a hard line.
-/// Child scrollables consume [MimoPageInsets.padding] exactly once. Do not wrap
-/// the viewport in a top SafeArea; chrome owns that clearance.
+/// header, then scrolls under its frosted backdrop. The frost follows the page
+/// scroll and only strengthens over the first 24dp, so a resting page pays
+/// nothing and the transition has no hard edge. Child scrollables consume
+/// [MimoPageInsets.padding] exactly once. Do not wrap the viewport in a top
+/// SafeArea; chrome owns that clearance.
 class MimoPageChrome extends StatefulWidget {
   const MimoPageChrome({
     super.key,
@@ -253,11 +284,13 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
                       left: 0,
                       top: 0,
                       right: 0,
-                      height: height,
+                      // Let the blur finish below the title, with a near-clear
+                      // tail rather than ending at the header's layout edge.
+                      height: height + 28,
                       child: ValueListenableBuilder<double>(
                         valueListenable: _topProgress,
                         builder: (context, progress, _) =>
-                            MimoEdgeBlur(strength: progress),
+                            MimoEdgeBlur(strength: progress, hold: .22),
                       ),
                     ),
                     if (widget.bottomBlur)
@@ -266,7 +299,7 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
                         right: 0,
                         bottom: 0,
                         height: 14,
-                        child: MimoEdgeBlur(bottom: true, sigma: 6),
+                        child: MimoEdgeBlur(bottom: true, blur: false),
                       ),
                   ],
                 ),
@@ -347,8 +380,9 @@ class MimoPageScaffold extends StatelessWidget {
   );
 }
 
-/// Gentle edges inside an existing bounded list; first and last items stay
-/// unfiltered when fully at rest. Notifications never consume scrolling input.
+/// Fades a bounded list's content into its own glass surface at scroll edges.
+/// No page-coloured scrim is painted over the panel. The mask stays in the tree
+/// when the list reaches either end, preserving its scroll state and gestures.
 class MimoScrollEdges extends StatefulWidget {
   const MimoScrollEdges({super.key, required this.child, this.bottom = true});
   final Widget child;
@@ -387,27 +421,29 @@ class _MimoScrollEdgesState extends State<MimoScrollEdges> {
             return false;
           },
           child: ClipRect(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                widget.child,
-                if (_top)
-                  const Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    height: 14,
-                    child: MimoEdgeBlur(sigma: 6),
-                  ),
-                if (_bottom && widget.bottom)
-                  const Positioned(
-                    bottom: 0,
-                    left: 0,
-                    right: 0,
-                    height: 12,
-                    child: MimoEdgeBlur(bottom: true, sigma: 4),
-                  ),
-              ],
+            child: ShaderMask(
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (bounds) {
+                final height = bounds.height > 0 ? bounds.height : 1.0;
+                final top = _top ? (14 / height).clamp(0.0, .5) : 0.0;
+                final bottom = _bottom && widget.bottom
+                    ? (12 / height).clamp(0.0, .5)
+                    : 0.0;
+                return LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  stops: [0, top, 1 - bottom, 1],
+                  colors: [
+                    _top ? Colors.transparent : Colors.white,
+                    Colors.white,
+                    Colors.white,
+                    _bottom && widget.bottom
+                        ? Colors.transparent
+                        : Colors.white,
+                  ],
+                ).createShader(bounds);
+              },
+              child: widget.child,
             ),
           ),
         ),

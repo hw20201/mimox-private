@@ -223,7 +223,7 @@ class _ProfileLibraryPickerState extends ConsumerState<ProfileLibraryPicker> {
 
   Future<void> _save() async {
     if (_saving || ref.read(appStateProvider).busy) return;
-    setState(() => _saving = true);
+    _saving = true;
     final s = ref.read(appStateProvider);
     try {
       final eligible = {

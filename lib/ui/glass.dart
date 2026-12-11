@@ -48,7 +48,7 @@ class GlassSurface extends StatelessWidget {
     final fill =
         tint ??
         (onDark
-            ? Colors.white.withValues(alpha: pressed ? 0.16 : 0.08)
+            ? Colors.white.withValues(alpha: pressed ? 0.12 : 0.05)
             : Colors.white.withValues(alpha: pressed ? 0.85 : 0.62));
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -56,14 +56,14 @@ class GlassSurface extends StatelessWidget {
         boxShadow: [
           if (glow != null)
             BoxShadow(
-              color: glow!.withValues(alpha: 0.35),
-              blurRadius: 26,
-              spreadRadius: 2,
+              color: glow!.withValues(alpha: 0.25),
+              blurRadius: 22,
+              spreadRadius: 1,
             ),
           BoxShadow(
-            color: Colors.black.withValues(alpha: onDark ? 0.22 : 0.07),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
+            color: Colors.black.withValues(alpha: onDark ? 0.16 : 0.06),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
           ),
         ],
       ),
@@ -83,8 +83,8 @@ class GlassSurface extends StatelessWidget {
                 end: Alignment.bottomRight,
                 colors: onDark
                     ? [
-                        Colors.white.withValues(alpha: 0.10),
-                        Colors.white.withValues(alpha: 0.01),
+                        Colors.white.withValues(alpha: 0.07),
+                        Colors.white.withValues(alpha: 0.0),
                       ]
                     : [
                         Colors.white.withValues(alpha: 0.90),
@@ -92,7 +92,7 @@ class GlassSurface extends StatelessWidget {
                       ],
               ),
               border: Border.all(
-                color: base.withValues(alpha: onDark ? 0.20 : 0.10),
+                color: base.withValues(alpha: onDark ? 0.14 : 0.10),
               ),
             ),
             child: child,
@@ -191,9 +191,7 @@ class _ControlGlass extends StatelessWidget {
       );
     }
     return prism.LiquidGlass(
-      style: lens
-          ? prism.LiquidGlassStyle.lens(scheme)
-          : glassPill(scheme),
+      style: lens ? prism.LiquidGlassStyle.lens(scheme) : glassControl(scheme),
       pressed: pressed,
       child: DecoratedBox(
         decoration: BoxDecoration(

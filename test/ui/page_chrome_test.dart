@@ -56,7 +56,7 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('first item clears bar then scrolls beneath real local filters', (
+  testWidgets('first item clears bar then scrolls beneath the local frost', (
     t,
   ) async {
     final controller = ScrollController();
@@ -96,17 +96,24 @@ void main() {
     final header = t.getRect(find.text('Header'));
     final first = t.getRect(find.text('Item 0'));
     expect(first.top, greaterThan(header.bottom));
-    // At rest the edge blur is fully faded: no backdrop filters at all.
+    // At rest the edge frost is fully faded: no backdrop filter is built.
+    expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 0);
     expect(find.byType(BackdropFilter), findsNothing);
     controller.jumpTo(48);
     await t.pump();
-    final filter = find.byType(BackdropFilter);
-    expect(filter, findsNWidgets(MimoEdgeBlur.bands));
-    for (final node in filter.evaluate()) {
-      expect(t.getSize(find.byWidget(node.widget)).height, lessThan(20));
+    // The full-height frost is built from tight, shared-input bands whose
+    // sigma decreases toward a near-clear tail below the title.
+    final edge = find.byType(MimoEdgeBlur);
+    expect(t.widget<MimoEdgeBlur>(edge).strength, 1);
+    final filters = find.byType(BackdropFilter);
+    expect(filters, findsNWidgets(MimoEdgeBlur.bands));
+    for (final node in filters.evaluate()) {
+      expect(t.getSize(find.byWidget(node.widget)).height, lessThan(12));
     }
+    expect(find.byType(BackdropGroup), findsOneWidget);
+    expect(t.getSize(edge).height, greaterThan(70));
     expect(
-      find.ancestor(of: find.text('Header'), matching: filter),
+      find.ancestor(of: find.text('Header'), matching: edge),
       findsNothing,
     );
     expect(t.getRect(find.text('Item 0')).top, lessThan(header.bottom));
@@ -422,16 +429,16 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      expect(find.byType(MimoEdgeBlur), findsOneWidget);
-      expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).bottom, isTrue);
+      expect(find.byType(ShaderMask), findsOneWidget);
+      expect(find.byType(MimoEdgeBlur), findsNothing);
       await t.drag(find.byType(ListView), const Offset(0, -120));
       await t.pumpAndSettle();
       expect(controller.offset, greaterThan(0));
-      expect(find.byType(MimoEdgeBlur), findsNWidgets(2));
+      expect(find.byType(ShaderMask), findsOneWidget);
       controller.jumpTo(controller.position.maxScrollExtent);
       await t.pumpAndSettle();
-      expect(find.byType(MimoEdgeBlur), findsOneWidget);
-      expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).bottom, isFalse);
+      expect(find.byType(ShaderMask), findsOneWidget);
+      expect(find.byType(MimoEdgeBlur), findsNothing);
       expect(t.takeException(), isNull);
     },
   );

@@ -227,14 +227,15 @@ Future<void> _pumpInfo(WidgetTester t, AppState state) async {
   await t.pumpAndSettle();
 }
 
-
 /// Yields a few real event-loop turns so background isolate work
 /// (loadOfflineGroups / config generation via compute()) finishes before a
 /// runAsync DB read. A read issued while a compute() isolate is still
 /// starting can stall the drift query in the test environment.
 Future<void> _settleBackground(WidgetTester t) async {
   for (var i = 0; i < 5; i++) {
-    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
     await t.pump(const Duration(milliseconds: 16));
   }
 }
@@ -294,6 +295,38 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets('picker save updates library after popup returns', (t) async {
+    final f = await _pump(t);
+    final picker = _inLibrary(find.text(tr('挑选节点')));
+    await t.ensureVisible(picker);
+    await t.tap(picker);
+    await t.pumpAndSettle();
+    final subA = _inPanel(find.text('Sub A'));
+    for (var i = 0; i < 100 && subA.evaluate().isEmpty; i++) {
+      await t.runAsync(() => Future<void>.delayed(Duration.zero));
+      await t.pump();
+    }
+    expect(subA, findsOneWidget);
+    await t.tap(subA);
+    await t.pump();
+    final save = _inPanel(find.text(tr('保存（{0}）', [2])));
+    expect(save, findsOneWidget);
+    await t.tap(save);
+
+    List<int> picks = const [];
+    for (var i = 0; i < 100; i++) {
+      await t.runAsync(() async {
+        picks = await f.state.repo.libraryPickIds();
+      });
+      if (picks.length == 2 && !f.state.busy) break;
+      await t.pump(const Duration(milliseconds: 16));
+    }
+    await _pumpInfo(t, f.state);
+    expect(_panel, findsNothing);
+    expect(picks, [f.own.first, f.sub[1].id]);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets(
     'own row selects a single node and library title restores the collection',
