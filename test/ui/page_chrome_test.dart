@@ -1,3 +1,6 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mimox/ui/page_chrome.dart';
@@ -56,7 +59,7 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('first item clears bar then scrolls beneath the local frost', (
+  testWidgets('first item clears bar then scrolls beneath the local fade', (
     t,
   ) async {
     final controller = ScrollController();
@@ -96,22 +99,15 @@ void main() {
     final header = t.getRect(find.text('Header'));
     final first = t.getRect(find.text('Item 0'));
     expect(first.top, greaterThan(header.bottom));
-    // At rest the edge frost is fully faded: no backdrop filter is built.
+    // At rest the edge tint is fully faded: no backdrop filter is built.
     expect(t.widget<MimoEdgeBlur>(find.byType(MimoEdgeBlur)).strength, 0);
     expect(find.byType(BackdropFilter), findsNothing);
     controller.jumpTo(48);
     await t.pump();
-    // The full-height frost is built from tight, shared-input bands whose
-    // sigma decreases toward a near-clear tail below the title.
     final edge = find.byType(MimoEdgeBlur);
     expect(t.widget<MimoEdgeBlur>(edge).strength, 1);
-    final filters = find.byType(BackdropFilter);
-    expect(filters, findsNWidgets(MimoEdgeBlur.bands));
-    for (final node in filters.evaluate()) {
-      expect(t.getSize(find.byWidget(node.widget)).height, lessThan(12));
-    }
-    expect(find.byType(BackdropGroup), findsOneWidget);
-    expect(t.getSize(edge).height, greaterThan(70));
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(t.getBottomLeft(edge).dy, first.top - 12);
     expect(
       find.ancestor(of: find.text('Header'), matching: edge),
       findsNothing,
@@ -122,7 +118,85 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
-  testWidgets('edge blur fades in with the first scroll and clears at top', (
+  testWidgets('scrolling ink fades continuously and clears at the bar edge', (
+    t,
+  ) async {
+    final controller = ScrollController(initialScrollOffset: 64);
+    addTearDown(controller.dispose);
+    final key = GlobalKey();
+    for (final brightness in Brightness.values) {
+      final dark = brightness == Brightness.dark;
+      await t.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(
+            scaffoldBackgroundColor: dark ? Colors.black : Colors.white,
+          ),
+          home: MediaQuery(
+            data: const MediaQueryData(padding: EdgeInsets.only(top: 40)),
+            child: RepaintBoundary(
+              key: key,
+              child: MimoPageChrome(
+                header: const SizedBox(height: 52),
+                child: ListView(
+                  controller: controller,
+                  padding: EdgeInsets.zero,
+                  children: [
+                    // A vertical ink edge crosses every row of the header.
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 40,
+                          height: 1200,
+                          child: ColoredBox(
+                            color: dark ? Colors.white : Colors.black,
+                          ),
+                        ),
+                        Expanded(
+                          child: SizedBox(
+                            height: 1200,
+                            child: ColoredBox(
+                              color: dark ? Colors.black : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      final boundary = t.renderObject<RenderRepaintBoundary>(find.byKey(key));
+      final pixels = (await t.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          return await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+        } finally {
+          image.dispose();
+        }
+      }))!;
+      int contrast(int y) {
+        final edge = (y * boundary.size.width.toInt() + 40) * 4;
+        return (pixels.getUint8(edge) - pixels.getUint8(edge - 4)).abs();
+      }
+
+      expect(contrast(66), inInclusiveRange(5, 30));
+      for (var y = 67; y <= 92; y++) {
+        expect(
+          contrast(y) - contrast(y - 1),
+          inInclusiveRange(-1, 18),
+          reason: 'row $y',
+        );
+      }
+      expect(contrast(92), 255);
+      expect(contrast(93), 255);
+    }
+  });
+
+  testWidgets('edge tint fades in with the first scroll and clears at top', (
     t,
   ) async {
     final controller = ScrollController();

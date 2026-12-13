@@ -65,7 +65,7 @@ class MimoEdgeBlur extends StatelessWidget {
   /// Backdrop blur radius at full strength.
   final double sigma;
 
-  /// Whether the backdrop is filtered. Thin page-bottom edges use tint only.
+  /// Whether the backdrop is filtered. Scrolling text uses tint only.
   final bool blur;
 
   static const bands = 8;
@@ -146,7 +146,7 @@ class MimoEdgeBlur extends StatelessWidget {
 }
 
 /// Floats a measured header above a viewport. The first item rests below the
-/// header, then scrolls under its frosted backdrop. The frost follows the page
+/// header, then fades into the page background. The tint follows the page
 /// scroll and only strengthens over the first 24dp, so a resting page pays
 /// nothing and the transition has no hard edge. Child scrollables consume
 /// [MimoPageInsets.padding] exactly once. Do not wrap the viewport in a top
@@ -178,7 +178,7 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
   final _bodyKey = GlobalKey();
 
   /// 0 at the top of the page, 1 once content has slid a full [_fadeDistance]
-  /// under the header. Only the blur subtree listens to it, so scrolling never
+  /// under the header. Only the tint subtree listens to it, so scrolling never
   /// rebuilds the page body.
   final _topProgress = ValueNotifier<double>(0);
   static const _fadeDistance = 24.0;
@@ -286,13 +286,24 @@ class _MimoPageChromeState extends State<MimoPageChrome> {
                       left: 0,
                       top: 0,
                       right: 0,
-                      // Let the blur finish below the title, with a near-clear
-                      // tail rather than ending at the header's layout edge.
-                      height: height + 28,
+                      // Fade the ink itself, keeping glyphs sharp as they pass
+                      // the title. No filter bands or tint below the header.
+                      height: height,
                       child: ValueListenableBuilder<double>(
                         valueListenable: _topProgress,
-                        builder: (context, progress, _) =>
-                            MimoEdgeBlur(strength: progress, hold: .22),
+                        builder: (context, progress, _) {
+                          final safeTop = MediaQuery.paddingOf(context).top;
+                          // Keep the title legible through the toolbar's
+                          // midpoint, then ease to clear at its lower edge.
+                          return MimoEdgeBlur(
+                            strength: progress,
+                            blur: false,
+                            tintAlpha: .94,
+                            hold: height > 0
+                                ? (.5 + .5 * safeTop / height).clamp(.5, .99)
+                                : 0,
+                          );
+                        },
                       ),
                     ),
                     if (widget.bottomBlur)
