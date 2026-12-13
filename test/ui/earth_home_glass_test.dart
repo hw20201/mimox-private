@@ -1,18 +1,27 @@
+import 'dart:ui' as ui;
+import 'dart:io';
+
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mimox/app/app_state.dart';
+import 'package:mimox/app/ip_test.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/app/settings.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
 import 'package:mimox/core_bridge/mihomo_api.dart';
 import 'package:mimox/data/db.dart';
+import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/l10n/l10n.dart';
 import 'package:mimox/ui/earth/earth_page.dart';
 import 'package:mimox/ui/earth/globe.dart';
+import 'package:mimox/ui/earth/ip_test_button.dart';
 import 'package:mimox/ui/jelly_motion.dart';
 import 'package:mimox/ui/prism_bridge.dart';
 import 'package:mimox/ui/prism_l10n.dart';
+import 'package:mimox/ui/profile_panels.dart';
 import 'package:mimox/ui/profile_picker.dart';
 import 'package:mimox/ui/theme.dart';
 import 'package:mimox/ui/widgets.dart';
@@ -20,6 +29,13 @@ import 'package:mimox/ui/widgets.dart';
 class _Settings extends ChangeNotifier implements AppSettings {
   @override
   String get runMode => 'rule';
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _EmptyProfiles implements ProfileRepo {
+  @override
+  Future<List<int>> libraryPickIds() async => const [];
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -38,6 +54,12 @@ class _HomeState extends ChangeNotifier implements AppState {
       CoreStatus(running ? CoreState.running : CoreState.idle);
   @override
   String get activeLabel => 'Preview profile';
+  @override
+  final ProfileRepo repo = _EmptyProfiles();
+  @override
+  List<Profile> get profiles => const [];
+  @override
+  Profile? get active => null;
   @override
   int get dataRevision => 91209;
   @override
@@ -84,6 +106,25 @@ class _HomeState extends ChangeNotifier implements AppState {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _IpSource implements IpTestSource {
+  _IpSource(this.result);
+  final IpTestResult result;
+  int calls = 0;
+  int cancels = 0;
+
+  @override
+  Future<IpTestResult> run({
+    required int? proxyPort,
+    required bool english,
+  }) async {
+    calls++;
+    return result;
+  }
+
+  @override
+  void cancel() => cancels++;
+}
+
 const _rates = ValueKey('earth-rates');
 const _totals = ValueKey('earth-totals');
 
@@ -92,6 +133,7 @@ Future<_HomeState> _pump(
   Size size = const Size(393, 852),
   double scale = 1,
   bool english = false,
+  IpTestSource Function()? ipTestSource,
 }) async {
   final state = _HomeState();
   L10n.english = english;
@@ -105,15 +147,22 @@ Future<_HomeState> _pump(
   });
   await t.pumpWidget(
     ProviderScope(
-      overrides: [appStateProvider.overrideWith((ref) => state)],
+      overrides: [
+        appStateProvider.overrideWith((ref) => state),
+        if (ipTestSource != null)
+          ipTestRequestProvider.overrideWith((ref) => ipTestSource),
+      ],
       child: MaterialApp(
         debugShowCheckedModeBanner: false,
         theme: buildMimoTheme(Brightness.dark, space: true),
         localizationsDelegates: const [MimoUiLocalizationsDelegate()],
-        builder: (context, child) => MediaQuery(
-          data: MediaQuery.of(context)
-              .copyWith(textScaler: TextScaler.linear(scale)),
-          child: PrismBridge(child: child!),
+        builder: (context, child) => RepaintBoundary(
+          key: const ValueKey('scene'),
+          child: MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(scale)),
+            child: PrismBridge(child: child!),
+          ),
         ),
         home: const Scaffold(body: EarthPage()),
       ),
@@ -125,7 +174,169 @@ Future<_HomeState> _pump(
   return state;
 }
 
+// A hit test alone misses a globe painted outside its layout bounds.
+Future<int> _brightLabelPixels(WidgetTester t, Rect rect) async {
+  final scene = t.renderObject<RenderRepaintBoundary>(
+    find.byKey(const ValueKey('scene')),
+  );
+  final image = await scene.toImage();
+  try {
+    final bytes = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    var count = 0;
+    for (var y = rect.top.ceil(); y < rect.bottom.floor(); y++) {
+      for (var x = rect.left.ceil(); x < rect.right.floor(); x++) {
+        final i = (y * image.width + x) * 4;
+        if (bytes.getUint8(i) > 185 &&
+            bytes.getUint8(i + 1) > 185 &&
+            bytes.getUint8(i + 2) > 185) {
+          count++;
+        }
+      }
+    }
+    return count;
+  } finally {
+    image.dispose();
+  }
+}
+
+Future<void> _capture(WidgetTester tester, String name) async {
+  final root = Platform.environment['MIMOX_REVIEW_ARTIFACTS'];
+  if (root == null) return;
+  await tester.runAsync(() async {
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(const ValueKey('scene')),
+    );
+    final image = await boundary.toImage(pixelRatio: 2);
+    try {
+      final data = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      final directory = Directory(root);
+      await directory.create(recursive: true);
+      await File('${directory.path}/$name.png')
+          .writeAsBytes(data.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
+}
+
 void main() {
+  setUpAll(() async {
+    await Globe.preload();
+    if (Platform.environment['MIMOX_REVIEW_ARTIFACTS'] == null) return;
+    final icons = Platform.environment['MIMOX_REVIEW_ICONS'];
+    if (icons != null) {
+      await (FontLoader(
+        'MaterialIcons',
+      )..addFont(File(icons).readAsBytes().then(ByteData.sublistView))).load();
+    }
+    final font = Platform.environment['MIMOX_REVIEW_FONT'];
+    if (font != null) {
+      await (FontLoader(
+        'Roboto',
+      )..addFont(File(font).readAsBytes().then(ByteData.sublistView))).load();
+    }
+  });
+
+  testWidgets(
+    'IP panel stays open across traffic updates and shows the request snapshot',
+    (t) async {
+      final source = _IpSource(
+        const IpTestResult(
+          ip: '203.0.113.8',
+          region: '日本 · 東京',
+          isp: 'Example ISP',
+        ),
+      );
+      final state = await _pump(t, ipTestSource: () => source);
+      final button = find.byType(IpTestButton);
+      expect(button, findsOneWidget);
+      if (Platform.environment['MIMOX_REVIEW_ARTIFACTS'] != null) {
+        for (var frame = 0; frame < 14; frame++) {
+          await t.pump(const Duration(milliseconds: 100));
+        }
+        await _capture(t, 'mimox-1.0.26-home');
+      }
+      await t.tap(button);
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(source.calls, 1);
+      expect(find.text('203.0.113.8'), findsOneWidget);
+      expect(find.text('日本 · 東京'), findsOneWidget);
+      expect(find.text('Example ISP'), findsOneWidget);
+      final power = t.widget<PowerOrb>(find.byType(PowerOrb));
+      state.traffic = const Traffic(30720, 5242880);
+      state.stats = const NetStats(2097152, 29360128, 9);
+      state.trafficStatsRevision.value++;
+      await t.pump();
+      expect(find.text('203.0.113.8'), findsOneWidget);
+      expect(source.calls, 1);
+      expect(t.widget<PowerOrb>(find.byType(PowerOrb)), same(power));
+      final route = ModalRoute.of(t.element(find.text('203.0.113.8')))!;
+      expect(route.animation!.status, AnimationStatus.completed);
+      await _capture(t, 'mimox-1.0.26-ip-panel');
+      await t.tap(find.byIcon(Icons.close_rounded));
+      await t.pump();
+      expect(route.animation!.status, AnimationStatus.reverse);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.text('203.0.113.8'), findsNothing);
+      expect(source.cancels, 1);
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('zoomed earth paints behind the profile label', (t) async {
+    await _pump(t, size: const Size(393, 760));
+    for (var i = 0; i < 15; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    final label = find.text('Preview profile');
+    final rect = t.getRect(label);
+    final before = await t.runAsync(() => _brightLabelPixels(t, rect));
+    expect(before, greaterThan(20));
+    final center = t.getCenter(find.byType(Globe)) + const Offset(0, 80);
+    final marker = find.byKey(const ValueKey('region-anchor-JP'));
+    final initialPosition = t.getCenter(marker);
+    final left = await t.startGesture(center - const Offset(30, 0));
+    final right = await t.startGesture(center + const Offset(30, 0));
+    await t.pump();
+    await left.moveBy(const Offset(-20, 0));
+    await right.moveBy(const Offset(20, 0));
+    await t.pump(const Duration(milliseconds: 32));
+    await left.moveBy(const Offset(-130, 0));
+    await right.moveBy(const Offset(130, 0));
+    await t.pump(const Duration(milliseconds: 50));
+    await left.moveBy(const Offset(-100, 0));
+    await right.moveBy(const Offset(100, 0));
+    await t.pump(const Duration(milliseconds: 32));
+    await left.up();
+    await right.up();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(t.getRect(label), rect);
+    final after = await t.runAsync(() => _brightLabelPixels(t, rect));
+    expect((t.getCenter(marker) - initialPosition).distance, greaterThan(15));
+    expect(after, greaterThan(before! * .8));
+    await _capture(t, 'mimox-1.0.26-zoom');
+    await t.tap(find.byType(ProfilePickerButton));
+    await t.pump();
+    expect(find.byType(ProfilePanelFrame), findsOneWidget);
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.byIcon(Icons.close_rounded));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.byType(ProfilePanelFrame), findsNothing);
+    expect(find.byType(PowerOrb).hitTestable(), findsOneWidget);
+    final globe = t.state(find.byType(Globe));
+    for (final size in [const Size(760, 393), const Size(393, 760)]) {
+      t.view.physicalSize = size;
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      expect(t.state(find.byType(Globe)), same(globe));
+      expect(find.byType(ProfilePickerButton).hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+    }
+  });
   testWidgets(
     'home keeps a named glass picker and puts live readouts beside power',
     (t) async {
@@ -142,11 +353,20 @@ void main() {
       expect(rates.right, lessThan(power.left));
       expect(totals.left, greaterThan(power.right));
       expect(rates.center.dy, closeTo(power.center.dy, 1));
-      expect(totals.center.dy, closeTo(power.center.dy, 1));
+      final ip = t.getRect(find.byType(IpTestButton));
+      expect(totals.top, closeTo(rates.top, 1));
+      expect(ip.bottom, closeTo(rates.bottom, 1));
+      expect(ip.left, closeTo(totals.left, 1));
+      expect(ip.width, closeTo(totals.width, 1));
+      expect(ip.top, greaterThan(totals.bottom));
+      expect(ip.height, greaterThanOrEqualTo(48));
+      expect(find.text('连接数'), findsNothing);
+      expect(find.text('IP 测试'), findsOneWidget);
+      final orb = t.widget<PowerOrb>(find.byType(PowerOrb));
       expect(find.text('15.0 KB/s'), findsOneWidget);
       expect(find.text('2.5 MB/s'), findsOneWidget);
       expect(find.text('25.0 MB'), findsOneWidget);
-      expect(find.text('7'), findsOneWidget);
+      expect(find.text('7'), findsNothing);
       final globe = t.widget<Globe>(find.byType(Globe));
       state.traffic = const Traffic(30720, 5242880);
       state.stats = const NetStats(2097152, 29360128, 9);
@@ -156,7 +376,8 @@ void main() {
       expect(find.text('30.0 KB/s'), findsOneWidget);
       expect(find.text('5.0 MB/s'), findsOneWidget);
       expect(find.text('30.0 MB'), findsOneWidget);
-      expect(find.text('9'), findsOneWidget);
+      expect(find.text('9'), findsNothing);
+      expect(t.widget<PowerOrb>(find.byType(PowerOrb)), same(orb));
       state.running = true;
       state.notifyListeners();
       await t.pump();

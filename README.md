@@ -14,12 +14,12 @@
 
 ## 当前分支状态
 
-本页按 **2026-12-08、实施基线提交 `ddefd9e`（含本轮节点库与玻璃界面调整）、应用 1.0.25+125** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。
+本页按 **应用 1.0.26+127** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。
 
 | 范围 | 当前实现与边界 |
 | --- | --- |
 | Android 核心 | Flutter UI → MethodChannel / Messenger → 独立 `:core` VpnService → JNI → Concord。当前 APK 工作流仅打包 Concord，不构建或附带 Go mihomo / Xray 核心。 |
-| Android 核心制品 | [jniLibs](android/app/src/main/jniLibs) 提供 `arm64-v8a`、`x86_64` 的预编译 `libconcord.so`；JNI 桥由 CMake 编译。Concord 核心源码不在本仓库中，修改桥接与重编核心是两件事。 |
+| Android 核心制品 | 当前分支的 [jniLibs](android/app/src/main/jniLibs) 跟踪 `arm64-v8a` 的预编译 `libconcord.so`；JNI 桥由 CMake 编译。Concord 核心源码不在本仓库中，修改桥接与重编核心是两件事。 |
 | Windows | [DesktopCore](lib/core_bridge/desktop_core.dart) 仍调用 Go `mimox-core.exe`，保留 Xray、系统代理、TUN、进程代理与托盘路径。Android 的 Concord 接入不代表 Windows 已迁移。 |
 | 界面 | 当前固定地球模式，主导航为「地球／配置／设置」。旧仪表盘、代理页等代码仍有保留，不代表主导航提供这些入口。 |
 | 内置融合分流 | 已接入应用侧的 [Dart 规则模板](lib/domain/rule_template.dart)，规则顺序参考 MyClash / myProxyRules，并生成配套 DNS 与地图出口配置。这条路径不需要执行 JS，也不需要给 Concord 内置脚本引擎。 |
@@ -70,7 +70,7 @@ flutter pub get
 flutter build apk --release --target-platform android-arm64
 ```
 
-x86_64 模拟器包将检查路径改为 `x86_64/libconcord.so`，构建参数改为 `--target-platform android-x64`。当前未提供 `armeabi-v7a` 的 Concord 制品；工作流输入项中有该选项不代表对应核心已就绪。不要用旧的全 ABI 命令推断每个 APK 都可运行。
+当前分支未提供 `x86_64` 或 `armeabi-v7a` 的 Concord 制品。工作流输入项有这些架构，并不代表核心已就绪。不要用旧的全 ABI 命令推断每个 APK 都可运行。
 
 本地 Gradle／CMake 即使缺少 Concord 库也可能完成编译，因此仅有 APK 构建成功不足以证明包含可运行核心。APK 工作流会先检查目标 ABI 的库；交付时还应核对 APK 中的 ABI、核心、共享 C++ 运行库及签名。
 

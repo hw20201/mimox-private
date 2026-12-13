@@ -15,6 +15,7 @@ import '../domain/xray.dart';
 import '../domain/ip_family.dart';
 import '../domain/merge_patch.dart';
 import '../l10n/l10n.dart';
+import 'glass_style.dart';
 import 'jelly_motion.dart';
 import 'prism_bridge.dart';
 import 'theme.dart';
@@ -351,7 +352,7 @@ class _PowerOrbState extends State<PowerOrb>
     );
     final Widget disc;
     if (widget.glass) {
-      // A clear lens while off: pressing start frosts it over, and the
+      // Match the profile glass at rest. Starting frosts the disc and the
       // accent glow swells with the frosting.
       final d = s * 0.7;
       // The blur thins faster than the tint, so the glass sharpens early and
@@ -382,9 +383,7 @@ class _PowerOrbState extends State<PowerOrb>
                 children: [
                   Positioned.fill(
                     child: prism.LiquidGlass(
-                      style: prism.LiquidGlassStyle.lens(
-                        prismSchemeOf(context),
-                      ),
+                      style: glassControl(prismSchemeOf(context)),
                       borderRadius: BorderRadius.circular(d),
                       pressed: _down,
                     ),

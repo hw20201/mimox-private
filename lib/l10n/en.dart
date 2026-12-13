@@ -1,6 +1,21 @@
 // English UI strings (SPEC F-SET-6). Keys are the Chinese source strings
 // exactly as written in tr(...); test/l10n_test.dart keeps them in sync.
 const en = <String, String>{
+  'IP 测试': 'IP test',
+  '正在检测公网 IP…': 'Checking public IP…',
+  '连接状态尚未稳定，请稍后重试': 'The connection is not ready. Try again shortly.',
+  'IP 测试超时，请重试': 'The IP test timed out. Try again.',
+  '无法获取公网 IP，请检查网络后重试':
+      'Could not fetch the public IP. Check the network and try again.',
+  '本次请求的公网 IP': 'Public IP for this request',
+  'IP 归属地': 'IP location',
+  '运营商': 'Network provider',
+  '经本地代理': 'Via local proxy',
+  '当前网络': 'Current network',
+  '来源：ipwho.is · 仅代表本次请求': 'Source: ipwho.is · This request only',
+  '复制 IP': 'Copy IP',
+  '已复制 IP': 'IP copied',
+  '复制失败': 'Copy failed',
   '还没有订阅': 'No subscriptions yet',
   '本地来源': 'Local sources',
   '完整配置 · 保留原文、规则与 DNS': 'Full config · Original text, rules & DNS preserved',
@@ -601,7 +616,6 @@ const en = <String, String>{
   '实时速率': 'Live rate',
   '最近 60 秒': 'Last 60 seconds',
   '未识别地区': 'Unknown region',
-  '连接数': 'Connections',
   '当前节点': 'Current node',
   '默认出口组里没有节点': 'The default exit group has no nodes',
   '连接后，节点会按地区出现在地球上': 'After connecting, nodes appear on the globe by region',

@@ -40,15 +40,18 @@ class MimoEdgeBlur extends StatelessWidget {
     super.key,
     this.bottom = false,
     this.tint,
+    this.tintAlpha = .86,
     this.strength = 1,
     this.hold = 0,
     this.sigma = 16,
     this.blur = true,
-  }) : assert(hold >= 0 && hold < 1),
+  }) : assert(tintAlpha >= 0 && tintAlpha <= 1),
+       assert(hold >= 0 && hold < 1),
        assert(sigma >= 0);
 
   final bool bottom;
   final Color? tint;
+  final double tintAlpha;
 
   /// 0 hides the effect entirely, 1 is the full edge treatment. Scroll-linked
   /// headers drive this from their offset.
@@ -67,7 +70,6 @@ class MimoEdgeBlur extends StatelessWidget {
 
   static const bands = 8;
   static const _steps = 8;
-  static const _alpha = .86;
 
   @override
   Widget build(BuildContext context) {
@@ -121,7 +123,7 @@ class MimoEdgeBlur extends StatelessWidget {
                       for (var i = 0; i <= _steps; i++)
                         surface.withValues(
                           alpha:
-                              _alpha *
+                              tintAlpha *
                               s *
                               (1 - Curves.easeInOut.transform(i / _steps)),
                         ),

@@ -298,10 +298,13 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
-    final s = ref.watch(appStateProvider);
     final mode = ref.watch(settingsProvider).uiMode;
     final wide = isWideLayout(context);
     final rail = isLandscapePhone(context);
+    // Only the side navigation displays live status.
+    final s = wide || rail
+        ? ref.watch(appStateProvider)
+        : ref.read(appStateProvider);
     final dests = _dests(mode, wide);
     var index = dests.indexWhere((d) => d.id == _tab);
     if (index < 0) index = 0;
@@ -352,21 +355,26 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       current: d.id,
       dir: _dir,
       vertical: wide || rail,
-      generation: '$mode/$wide',
+      generation: earth ? mode.name : '$mode/$wide',
       order: [for (final x in dests) x.id],
       build: (id) => pageFor(dests.firstWhere((x) => x.id == id)),
     );
 
-    // Animated, so entering or leaving Earth fades the chrome instead of snapping.
+    final base = Theme.of(context);
+    // Earth mode already uses the space theme. Animate the chrome only when
+    // a dynamic accent actually differs, keeping retained pages out of it.
     Widget themed(Widget w) {
-      final base = Theme.of(context);
       return AnimatedTheme(
         duration: const Duration(milliseconds: 320),
         curve: Curves.easeOutCubic,
-        data: immersive
-            ? earthChromeTheme(
-                base,
-                category: MaterialLocalizations.of(context).scriptCategory,
+        data:
+            immersive &&
+                base.colorScheme.primary != earthPageTheme.colorScheme.primary
+            ? ThemeData.localize(
+                earthPageTheme,
+                base.typography.geometryThemeFor(
+                  MaterialLocalizations.of(context).scriptCategory,
+                ),
               )
             : base,
         child: w,
@@ -407,7 +415,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 onSelect: go,
               ),
             ),
-            Expanded(key: const ValueKey('pages'), child: body),
+            Expanded(
+              key: const ValueKey('pages'),
+              child: Theme(data: base, child: body),
+            ),
           ],
         ),
         bottomNavigationBar: AnimatedSwitcher(
@@ -560,7 +571,9 @@ class _TabStackState extends State<_TabStack>
     return Offstage(
       offstage: !shown,
       child: TickerMode(
-        enabled: shown,
+        // The controller above still moves both layers. Reuse the outgoing
+        // page's last paint instead of ticking the globe under the new page.
+        enabled: current,
         child: IgnorePointer(
           ignoring: !current,
           child: Opacity(

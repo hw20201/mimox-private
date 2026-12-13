@@ -25,10 +25,12 @@ import '../theme.dart';
 import '../takeover.dart';
 import '../../core_bridge/tun_service.dart';
 import '../widgets.dart';
+import 'earth_top_blur.dart';
 import 'flip.dart';
 import '../profile_picker.dart';
 import '../prism_tiles.dart';
 import 'globe.dart';
+import 'ip_test_button.dart';
 
 /// Earth mode home (replaces the old simple mode): the nodes of the default
 /// exit group sit on a globe as landmarks, one per region. Tap a landmark
@@ -358,11 +360,11 @@ class _EarthPageState extends ConsumerState<EarthPage> {
         child: Builder(
           builder: (context) {
             final bg = Container(
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 gradient: RadialGradient(
-                  center: Alignment(0, -0.1),
-                  radius: 1.1,
-                  colors: [Color(0xFF0B0E18), Color(0xFF000000)],
+                  center: const Alignment(0, -0.1),
+                  radius: 0.86,
+                  colors: [const Color(0xFF0B0E18), spaceShade.bg],
                 ),
               ),
               child: const StarField(),
@@ -395,28 +397,77 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                 ],
               );
             }
-            if (wide) {
-              return Row(
-                children: [
-                  Expanded(
-                    child: Stack(
-                      children: [
-                        Positioned.fill(child: bg),
-                        Positioned.fill(child: globe),
-                        Positioned(
-                          left: short ? 16 : 28,
-                          top:
-                              (short ? 10 : 22) +
-                              MediaQuery.paddingOf(context).top,
-                          right: short ? 16 : 28,
-                          child: panel(
-                            _TopBar(s: s),
-                            from: const Offset(0, -16),
+            final padding = MediaQuery.paddingOf(context);
+            final edge = wide ? (short ? 16.0 : 28.0) : 16.0;
+            final top = wide ? (short ? 10.0 : 22.0) : 12.0;
+            return Row(
+              children: [
+                Expanded(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      bg,
+                      CustomMultiChildLayout(
+                        delegate: _EarthLayout(wide),
+                        children: [
+                          LayoutId(id: _Layer.globe, child: globe),
+                          LayoutId(
+                            id: _Layer.blur,
+                            child: const EarthTopBlur(),
                           ),
-                        ),
-                      ],
-                    ),
+                          LayoutId(
+                            id: _Layer.header,
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(
+                                wide ? edge : 20,
+                                padding.top + top,
+                                edge,
+                                0,
+                              ),
+                              child: panel(
+                                _TopBar(s: s),
+                                from: const Offset(0, -16),
+                              ),
+                            ),
+                          ),
+                          if (!wide)
+                            LayoutId(
+                              id: _Layer.controls,
+                              child: panel(
+                                KeyedSubtree(
+                                  key: _panelKey,
+                                  child: roomy
+                                      ? Padding(
+                                          padding: EdgeInsets.fromLTRB(
+                                            16,
+                                            0,
+                                            16,
+                                            16 + padding.bottom,
+                                          ),
+                                          child: Center(
+                                            heightFactor: 1,
+                                            child: ConstrainedBox(
+                                              constraints: const BoxConstraints(
+                                                maxWidth: 580,
+                                              ),
+                                              child: _BottomPanel(
+                                                s: s,
+                                                floating: true,
+                                                dense: dense,
+                                              ),
+                                            ),
+                                          ),
+                                        )
+                                      : _BottomPanel(s: s, dense: dense),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
+                ),
+                if (wide)
                   SizedBox(
                     width: panelWidth,
                     child: panel(
@@ -431,68 +482,6 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                       ),
                     ),
                   ),
-                ],
-              );
-            }
-            return Stack(
-              children: [
-                Positioned.fill(child: bg),
-                Column(
-                  children: [
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        20,
-                        MediaQuery.paddingOf(context).top + 12,
-                        16,
-                        0,
-                      ),
-                      child: panel(_TopBar(s: s), from: const Offset(0, -16)),
-                    ),
-                    Expanded(
-                      child: LayoutBuilder(
-                        builder: (context, k) {
-                          final h = k.maxHeight;
-                          final min = math.min(k.maxWidth - 48, 220.0);
-                          // At least 55 % of the globe stays above the panel.
-                          final d = h >= min ? h : math.min(min, h / 0.55);
-                          return OverflowBox(
-                            alignment: Alignment.topCenter,
-                            minHeight: d,
-                            maxHeight: d,
-                            child: globe,
-                          );
-                        },
-                      ),
-                    ),
-                    panel(
-                      KeyedSubtree(
-                        key: _panelKey,
-                        child: roomy
-                            ? Padding(
-                                padding: EdgeInsets.fromLTRB(
-                                  16,
-                                  0,
-                                  16,
-                                  16 + MediaQuery.paddingOf(context).bottom,
-                                ),
-                                child: Center(
-                                  child: ConstrainedBox(
-                                    constraints: const BoxConstraints(
-                                      maxWidth: 580,
-                                    ),
-                                    child: _BottomPanel(
-                                      s: s,
-                                      floating: true,
-                                      dense: dense,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            : _BottomPanel(s: s, dense: dense),
-                      ),
-                    ),
-                  ],
-                ),
               ],
             );
           },
@@ -500,6 +489,48 @@ class _EarthPageState extends ConsumerState<EarthPage> {
       ),
     );
   }
+}
+
+enum _Layer { globe, blur, header, controls }
+
+/// Measure chrome first but paint it last: a zoomed globe can draw outside
+/// its slot. Keeping the globe in one slot also preserves its pose on rotation.
+class _EarthLayout extends MultiChildLayoutDelegate {
+  _EarthLayout(this.wide);
+  final bool wide;
+
+  @override
+  void performLayout(Size size) {
+    final width = BoxConstraints.tightFor(width: size.width);
+    final header = layoutChild(_Layer.header, width);
+    layoutChild(
+      _Layer.blur,
+      BoxConstraints.tightFor(
+        width: size.width,
+        height: math.min(size.height, header.height + 12),
+      ),
+    );
+    var top = 0.0;
+    var height = size.height;
+    if (!wide) {
+      final controls = layoutChild(_Layer.controls, width);
+      final bottom = size.height - controls.height;
+      positionChild(_Layer.controls, Offset(0, bottom));
+      top = header.height;
+      // Retain at least 55% of the globe above the controls on short phones.
+      final room = math.max(0.0, bottom - top);
+      final min = math.min(size.width - 48, 220.0);
+      height = room >= min ? room : math.min(min, room / 0.55);
+    }
+    layoutChild(
+      _Layer.globe,
+      BoxConstraints.tightFor(width: size.width, height: height),
+    );
+    positionChild(_Layer.globe, Offset(0, top));
+  }
+
+  @override
+  bool shouldRelayout(_EarthLayout oldDelegate) => wide != oldDelegate.wide;
 }
 
 /// Fades and slides a panel in after a layout switch; still on first show.
@@ -583,14 +614,16 @@ class _BottomPanel extends StatelessWidget {
   }
 }
 
-class _PowerCluster extends ConsumerWidget {
+class _PowerCluster extends StatelessWidget {
   const _PowerCluster({required this.s, required this.orbSize});
   final AppState s;
   final double orbSize;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    ref.watch(trafficStatsProvider);
+  Widget build(BuildContext context) {
+    final textScale = MediaQuery.textScalerOf(context).scale(13) / 13;
+    final tileHeight =
+        (orbSize < 120 ? 52.0 : 56.0) + 16 * (textScale - 1).clamp(0.0, 1.0);
     return LayoutBuilder(
       builder: (context, constraints) {
         final size = math.min(orbSize, constraints.maxWidth * 0.4);
@@ -598,39 +631,29 @@ class _PowerCluster extends ConsumerWidget {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Expanded(
-              child: _GlassReadout(
-                key: const ValueKey('earth-rates'),
-                values: [
-                  (
-                    icon: Icons.arrow_upward_rounded,
-                    label: tr('上传'),
-                    value: fmtRate(s.traffic.up),
-                  ),
-                  (
-                    icon: Icons.arrow_downward_rounded,
-                    label: tr('下载'),
-                    value: fmtRate(s.traffic.down),
-                  ),
-                ],
+              child: SizedBox(
+                height: tileHeight * 2 + 8,
+                child: _GlassReadout(key: const ValueKey('earth-rates'), s: s),
               ),
             ),
             const SizedBox(width: 6),
             _Orb(s: s, size: size, glass: true),
             const SizedBox(width: 6),
             Expanded(
-              child: _GlassReadout(
-                key: const ValueKey('earth-totals'),
-                values: [
-                  (
-                    icon: Icons.data_usage_rounded,
-                    label: tr('流量'),
-                    value: fmtBytes(s.stats.upTotal + s.stats.downTotal),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: tileHeight,
+                    child: _GlassReadout(
+                      key: const ValueKey('earth-totals'),
+                      s: s,
+                      total: true,
+                    ),
                   ),
-                  (
-                    icon: Icons.swap_vert_rounded,
-                    label: tr('连接数'),
-                    value: '${s.stats.connections}',
-                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(height: tileHeight, child: const IpTestButton()),
                 ],
               ),
             ),
@@ -642,88 +665,129 @@ class _PowerCluster extends ConsumerWidget {
 }
 
 class _GlassReadout extends StatelessWidget {
-  const _GlassReadout({super.key, required this.values});
-  final List<({IconData icon, String label, String value})> values;
+  const _GlassReadout({super.key, required this.s, this.total = false});
+  final AppState s;
+  final bool total;
 
   @override
-  Widget build(BuildContext context) => JellyMotion(
-    maxOffset: 6,
-    hitTestBehavior: HitTestBehavior.opaque,
-    child: Stack(
-      children: [
-        Positioned.fill(
-          child: prism.LiquidGlass(
-            style: glassPane(prismSchemeOf(context)),
-            borderRadius: BorderRadius.circular(22),
+  Widget build(BuildContext context) {
+    final scheme = prismSchemeOf(context);
+    return JellyMotion(
+      maxOffset: 6,
+      hitTestBehavior: HitTestBehavior.opaque,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          prism.LiquidGlass(
+            style: glassControl(scheme),
+            borderRadius: BorderRadius.circular(total ? 16 : 22),
           ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 14),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              for (var i = 0; i < values.length; i++) ...[
-                if (i > 0) const SizedBox(height: 14),
-                Semantics(
-                  label: '${values[i].label} ${values[i].value}',
-                  excludeSemantics: true,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            values[i].icon,
-                            size: 12,
-                            color: Colors.white.withValues(alpha: 0.6),
-                          ),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: FittedBox(
-                              fit: BoxFit.scaleDown,
-                              alignment: Alignment.centerLeft,
-                              child: Text(
-                                values[i].label,
-                                maxLines: 1,
-                                softWrap: false,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  color: Colors.white.withValues(alpha: 0.5),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (total)
+                  _Metric(
+                    icon: Icons.data_usage_rounded,
+                    label: tr('流量'),
+                    read: () => s.stats.upTotal + s.stats.downTotal,
+                    format: fmtBytes,
+                  )
+                else ...[
+                  _Metric(
+                    icon: Icons.arrow_upward_rounded,
+                    label: tr('上传'),
+                    read: () => s.traffic.up,
+                    format: fmtRate,
+                  ),
+                  const SizedBox(height: 8),
+                  _Metric(
+                    icon: Icons.arrow_downward_rounded,
+                    label: tr('下载'),
+                    read: () => s.traffic.down,
+                    format: fmtRate,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Subscribe to one number, keeping telemetry out of the glass, orb and IP route.
+class _Metric extends ConsumerWidget {
+  const _Metric({
+    required this.icon,
+    required this.label,
+    required this.read,
+    required this.format,
+  });
+  final IconData icon;
+  final String label;
+  final int Function() read;
+  final String Function(int) format;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final value = format(ref.watch(trafficStatsProvider.select((_) => read())));
+    final ink = prismSchemeOf(context).onSurface;
+    return Expanded(
+      child: Semantics(
+        label: '$label $value',
+        excludeSemantics: true,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 12, color: ink.withValues(alpha: .72)),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        color: ink.withValues(alpha: .72),
                       ),
-                      const SizedBox(height: 2),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            values[i].value,
-                            maxLines: 1,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: Color(0xFFE3DEE8),
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 2),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: ink,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-              ],
-            ],
-          ),
+              ),
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      ),
+    );
+  }
 }
 
 class _Orb extends StatelessWidget {
@@ -911,6 +975,8 @@ class _SidePanel extends StatelessWidget {
                     ],
                   ),
           ),
+          const SizedBox(height: 12),
+          const SizedBox(height: 48, child: IpTestButton()),
           const SizedBox(height: 20),
           Row(
             children: [
@@ -1016,7 +1082,7 @@ class _RegionPopupState extends State<_RegionPopup> {
             builder: (context, child) {
               if (!animation.isCompleted) return child!;
               return prism.LiquidGlass(
-                style: prism.LiquidGlassStyle.menu(prismSchemeOf(context)),
+                style: glassMenu(prismSchemeOf(context)),
                 borderRadius: BorderRadius.circular(prism.AppCorner.xl),
                 child: child,
               );
@@ -1264,7 +1330,6 @@ class _StatsCard extends ConsumerWidget {
             children: [
               metric(tr('本次上传'), fmtBytes(st.upTotal), Mimo.cyan),
               metric(tr('本次下载'), fmtBytes(st.downTotal), Mimo.violet),
-              metric(tr('连接'), '${st.connections}', m.good),
             ],
           ),
         ],
@@ -1377,6 +1442,8 @@ class _MiniHome extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  const SizedBox(height: 48, child: IpTestButton()),
                   const SizedBox(height: 8),
                   // Speed, one strip.
                   Container(

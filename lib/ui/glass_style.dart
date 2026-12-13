@@ -67,25 +67,6 @@ prism.LiquidGlassStyle glassControl(prism.ColorScheme scheme) {
   );
 }
 
-/// Non-interactive panes let more of the dark scene show through. Their calm
-/// edge is deliberately lighter than a control so cards do not read as blocks.
-prism.LiquidGlassStyle glassPane(prism.ColorScheme scheme) {
-  final dark = scheme.brightness == Brightness.dark;
-  return _soften(
-    prism.LiquidGlassStyle.regular(scheme),
-    scheme,
-    tintOpacity: dark ? 0.42 : 0.58,
-    saturation: dark ? 1.02 : 1.04,
-    brightness: dark ? 1.12 : 1.02,
-    rimOpacity: 0.24,
-    rimAddedOpacity: 0.16,
-    contrast: dark ? -0.05 : 0.15,
-    blur: 10,
-    refraction: 7,
-    bevel: 3,
-  );
-}
-
 prism.LiquidGlassStyle glassMenu(prism.ColorScheme scheme) {
   final dark = scheme.brightness == Brightness.dark;
   return _soften(
