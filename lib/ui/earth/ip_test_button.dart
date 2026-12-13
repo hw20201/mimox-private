@@ -25,7 +25,8 @@ class IpTestButton extends StatelessWidget {
         targetBuilder: (open) => prism.TextButton(
           onPressed: open,
           style: prism.ButtonStyle.from(
-            shape: RoundedRectangleBorder(borderRadius: radius),
+            shape: prism.AppShape.of(radius),
+            pressLook: prism.PressLook.none,
             foregroundColor: scheme.onSurface,
             backgroundColor: Colors.transparent,
             backgroundBuilder: (context, states, child) => prism.LiquidGlass(

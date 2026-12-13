@@ -22,7 +22,7 @@ These mechanisms informed the Flutter implementation. No Yumehub Kotlin code, na
 - Measure the visible glass background separately from the padded touch target; crop the foreground snapshot to exactly those bounds. Keep the larger accessible hit target.
 - Preserve the opening pose and initial velocity when dismissed during expansion. A short Hermite correction joins the existing return spring without resetting its position or velocity.
 - Drive content, source glyph and glass material continuously from the captured opening state, including dismissal of a fully opened panel. Settle spring residuals with zero endpoint velocity before transferring rendering ownership.
-- Paint the exact regular capsule once the returning lobe is contained; avoid changing from an approximate goo contour on the last frame.
+- Paint the exact regular capsule once the returning lobe is contained; avoid changing from an approximate goo contour on the last frame. When the source control uses a smaller rounded-rectangle radius (such as home tiles), ease the contained capsule's corners to that exact `BorderRadius` before handoff.
 - Track source bounds on existing frames. A hidden source still repaints offscreen; only changed source pixels/crop require a refreshed image. Dispose replaced images and stop tracking when the route ends.
 - If an open menu loses its source, dismiss it in place rather than recreating the removed button.
 - `PopupPanelSurface` shares the route's material-ownership signal with custom content; menus and custom panels do not independently guess the handoff from animation status.

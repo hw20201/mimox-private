@@ -4,8 +4,16 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/rendering.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mimox/app/app_state.dart';
+import 'package:mimox/app/ip_test.dart';
+import 'package:mimox/app/providers.dart';
+import 'package:mimox/app/traffic_usage.dart';
+import 'package:mimox/core_bridge/core_controller.dart';
+import 'package:mimox/ui/earth/ip_test_button.dart';
+import 'package:mimox/ui/earth/traffic_usage_panel.dart';
 import 'package:mimox/ui/prism_bridge.dart';
 import 'package:mimox/ui/prism_l10n.dart';
 import 'package:mimox/ui/profile_panels.dart';
@@ -561,4 +569,193 @@ void main() {
       previousRoute = route;
     }
   });
+
+  for (final ipButton in [true, false]) {
+    testWidgets(
+      'rounded-rect ${ipButton ? 'IP' : 'traffic'} tile eases corners back before handoff',
+      (t) async {
+        final state = _TileState();
+        addTearDown(() async {
+          await t.pumpWidget(const SizedBox());
+        });
+        t.view.physicalSize = _viewport;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        const tileKey = ValueKey('rect-tile');
+        await t.pumpWidget(
+          ProviderScope(
+            overrides: [
+              appStateProvider.overrideWith((_) => state),
+              ipTestRequestProvider.overrideWith(
+                (_) =>
+                    () => _StaticIp(),
+              ),
+            ],
+            child: RepaintBoundary(
+              key: _shot,
+              child: MaterialApp(
+                debugShowCheckedModeBanner: false,
+                theme: buildMimoTheme(Brightness.dark, space: true),
+                localizationsDelegates: const [MimoUiLocalizationsDelegate()],
+                builder: (context, child) => PrismBridge(
+                  child: prism.LiquidGlassHost(enabled: true, child: child!),
+                ),
+                home: Scaffold(
+                  body: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [Color(0xFF1F4E8C), Color(0xFF0A1020)],
+                      ),
+                    ),
+                    child: Align(
+                      alignment: Alignment.bottomRight,
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: SizedBox(
+                          key: tileKey,
+                          width: 112,
+                          height: 56,
+                          child: ipButton
+                              ? const IpTestButton()
+                              : const TrafficUsageButton(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle(_frameStep);
+        final area = t
+            .getRect(find.byKey(tileKey))
+            .inflate(8)
+            .intersect(Offset.zero & _viewport);
+        final rest = await _frame(t);
+        await t.tap(find.byKey(tileKey));
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+        final close = find.byIcon(Icons.close_rounded);
+        expect(close, findsOneWidget);
+        final route = ModalRoute.of(t.element(close))!;
+        expect(route.animation!.status, AnimationStatus.completed);
+        await t.tap(close);
+        await t.pump();
+
+        final duration = route.reverseTransitionDuration;
+        final beforeEnd = duration - const Duration(milliseconds: 1);
+        var elapsed = Duration.zero;
+        var previous = await _frame(t);
+        var worstStepTile = 0.0;
+        final samples = <String>[];
+        while (elapsed + _frameStep < beforeEnd) {
+          await t.pump(_frameStep);
+          elapsed += _frameStep;
+          final pixels = await _frame(t);
+          if (duration - elapsed <= const Duration(milliseconds: 112)) {
+            final toRest = _difference(pixels, rest, area);
+            final step = _difference(pixels, previous, area);
+            worstStepTile = math.max(worstStepTile, step.worstTile);
+            samples.add(
+              '${elapsed.inMilliseconds}ms:'
+              'rest=${toRest.mean.toStringAsFixed(3)}/${toRest.worstTile.toStringAsFixed(2)},'
+              'step=${step.mean.toStringAsFixed(3)}/${step.worstTile.toStringAsFixed(2)}',
+            );
+          }
+          previous = pixels;
+        }
+        await t.pump(beforeEnd - elapsed);
+        final last = await _frame(t);
+        expect(route.animation!.isDismissed, isFalse);
+        debugPrint(
+          'RECT_TILE_${ipButton ? 'IP' : 'TRAFFIC'} ${samples.join(' | ')}',
+        );
+        await t.pump(const Duration(milliseconds: 2));
+        final returned = await _frame(t);
+        _expectContinuous(
+          last,
+          returned,
+          area,
+          reason: 'rounded-rect ${ipButton ? 'IP' : 'traffic'} tile handoff',
+          meanTolerance: 0.5,
+          tileTolerance: 2,
+        );
+        expect(
+          worstStepTile,
+          lessThanOrEqualTo(22),
+          reason: 'final capsule-to-rect frames must ease smoothly',
+        );
+        _expectContinuous(
+          rest,
+          returned,
+          area,
+          reason: 'restored rounded-rect tile matches initial rest',
+          meanTolerance: 0.25,
+          tileTolerance: 1,
+        );
+
+        // Also verify mid-open dismissal returns cleanly to the rounded rect.
+        await t.tap(find.byKey(tileKey));
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 64));
+        Navigator.of(t.element(find.byKey(tileKey))).pop();
+        await t.pump();
+        final midRoute = ModalRoute.of(
+          t.element(ipButton ? find.text('IP 测试').last : find.text('流量记录')),
+        )!;
+        await t.pump(
+          midRoute.reverseTransitionDuration - const Duration(milliseconds: 1),
+        );
+        final midLast = await _frame(t);
+        await t.pump(const Duration(milliseconds: 2));
+        final midReturned = await _frame(t);
+        _expectContinuous(
+          midLast,
+          midReturned,
+          area,
+          reason: 'interrupted rounded-rect tile handoff',
+          meanTolerance: 0.5,
+          tileTolerance: 2,
+        );
+        await t.pumpAndSettle(_frameStep);
+      },
+    );
+  }
+}
+
+class _TileState extends ChangeNotifier implements AppState {
+  @override
+  final ValueNotifier<int> trafficStatsRevision = ValueNotifier<int>(0);
+  @override
+  final TrafficUsageHistory trafficUsage = TrafficUsageHistory.memory();
+  @override
+  bool busy = false;
+  @override
+  bool running = false;
+  @override
+  CoreStatus get status => CoreStatus.idle;
+  @override
+  void dispose() {
+    trafficStatsRevision.dispose();
+    super.dispose();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _StaticIp implements IpTestSource {
+  @override
+  Future<IpTestResult> run({
+    required int? proxyPort,
+    required bool english,
+  }) async => const IpTestResult(ip: '203.0.113.8', region: 'JP');
+
+  @override
+  void cancel() {}
 }

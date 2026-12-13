@@ -167,6 +167,7 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
     this.placement = PopupPlacement.overAnchorEnd,
     this.elevated = false,
     this.sourceColor = Colors.transparent,
+    this.sourceCornersOf,
     ValueListenable<ui.Image?>? sourceImage,
     this.bareSource = false,
     this.modal = true,
@@ -178,6 +179,9 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
 
   /// Resolves the rect of the control the popup grows out of.
   final PopupAnchorResolver anchorOf;
+
+  /// Resolves the resting corner radii of a non-capsule source control.
+  final BorderRadius? Function()? sourceCornersOf;
   final PopupPlacement placement;
 
   /// Whether the popup opens from a sheet's [ElevatedSurfaceTheme], which
@@ -377,38 +381,41 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
         Positioned.fill(child: _buildDismissLayer()),
         _PopupAnchorTracker(
           anchorOf: anchorOf,
-          builder: (anchor, safeInsets, child) => CustomSingleChildLayout(
-            delegate: _PopupLayoutDelegate(
-              anchor: anchor,
-              safeInsets: safeInsets,
-              placement: placement,
-              avoid: avoid,
-              pin: _pin,
-            ),
-            child: _PopupMorph(
-              anchor: anchor,
-              animation: animation,
-              platter: _platter,
-              surface: _surface,
-              sourceColor: sourceColor,
-              sourceImage: sourceImage,
-              sourceLostFrom: _sourceLostFrom,
-              bareSource: bareSource,
-              surfaceColor: panelFill,
-              shadows: menuShadows(colorScheme),
-              glass: glass
-                  ? (
-                      from: glassControl(colorScheme),
-                      to: glassMenu(colorScheme),
-                      rim: glassMenuRim(colorScheme),
-                      coarse:
-                          LiquidGlassScope.qualityOf(context) ==
-                          LiquidGlassQuality.standard,
-                    )
-                  : null,
-              child: child,
-            ),
-          ),
+          cornersOf: sourceCornersOf,
+          builder: (anchor, sourceCorners, safeInsets, child) =>
+              CustomSingleChildLayout(
+                delegate: _PopupLayoutDelegate(
+                  anchor: anchor,
+                  safeInsets: safeInsets,
+                  placement: placement,
+                  avoid: avoid,
+                  pin: _pin,
+                ),
+                child: _PopupMorph(
+                  anchor: anchor,
+                  animation: animation,
+                  platter: _platter,
+                  surface: _surface,
+                  sourceColor: sourceColor,
+                  sourceCorners: sourceCorners,
+                  sourceImage: sourceImage,
+                  sourceLostFrom: _sourceLostFrom,
+                  bareSource: bareSource,
+                  surfaceColor: panelFill,
+                  shadows: menuShadows(colorScheme),
+                  glass: glass
+                      ? (
+                          from: glassControl(colorScheme),
+                          to: glassMenu(colorScheme),
+                          rim: glassMenuRim(colorScheme),
+                          coarse:
+                              LiquidGlassScope.qualityOf(context) ==
+                              LiquidGlassQuality.standard,
+                        )
+                      : null,
+                  child: child,
+                ),
+              ),
           child: NotificationListener<_PopupUnfoldNotification>(
             onNotification: (_) {
               _unfolded.value = true;
@@ -509,6 +516,7 @@ class _PopupMorph extends SingleChildRenderObjectWidget {
     required this.platter,
     required this.surface,
     required this.sourceColor,
+    required this.sourceCorners,
     required this.sourceImage,
     required this.sourceLostFrom,
     required this.bareSource,
@@ -523,6 +531,7 @@ class _PopupMorph extends SingleChildRenderObjectWidget {
   final ValueListenable<bool> platter;
   final _PopupSurface surface;
   final Color sourceColor;
+  final BorderRadius? sourceCorners;
   final ValueListenable<ui.Image?>? sourceImage;
   final bool bareSource;
   final double? sourceLostFrom;
@@ -541,6 +550,7 @@ class _PopupMorph extends SingleChildRenderObjectWidget {
       platter: platter,
       surface: surface,
       sourceColor: sourceColor,
+      sourceCorners: sourceCorners,
       sourceImage: sourceImage,
       sourceLostFrom: sourceLostFrom,
       bareSource: bareSource,
@@ -561,6 +571,7 @@ class _PopupMorph extends SingleChildRenderObjectWidget {
       ..platter = platter
       ..surface = surface
       ..sourceColor = sourceColor
+      ..sourceCorners = sourceCorners
       ..sourceImage = sourceImage
       ..sourceLostFrom = sourceLostFrom
       ..bareSource = bareSource
@@ -619,6 +630,7 @@ class _RenderPopupMorph extends RenderProxyBox {
     required ValueListenable<bool> platter,
     required this.surface,
     required Color sourceColor,
+    required BorderRadius? sourceCorners,
     required ValueListenable<ui.Image?>? sourceImage,
     required double? sourceLostFrom,
     required this.bareSource,
@@ -629,6 +641,7 @@ class _RenderPopupMorph extends RenderProxyBox {
        _animation = animation,
        _platter = platter,
        _sourceColor = sourceColor,
+       _sourceCorners = sourceCorners,
        _sourceImage = sourceImage,
        _sourceLostFrom = sourceLostFrom,
        _surfaceColor = surfaceColor,
@@ -720,6 +733,16 @@ class _RenderPopupMorph extends RenderProxyBox {
       return;
     }
     _sourceColor = value;
+    markNeedsPaint();
+  }
+
+  BorderRadius? _sourceCorners;
+
+  set sourceCorners(BorderRadius? value) {
+    if (value == _sourceCorners) {
+      return;
+    }
+    _sourceCorners = value;
     markNeedsPaint();
   }
 
@@ -1220,12 +1243,43 @@ class _RenderPopupMorph extends RenderProxyBox {
         (opening == null ? _smooth(time / 0.05) : 1);
     final glass = _glass;
     final depth = gooPairDepth(platter, radius, droplet, blend);
-    final inSource =
-        gooPairDepth(droplet, droplet.shortestSide / 2, platter, blend) >= 0;
+    final pillRadius = droplet.shortestSide / 2;
+    final inSourceDepth = gooPairDepth(droplet, pillRadius, platter, blend);
+    final inSource = inSourceDepth >= 0;
+    BorderRadius? dropletCorners;
+    if (inSource) {
+      final pillCorners = BorderRadius.circular(pillRadius);
+      final rawCorners = _sourceCorners;
+      if (rawCorners == null) {
+        dropletCorners = pillCorners;
+      } else {
+        final limit = Radius.circular(pillRadius);
+        final target = BorderRadius.only(
+          topLeft: rawCorners.topLeft.clamp(maximum: limit),
+          topRight: rawCorners.topRight.clamp(maximum: limit),
+          bottomLeft: rawCorners.bottomLeft.clamp(maximum: limit),
+          bottomRight: rawCorners.bottomRight.clamp(maximum: limit),
+        );
+        final restDepth = gooPairDepth(droplet, pillRadius, platter, 0);
+        final depthShare = (inSourceDepth / math.max(restDepth, 1e-3)).clamp(
+          0.0,
+          1.0,
+        );
+        final timeShare = ((time / _dismissSeconds - 0.72) / 0.26).clamp(
+          0.0,
+          1.0,
+        );
+        dropletCorners = BorderRadius.lerp(
+          pillCorners,
+          target,
+          _smooth(depthShare * timeShare),
+        )!;
+      }
+    }
     final outline = depth >= 0
         ? AppShape.all(radius).getOuterPath(platter)
         : inSource
-        ? AppShape.full.getOuterPath(droplet)
+        ? AppShape.of(dropletCorners!).getOuterPath(droplet)
         : gooPairOutline(
             platter,
             radius,
@@ -1241,7 +1295,7 @@ class _RenderPopupMorph extends RenderProxyBox {
     final paneShape = depth >= 0
         ? LiquidGlassCorners.circular(radius)
         : inSource
-        ? LiquidGlassCorners.circular(droplet.shortestSide / 2)
+        ? LiquidGlassCorners(dropletCorners!)
         : LiquidGlassGoo(
             outline.shift(-shape.topLeft),
             [platter.shift(-shape.topLeft), droplet.shift(-shape.topLeft)],
@@ -1435,12 +1489,19 @@ class _RenderPopupMorph extends RenderProxyBox {
 class _PopupAnchorTracker extends StatefulWidget {
   const _PopupAnchorTracker({
     required this.anchorOf,
+    required this.cornersOf,
     required this.builder,
     required this.child,
   });
 
   final PopupAnchorResolver anchorOf;
-  final Widget Function(Rect anchor, EdgeInsets safeInsets, Widget child)
+  final BorderRadius? Function()? cornersOf;
+  final Widget Function(
+    Rect anchor,
+    BorderRadius? sourceCorners,
+    EdgeInsets safeInsets,
+    Widget child,
+  )
   builder;
   final Widget child;
 
@@ -1450,6 +1511,7 @@ class _PopupAnchorTracker extends StatefulWidget {
 
 class _PopupAnchorTrackerState extends State<_PopupAnchorTracker> {
   Rect? _anchor;
+  BorderRadius? _corners;
   bool _syncScheduled = false;
 
   @override
@@ -1471,11 +1533,13 @@ class _PopupAnchorTrackerState extends State<_PopupAnchorTracker> {
       // Observe existing frames; this does not request an idle frame itself.
       _scheduleSync();
       final anchor = widget.anchorOf();
-      if (anchor == null || anchor == _anchor) {
+      final corners = widget.cornersOf?.call();
+      if ((anchor == null || anchor == _anchor) && corners == _corners) {
         return;
       }
       setState(() {
-        _anchor = anchor;
+        if (anchor != null) _anchor = anchor;
+        _corners = corners;
       });
     });
   }
@@ -1490,6 +1554,7 @@ class _PopupAnchorTrackerState extends State<_PopupAnchorTracker> {
     // covers, so the sum keeps clear of the taller of the two.
     return widget.builder(
       anchor,
+      _corners,
       mediaQuery.padding + mediaQuery.viewInsets,
       widget.child,
     );
@@ -1739,6 +1804,50 @@ class _PopupAnchorState extends State<PopupAnchor> {
     return SurfaceLevel.floatingOf(colorScheme).colorOf(colorScheme);
   }
 
+  BorderRadius? _borderRadiusOf(ShapeBorder? shape, TextDirection direction) =>
+      switch (shape) {
+        RoundedSuperellipseBorder(:final borderRadius) => borderRadius.resolve(
+          direction,
+        ),
+        RoundedRectangleBorder(:final borderRadius) => borderRadius.resolve(
+          direction,
+        ),
+        _ => null,
+      };
+
+  BorderRadius? _sourceCorners() {
+    if (!mounted || widget.bare) return null;
+    final direction = Directionality.maybeOf(context) ?? TextDirection.ltr;
+    BorderRadius? glassCorners;
+    var foundGlass = false;
+    BorderRadius? shapeCorners;
+    void visit(Element element) {
+      if (foundGlass) return;
+      final render = element.findRenderObject();
+      if (element.widget case final LiquidGlass glass
+          when render is RenderBox &&
+              render.attached &&
+              render.hasSize &&
+              !render.size.isEmpty) {
+        foundGlass = true;
+        glassCorners = glass.borderRadius;
+        return;
+      }
+      if (shapeCorners == null) {
+        switch (element.widget) {
+          case final CardSurface surface:
+            shapeCorners = _borderRadiusOf(surface.shape, direction);
+          case final PressRegion region:
+            shapeCorners = _borderRadiusOf(region.shape, direction);
+        }
+      }
+      element.visitChildren(visit);
+    }
+
+    context.visitChildElements(visit);
+    return foundGlass ? glassCorners : shapeCorners;
+  }
+
   void _captureSource(
     AnchoredPopupRoute<void> route,
     ValueNotifier<ui.Image?> snapshot,
@@ -1862,6 +1971,7 @@ class _PopupAnchorState extends State<PopupAnchor> {
       barrierLabel: UiLocalizations.of(context).close,
       builder: (context) => widget.popupBuilder(context),
       anchorOf: _sourceRect,
+      sourceCornersOf: _sourceCorners,
       placement: widget.placement,
       elevated: ElevatedSurfaceTheme.isIn(context),
       sourceColor: widget.bare ? Colors.transparent : _sourceColor(),
