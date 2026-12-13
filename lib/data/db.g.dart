@@ -6850,6 +6850,560 @@ class ProxifierRulesCompanion extends UpdateCompanion<ProxifierRule> {
   }
 }
 
+class $TrafficUsageHoursTable extends TrafficUsageHours
+    with TableInfo<$TrafficUsageHoursTable, TrafficUsageHour> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $TrafficUsageHoursTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _dayMeta = const VerificationMeta('day');
+  @override
+  late final GeneratedColumn<String> day = GeneratedColumn<String>(
+    'day',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _hourMeta = const VerificationMeta('hour');
+  @override
+  late final GeneratedColumn<int> hour = GeneratedColumn<int>(
+    'hour',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _uploadMeta = const VerificationMeta('upload');
+  @override
+  late final GeneratedColumn<int> upload = GeneratedColumn<int>(
+    'upload',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _downloadMeta = const VerificationMeta(
+    'download',
+  );
+  @override
+  late final GeneratedColumn<int> download = GeneratedColumn<int>(
+    'download',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [day, hour, upload, download];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'traffic_usage_hours';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<TrafficUsageHour> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('day')) {
+      context.handle(
+        _dayMeta,
+        day.isAcceptableOrUnknown(data['day']!, _dayMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_dayMeta);
+    }
+    if (data.containsKey('hour')) {
+      context.handle(
+        _hourMeta,
+        hour.isAcceptableOrUnknown(data['hour']!, _hourMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_hourMeta);
+    }
+    if (data.containsKey('upload')) {
+      context.handle(
+        _uploadMeta,
+        upload.isAcceptableOrUnknown(data['upload']!, _uploadMeta),
+      );
+    }
+    if (data.containsKey('download')) {
+      context.handle(
+        _downloadMeta,
+        download.isAcceptableOrUnknown(data['download']!, _downloadMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {day, hour};
+  @override
+  TrafficUsageHour map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return TrafficUsageHour(
+      day: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}day'],
+      )!,
+      hour: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}hour'],
+      )!,
+      upload: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}upload'],
+      )!,
+      download: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}download'],
+      )!,
+    );
+  }
+
+  @override
+  $TrafficUsageHoursTable createAlias(String alias) {
+    return $TrafficUsageHoursTable(attachedDatabase, alias);
+  }
+}
+
+class TrafficUsageHour extends DataClass
+    implements Insertable<TrafficUsageHour> {
+  final String day;
+  final int hour;
+  final int upload;
+  final int download;
+  const TrafficUsageHour({
+    required this.day,
+    required this.hour,
+    required this.upload,
+    required this.download,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['day'] = Variable<String>(day);
+    map['hour'] = Variable<int>(hour);
+    map['upload'] = Variable<int>(upload);
+    map['download'] = Variable<int>(download);
+    return map;
+  }
+
+  TrafficUsageHoursCompanion toCompanion(bool nullToAbsent) {
+    return TrafficUsageHoursCompanion(
+      day: Value(day),
+      hour: Value(hour),
+      upload: Value(upload),
+      download: Value(download),
+    );
+  }
+
+  factory TrafficUsageHour.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return TrafficUsageHour(
+      day: serializer.fromJson<String>(json['day']),
+      hour: serializer.fromJson<int>(json['hour']),
+      upload: serializer.fromJson<int>(json['upload']),
+      download: serializer.fromJson<int>(json['download']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'day': serializer.toJson<String>(day),
+      'hour': serializer.toJson<int>(hour),
+      'upload': serializer.toJson<int>(upload),
+      'download': serializer.toJson<int>(download),
+    };
+  }
+
+  TrafficUsageHour copyWith({
+    String? day,
+    int? hour,
+    int? upload,
+    int? download,
+  }) => TrafficUsageHour(
+    day: day ?? this.day,
+    hour: hour ?? this.hour,
+    upload: upload ?? this.upload,
+    download: download ?? this.download,
+  );
+  TrafficUsageHour copyWithCompanion(TrafficUsageHoursCompanion data) {
+    return TrafficUsageHour(
+      day: data.day.present ? data.day.value : this.day,
+      hour: data.hour.present ? data.hour.value : this.hour,
+      upload: data.upload.present ? data.upload.value : this.upload,
+      download: data.download.present ? data.download.value : this.download,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('TrafficUsageHour(')
+          ..write('day: $day, ')
+          ..write('hour: $hour, ')
+          ..write('upload: $upload, ')
+          ..write('download: $download')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(day, hour, upload, download);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is TrafficUsageHour &&
+          other.day == this.day &&
+          other.hour == this.hour &&
+          other.upload == this.upload &&
+          other.download == this.download);
+}
+
+class TrafficUsageHoursCompanion extends UpdateCompanion<TrafficUsageHour> {
+  final Value<String> day;
+  final Value<int> hour;
+  final Value<int> upload;
+  final Value<int> download;
+  final Value<int> rowid;
+  const TrafficUsageHoursCompanion({
+    this.day = const Value.absent(),
+    this.hour = const Value.absent(),
+    this.upload = const Value.absent(),
+    this.download = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  TrafficUsageHoursCompanion.insert({
+    required String day,
+    required int hour,
+    this.upload = const Value.absent(),
+    this.download = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : day = Value(day),
+       hour = Value(hour);
+  static Insertable<TrafficUsageHour> custom({
+    Expression<String>? day,
+    Expression<int>? hour,
+    Expression<int>? upload,
+    Expression<int>? download,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (day != null) 'day': day,
+      if (hour != null) 'hour': hour,
+      if (upload != null) 'upload': upload,
+      if (download != null) 'download': download,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  TrafficUsageHoursCompanion copyWith({
+    Value<String>? day,
+    Value<int>? hour,
+    Value<int>? upload,
+    Value<int>? download,
+    Value<int>? rowid,
+  }) {
+    return TrafficUsageHoursCompanion(
+      day: day ?? this.day,
+      hour: hour ?? this.hour,
+      upload: upload ?? this.upload,
+      download: download ?? this.download,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (day.present) {
+      map['day'] = Variable<String>(day.value);
+    }
+    if (hour.present) {
+      map['hour'] = Variable<int>(hour.value);
+    }
+    if (upload.present) {
+      map['upload'] = Variable<int>(upload.value);
+    }
+    if (download.present) {
+      map['download'] = Variable<int>(download.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('TrafficUsageHoursCompanion(')
+          ..write('day: $day, ')
+          ..write('hour: $hour, ')
+          ..write('upload: $upload, ')
+          ..write('download: $download, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $TrafficUsageStateTable extends TrafficUsageState
+    with TableInfo<$TrafficUsageStateTable, TrafficUsageStateData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $TrafficUsageStateTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(1),
+  );
+  static const VerificationMeta _uploadMeta = const VerificationMeta('upload');
+  @override
+  late final GeneratedColumn<int> upload = GeneratedColumn<int>(
+    'upload',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _downloadMeta = const VerificationMeta(
+    'download',
+  );
+  @override
+  late final GeneratedColumn<int> download = GeneratedColumn<int>(
+    'download',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [id, upload, download];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'traffic_usage_state';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<TrafficUsageStateData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('upload')) {
+      context.handle(
+        _uploadMeta,
+        upload.isAcceptableOrUnknown(data['upload']!, _uploadMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_uploadMeta);
+    }
+    if (data.containsKey('download')) {
+      context.handle(
+        _downloadMeta,
+        download.isAcceptableOrUnknown(data['download']!, _downloadMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_downloadMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  TrafficUsageStateData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return TrafficUsageStateData(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      upload: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}upload'],
+      )!,
+      download: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}download'],
+      )!,
+    );
+  }
+
+  @override
+  $TrafficUsageStateTable createAlias(String alias) {
+    return $TrafficUsageStateTable(attachedDatabase, alias);
+  }
+}
+
+class TrafficUsageStateData extends DataClass
+    implements Insertable<TrafficUsageStateData> {
+  final int id;
+  final int upload;
+  final int download;
+  const TrafficUsageStateData({
+    required this.id,
+    required this.upload,
+    required this.download,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['upload'] = Variable<int>(upload);
+    map['download'] = Variable<int>(download);
+    return map;
+  }
+
+  TrafficUsageStateCompanion toCompanion(bool nullToAbsent) {
+    return TrafficUsageStateCompanion(
+      id: Value(id),
+      upload: Value(upload),
+      download: Value(download),
+    );
+  }
+
+  factory TrafficUsageStateData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return TrafficUsageStateData(
+      id: serializer.fromJson<int>(json['id']),
+      upload: serializer.fromJson<int>(json['upload']),
+      download: serializer.fromJson<int>(json['download']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'upload': serializer.toJson<int>(upload),
+      'download': serializer.toJson<int>(download),
+    };
+  }
+
+  TrafficUsageStateData copyWith({int? id, int? upload, int? download}) =>
+      TrafficUsageStateData(
+        id: id ?? this.id,
+        upload: upload ?? this.upload,
+        download: download ?? this.download,
+      );
+  TrafficUsageStateData copyWithCompanion(TrafficUsageStateCompanion data) {
+    return TrafficUsageStateData(
+      id: data.id.present ? data.id.value : this.id,
+      upload: data.upload.present ? data.upload.value : this.upload,
+      download: data.download.present ? data.download.value : this.download,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('TrafficUsageStateData(')
+          ..write('id: $id, ')
+          ..write('upload: $upload, ')
+          ..write('download: $download')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, upload, download);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is TrafficUsageStateData &&
+          other.id == this.id &&
+          other.upload == this.upload &&
+          other.download == this.download);
+}
+
+class TrafficUsageStateCompanion
+    extends UpdateCompanion<TrafficUsageStateData> {
+  final Value<int> id;
+  final Value<int> upload;
+  final Value<int> download;
+  const TrafficUsageStateCompanion({
+    this.id = const Value.absent(),
+    this.upload = const Value.absent(),
+    this.download = const Value.absent(),
+  });
+  TrafficUsageStateCompanion.insert({
+    this.id = const Value.absent(),
+    required int upload,
+    required int download,
+  }) : upload = Value(upload),
+       download = Value(download);
+  static Insertable<TrafficUsageStateData> custom({
+    Expression<int>? id,
+    Expression<int>? upload,
+    Expression<int>? download,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (upload != null) 'upload': upload,
+      if (download != null) 'download': download,
+    });
+  }
+
+  TrafficUsageStateCompanion copyWith({
+    Value<int>? id,
+    Value<int>? upload,
+    Value<int>? download,
+  }) {
+    return TrafficUsageStateCompanion(
+      id: id ?? this.id,
+      upload: upload ?? this.upload,
+      download: download ?? this.download,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (upload.present) {
+      map['upload'] = Variable<int>(upload.value);
+    }
+    if (download.present) {
+      map['download'] = Variable<int>(download.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('TrafficUsageStateCompanion(')
+          ..write('id: $id, ')
+          ..write('upload: $upload, ')
+          ..write('download: $download')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDb extends GeneratedDatabase {
   _$AppDb(QueryExecutor e) : super(e);
   $AppDbManager get managers => $AppDbManager(this);
@@ -6865,6 +7419,10 @@ abstract class _$AppDb extends GeneratedDatabase {
   late final $AppliedConfigsTable appliedConfigs = $AppliedConfigsTable(this);
   late final $LibraryPicksTable libraryPicks = $LibraryPicksTable(this);
   late final $ProxifierRulesTable proxifierRules = $ProxifierRulesTable(this);
+  late final $TrafficUsageHoursTable trafficUsageHours =
+      $TrafficUsageHoursTable(this);
+  late final $TrafficUsageStateTable trafficUsageState =
+      $TrafficUsageStateTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -6882,6 +7440,8 @@ abstract class _$AppDb extends GeneratedDatabase {
     appliedConfigs,
     libraryPicks,
     proxifierRules,
+    trafficUsageHours,
+    trafficUsageState,
   ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules([
@@ -12790,6 +13350,377 @@ typedef $$ProxifierRulesTableProcessedTableManager =
       ProxifierRule,
       PrefetchHooks Function({bool targetProfileId})
     >;
+typedef $$TrafficUsageHoursTableCreateCompanionBuilder =
+    TrafficUsageHoursCompanion Function({
+      required String day,
+      required int hour,
+      Value<int> upload,
+      Value<int> download,
+      Value<int> rowid,
+    });
+typedef $$TrafficUsageHoursTableUpdateCompanionBuilder =
+    TrafficUsageHoursCompanion Function({
+      Value<String> day,
+      Value<int> hour,
+      Value<int> upload,
+      Value<int> download,
+      Value<int> rowid,
+    });
+
+class $$TrafficUsageHoursTableFilterComposer
+    extends Composer<_$AppDb, $TrafficUsageHoursTable> {
+  $$TrafficUsageHoursTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get day => $composableBuilder(
+    column: $table.day,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get hour => $composableBuilder(
+    column: $table.hour,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get upload => $composableBuilder(
+    column: $table.upload,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get download => $composableBuilder(
+    column: $table.download,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$TrafficUsageHoursTableOrderingComposer
+    extends Composer<_$AppDb, $TrafficUsageHoursTable> {
+  $$TrafficUsageHoursTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get day => $composableBuilder(
+    column: $table.day,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get hour => $composableBuilder(
+    column: $table.hour,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get upload => $composableBuilder(
+    column: $table.upload,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get download => $composableBuilder(
+    column: $table.download,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$TrafficUsageHoursTableAnnotationComposer
+    extends Composer<_$AppDb, $TrafficUsageHoursTable> {
+  $$TrafficUsageHoursTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get day =>
+      $composableBuilder(column: $table.day, builder: (column) => column);
+
+  GeneratedColumn<int> get hour =>
+      $composableBuilder(column: $table.hour, builder: (column) => column);
+
+  GeneratedColumn<int> get upload =>
+      $composableBuilder(column: $table.upload, builder: (column) => column);
+
+  GeneratedColumn<int> get download =>
+      $composableBuilder(column: $table.download, builder: (column) => column);
+}
+
+class $$TrafficUsageHoursTableTableManager
+    extends
+        RootTableManager<
+          _$AppDb,
+          $TrafficUsageHoursTable,
+          TrafficUsageHour,
+          $$TrafficUsageHoursTableFilterComposer,
+          $$TrafficUsageHoursTableOrderingComposer,
+          $$TrafficUsageHoursTableAnnotationComposer,
+          $$TrafficUsageHoursTableCreateCompanionBuilder,
+          $$TrafficUsageHoursTableUpdateCompanionBuilder,
+          (
+            TrafficUsageHour,
+            BaseReferences<_$AppDb, $TrafficUsageHoursTable, TrafficUsageHour>,
+          ),
+          TrafficUsageHour,
+          PrefetchHooks Function()
+        > {
+  $$TrafficUsageHoursTableTableManager(
+    _$AppDb db,
+    $TrafficUsageHoursTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$TrafficUsageHoursTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$TrafficUsageHoursTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$TrafficUsageHoursTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> day = const Value.absent(),
+                Value<int> hour = const Value.absent(),
+                Value<int> upload = const Value.absent(),
+                Value<int> download = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => TrafficUsageHoursCompanion(
+                day: day,
+                hour: hour,
+                upload: upload,
+                download: download,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String day,
+                required int hour,
+                Value<int> upload = const Value.absent(),
+                Value<int> download = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => TrafficUsageHoursCompanion.insert(
+                day: day,
+                hour: hour,
+                upload: upload,
+                download: download,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$TrafficUsageHoursTable, TrafficUsageHour>(table),
+                  BaseReferences<
+                    _$AppDb,
+                    $TrafficUsageHoursTable,
+                    TrafficUsageHour
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$TrafficUsageHoursTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDb,
+      $TrafficUsageHoursTable,
+      TrafficUsageHour,
+      $$TrafficUsageHoursTableFilterComposer,
+      $$TrafficUsageHoursTableOrderingComposer,
+      $$TrafficUsageHoursTableAnnotationComposer,
+      $$TrafficUsageHoursTableCreateCompanionBuilder,
+      $$TrafficUsageHoursTableUpdateCompanionBuilder,
+      (
+        TrafficUsageHour,
+        BaseReferences<_$AppDb, $TrafficUsageHoursTable, TrafficUsageHour>,
+      ),
+      TrafficUsageHour,
+      PrefetchHooks Function()
+    >;
+typedef $$TrafficUsageStateTableCreateCompanionBuilder =
+    TrafficUsageStateCompanion Function({
+      Value<int> id,
+      required int upload,
+      required int download,
+    });
+typedef $$TrafficUsageStateTableUpdateCompanionBuilder =
+    TrafficUsageStateCompanion Function({
+      Value<int> id,
+      Value<int> upload,
+      Value<int> download,
+    });
+
+class $$TrafficUsageStateTableFilterComposer
+    extends Composer<_$AppDb, $TrafficUsageStateTable> {
+  $$TrafficUsageStateTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get upload => $composableBuilder(
+    column: $table.upload,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get download => $composableBuilder(
+    column: $table.download,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$TrafficUsageStateTableOrderingComposer
+    extends Composer<_$AppDb, $TrafficUsageStateTable> {
+  $$TrafficUsageStateTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get upload => $composableBuilder(
+    column: $table.upload,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get download => $composableBuilder(
+    column: $table.download,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$TrafficUsageStateTableAnnotationComposer
+    extends Composer<_$AppDb, $TrafficUsageStateTable> {
+  $$TrafficUsageStateTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<int> get upload =>
+      $composableBuilder(column: $table.upload, builder: (column) => column);
+
+  GeneratedColumn<int> get download =>
+      $composableBuilder(column: $table.download, builder: (column) => column);
+}
+
+class $$TrafficUsageStateTableTableManager
+    extends
+        RootTableManager<
+          _$AppDb,
+          $TrafficUsageStateTable,
+          TrafficUsageStateData,
+          $$TrafficUsageStateTableFilterComposer,
+          $$TrafficUsageStateTableOrderingComposer,
+          $$TrafficUsageStateTableAnnotationComposer,
+          $$TrafficUsageStateTableCreateCompanionBuilder,
+          $$TrafficUsageStateTableUpdateCompanionBuilder,
+          (
+            TrafficUsageStateData,
+            BaseReferences<
+              _$AppDb,
+              $TrafficUsageStateTable,
+              TrafficUsageStateData
+            >,
+          ),
+          TrafficUsageStateData,
+          PrefetchHooks Function()
+        > {
+  $$TrafficUsageStateTableTableManager(
+    _$AppDb db,
+    $TrafficUsageStateTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$TrafficUsageStateTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$TrafficUsageStateTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$TrafficUsageStateTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<int> upload = const Value.absent(),
+                Value<int> download = const Value.absent(),
+              }) => TrafficUsageStateCompanion(
+                id: id,
+                upload: upload,
+                download: download,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required int upload,
+                required int download,
+              }) => TrafficUsageStateCompanion.insert(
+                id: id,
+                upload: upload,
+                download: download,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$TrafficUsageStateTable, TrafficUsageStateData>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$AppDb,
+                    $TrafficUsageStateTable,
+                    TrafficUsageStateData
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$TrafficUsageStateTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDb,
+      $TrafficUsageStateTable,
+      TrafficUsageStateData,
+      $$TrafficUsageStateTableFilterComposer,
+      $$TrafficUsageStateTableOrderingComposer,
+      $$TrafficUsageStateTableAnnotationComposer,
+      $$TrafficUsageStateTableCreateCompanionBuilder,
+      $$TrafficUsageStateTableUpdateCompanionBuilder,
+      (
+        TrafficUsageStateData,
+        BaseReferences<_$AppDb, $TrafficUsageStateTable, TrafficUsageStateData>,
+      ),
+      TrafficUsageStateData,
+      PrefetchHooks Function()
+    >;
 
 class $AppDbManager {
   final _$AppDb _db;
@@ -12818,4 +13749,8 @@ class $AppDbManager {
       $$LibraryPicksTableTableManager(_db, _db.libraryPicks);
   $$ProxifierRulesTableTableManager get proxifierRules =>
       $$ProxifierRulesTableTableManager(_db, _db.proxifierRules);
+  $$TrafficUsageHoursTableTableManager get trafficUsageHours =>
+      $$TrafficUsageHoursTableTableManager(_db, _db.trafficUsageHours);
+  $$TrafficUsageStateTableTableManager get trafficUsageState =>
+      $$TrafficUsageStateTableTableManager(_db, _db.trafficUsageState);
 }

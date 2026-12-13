@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mimox/app/app_state.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/app/settings.dart';
+import 'package:mimox/app/traffic_usage.dart';
+import 'package:mimox/ui/capsule/popup.dart' as capsule_ui;
 import 'package:mimox/core_bridge/core_controller.dart';
 import 'package:mimox/core_bridge/mihomo_api.dart';
 import 'package:mimox/data/db.dart';
@@ -58,6 +60,8 @@ class _EarthState extends ChangeNotifier implements AppState {
   @override
   final trafficStatsRevision = ValueNotifier<int>(0);
   @override
+  final trafficUsage = TrafficUsageHistory.memory();
+  @override
   NetStats get stats => NetStats.zero;
   @override
   List<Traffic> get trafficHistory => const [];
@@ -94,11 +98,11 @@ class _EarthState extends ChangeNotifier implements AppState {
 }
 
 class _PopupObserver extends NavigatorObserver {
-  prism.AnchoredPopupRoute<dynamic>? popup;
+  capsule_ui.AnchoredPopupRoute<dynamic>? popup;
 
   @override
   void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
-    if (route is prism.AnchoredPopupRoute<dynamic>) popup = route;
+    if (route is capsule_ui.AnchoredPopupRoute<dynamic>) popup = route;
   }
 }
 
@@ -280,7 +284,7 @@ void main() {
     expect(
       find.ancestor(
         of: find.byType(CustomScrollView),
-        matching: find.byType(prism.LiquidGlass),
+        matching: find.byType(capsule_ui.PopupPanelSurface),
       ),
       findsOneWidget,
     );

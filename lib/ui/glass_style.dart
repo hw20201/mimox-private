@@ -78,7 +78,7 @@ prism.LiquidGlassStyle glassMenu(prism.ColorScheme scheme) {
     rimOpacity: 0,
     rimAddedOpacity: 0,
     contrast: dark ? -0.05 : 0.15,
-    blur: 8,
+    blur: 16,
     refraction: 5,
     bevel: 2,
   );

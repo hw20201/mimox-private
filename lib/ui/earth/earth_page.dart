@@ -15,6 +15,7 @@ import '../../core_bridge/core_controller.dart';
 import '../../domain/geo_region.dart';
 import '../../domain/mmdb.dart';
 import '../../l10n/l10n.dart';
+import '../capsule/popup.dart' as capsule;
 import '../common.dart';
 import '../glass.dart';
 import '../glass_style.dart';
@@ -31,6 +32,7 @@ import '../profile_picker.dart';
 import '../prism_tiles.dart';
 import 'globe.dart';
 import 'ip_test_button.dart';
+import 'traffic_usage_panel.dart';
 
 /// Earth mode home (replaces the old simple mode): the nodes of the default
 /// exit group sit on a globe as landmarks, one per region. Tap a landmark
@@ -646,10 +648,8 @@ class _PowerCluster extends StatelessWidget {
                 children: [
                   SizedBox(
                     height: tileHeight,
-                    child: _GlassReadout(
-                      key: const ValueKey('earth-totals'),
-                      s: s,
-                      total: true,
+                    child: const TrafficUsageButton(
+                      key: ValueKey('earth-totals'),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -665,9 +665,8 @@ class _PowerCluster extends StatelessWidget {
 }
 
 class _GlassReadout extends StatelessWidget {
-  const _GlassReadout({super.key, required this.s, this.total = false});
+  const _GlassReadout({super.key, required this.s});
   final AppState s;
-  final bool total;
 
   @override
   Widget build(BuildContext context) {
@@ -680,35 +679,26 @@ class _GlassReadout extends StatelessWidget {
         children: [
           prism.LiquidGlass(
             style: glassControl(scheme),
-            borderRadius: BorderRadius.circular(total ? 16 : 22),
+            borderRadius: BorderRadius.circular(22),
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (total)
-                  _Metric(
-                    icon: Icons.data_usage_rounded,
-                    label: tr('流量'),
-                    read: () => s.stats.upTotal + s.stats.downTotal,
-                    format: fmtBytes,
-                  )
-                else ...[
-                  _Metric(
-                    icon: Icons.arrow_upward_rounded,
-                    label: tr('上传'),
-                    read: () => s.traffic.up,
-                    format: fmtRate,
-                  ),
-                  const SizedBox(height: 8),
-                  _Metric(
-                    icon: Icons.arrow_downward_rounded,
-                    label: tr('下载'),
-                    read: () => s.traffic.down,
-                    format: fmtRate,
-                  ),
-                ],
+                _Metric(
+                  icon: Icons.arrow_upward_rounded,
+                  label: tr('上传'),
+                  read: () => s.traffic.up,
+                  format: fmtRate,
+                ),
+                const SizedBox(height: 8),
+                _Metric(
+                  icon: Icons.arrow_downward_rounded,
+                  label: tr('下载'),
+                  read: () => s.traffic.down,
+                  format: fmtRate,
+                ),
               ],
             ),
           ),
@@ -976,7 +966,16 @@ class _SidePanel extends StatelessWidget {
                   ),
           ),
           const SizedBox(height: 12),
-          const SizedBox(height: 48, child: IpTestButton()),
+          const SizedBox(
+            height: 56,
+            child: Row(
+              children: [
+                Expanded(child: TrafficUsageButton()),
+                SizedBox(width: 8),
+                Expanded(child: IpTestButton()),
+              ],
+            ),
+          ),
           const SizedBox(height: 20),
           Row(
             children: [
@@ -1053,52 +1052,23 @@ class _SidePanel extends StatelessWidget {
   }
 }
 
-/// The same native platter/resting-glass handoff used by prism's PopupMenu.
-/// The route owns the bending pane during both morph directions.
-class _RegionPopup extends StatefulWidget {
+class _RegionPopup extends StatelessWidget {
   const _RegionPopup({required this.regionId});
   final String regionId;
 
   @override
-  State<_RegionPopup> createState() => _RegionPopupState();
-}
-
-class _RegionPopupState extends State<_RegionPopup> {
-  // Keep the lazy viewport and its scroll offset while its glass hands back
-  // to the native morph platter during dismissal.
-  final _contentKey = GlobalKey();
-
-  @override
-  Widget build(BuildContext context) {
-    final animation = ModalRoute.of(context)!.animation!;
-    return PrismBridge(
-      // Popup routes sit above the page's Material text defaults.
+  Widget build(BuildContext context) => PrismBridge(
+    child: capsule.PopupPanelSurface(
       child: DefaultTextStyle(
         style: Theme.of(context).textTheme.bodyMedium!
             .copyWith(color: Theme.of(context).colorScheme.onSurface),
-        child: Builder(
-          builder: (context) => AnimatedBuilder(
-            animation: animation,
-            builder: (context, child) {
-              if (!animation.isCompleted) return child!;
-              return prism.LiquidGlass(
-                style: glassMenu(prismSchemeOf(context)),
-                borderRadius: BorderRadius.circular(prism.AppCorner.xl),
-                child: child,
-              );
-            },
-            child: KeyedSubtree(
-              key: _contentKey,
-              child: SizedBox(
-                width: 380,
-                child: _RegionSheet(regionId: widget.regionId, popup: true),
-              ),
-            ),
-          ),
+        child: SizedBox(
+          width: 380,
+          child: _RegionSheet(regionId: regionId, popup: true),
         ),
       ),
-    );
-  }
+    ),
+  );
 }
 
 /// Nodes of one region; tap to use it as the exit.
@@ -1443,7 +1413,16 @@ class _MiniHome extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const SizedBox(height: 48, child: IpTestButton()),
+                  const SizedBox(
+                    height: 56,
+                    child: Row(
+                      children: [
+                        Expanded(child: TrafficUsageButton()),
+                        SizedBox(width: 8),
+                        Expanded(child: IpTestButton()),
+                      ],
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   // Speed, one strip.
                   Container(

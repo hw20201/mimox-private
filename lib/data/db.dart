@@ -13,7 +13,8 @@ class Profiles extends Table {
   TextColumn get userAgent => text().nullable()();
   IntColumn get updateIntervalMin => integer().nullable()();
   BoolColumn get autoUpdate => boolean().withDefault(const Constant(true))();
-  BoolColumn get useProxyUpdate => boolean().withDefault(const Constant(false))();
+  BoolColumn get useProxyUpdate =>
+      boolean().withDefault(const Constant(false))();
   IntColumn get lastUpdatedAt => integer().nullable()();
   TextColumn get lastError => text().nullable()();
   TextColumn get sourceFormat => text().nullable()();
@@ -39,7 +40,8 @@ class Profiles extends Table {
 /// source: 'subscription' | 'user' | 'retired_subscription'; engine: 'auto' | 'auto:xray' | 'mihomo' | 'xray'
 class Nodes extends Table {
   IntColumn get id => integer().autoIncrement()();
-  IntColumn get ownerProfile => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get ownerProfile =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   TextColumn get source => text()();
   TextColumn get type => text()();
   TextColumn get upstreamName => text()();
@@ -66,7 +68,8 @@ class Nodes extends Table {
 @DataClassName('GroupRow')
 class Groups extends Table {
   IntColumn get id => integer().autoIncrement()();
-  IntColumn get profileId => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   TextColumn get source => text()();
   TextColumn get name => text()();
   TextColumn get specJson => text()();
@@ -78,7 +81,8 @@ class Groups extends Table {
 /// SPEC §3.4: anchored by group name because subscription groups are replaced on update.
 class GroupAdditions extends Table {
   IntColumn get id => integer().autoIncrement()();
-  IntColumn get profileId => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   TextColumn get groupName => text()();
   TextColumn get member => text()();
   TextColumn get position => text().withDefault(const Constant('tail'))();
@@ -87,7 +91,8 @@ class GroupAdditions extends Table {
 
 /// SPEC §3.6: the app's own record of each group's current choice.
 class Selections extends Table {
-  IntColumn get profileId => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   TextColumn get groupName => text()();
   TextColumn get member => text()();
   BoolColumn get fixed => boolean().withDefault(const Constant(false))();
@@ -99,7 +104,11 @@ class Selections extends Table {
 /// position: 'prepend' | 'base' | 'append'
 class Rules extends Table {
   IntColumn get id => integer().autoIncrement()();
-  IntColumn get profileId => integer().nullable().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId => integer().nullable().references(
+    Profiles,
+    #id,
+    onDelete: KeyAction.cascade,
+  )();
   TextColumn get source => text()();
   TextColumn get position => text()();
   IntColumn get sortOrder => integer()();
@@ -110,7 +119,11 @@ class Rules extends Table {
 /// kind: 'rule' | 'proxy'
 class Providers extends Table {
   IntColumn get id => integer().autoIncrement()();
-  IntColumn get profileId => integer().nullable().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId => integer().nullable().references(
+    Profiles,
+    #id,
+    onDelete: KeyAction.cascade,
+  )();
   TextColumn get kind => text()();
   TextColumn get name => text()();
   TextColumn get specJson => text()();
@@ -123,7 +136,11 @@ class Overrides extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get name => text()();
   TextColumn get scope => text()();
-  IntColumn get profileId => integer().nullable().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId => integer().nullable().references(
+    Profiles,
+    #id,
+    onDelete: KeyAction.cascade,
+  )();
   TextColumn get kind => text()();
   TextColumn get content => text()();
   BoolColumn get enabled => boolean().withDefault(const Constant(true))();
@@ -133,9 +150,11 @@ class Overrides extends Table {
 /// SPEC §3.8.2 (used from M2)
 class BorrowGroupMap extends Table {
   @ReferenceName('borrowerMaps')
-  IntColumn get profileId => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   @ReferenceName('lenderMaps')
-  IntColumn get sourceProfileId => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get sourceProfileId =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   TextColumn get groupName => text()();
   TextColumn get mode => text()();
   TextColumn get memberIdsJson => text().nullable()();
@@ -148,7 +167,8 @@ class BorrowGroupMap extends Table {
 /// docs/M3.2.md R7: subscription nodes the user picked into the node library.
 /// A reference, not a copy: the node keeps following its subscription.
 class LibraryPicks extends Table {
-  IntColumn get nodeId => integer().references(Nodes, #id, onDelete: KeyAction.cascade)();
+  IntColumn get nodeId =>
+      integer().references(Nodes, #id, onDelete: KeyAction.cascade)();
   IntColumn get sortOrder => integer().withDefault(const Constant(0))();
 
   @override
@@ -158,7 +178,8 @@ class LibraryPicks extends Table {
 /// SPEC §3.9: every apply attempt; one row per profile is 'last_good'.
 class AppliedConfigs extends Table {
   IntColumn get id => integer().autoIncrement()();
-  IntColumn get profileId => integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
+  IntColumn get profileId =>
+      integer().references(Profiles, #id, onDelete: KeyAction.cascade)();
   IntColumn get createdAt => integer()();
   TextColumn get contentHash => text()();
   TextColumn get relPath => text()();
@@ -180,46 +201,97 @@ class ProxifierRules extends Table {
   TextColumn get action => text()();
   // The forced group belongs to one profile (same-named groups elsewhere
   // are not used without asking, SPEC §6.5.5).
-  IntColumn get targetProfileId => integer().nullable().references(Profiles, #id, onDelete: KeyAction.setNull)();
+  IntColumn get targetProfileId => integer().nullable().references(
+    Profiles,
+    #id,
+    onDelete: KeyAction.setNull,
+  )();
   TextColumn get targetGroup => text().nullable()();
   BoolColumn get enabled => boolean().withDefault(const Constant(true))();
   IntColumn get sortOrder => integer().withDefault(const Constant(0))();
 }
 
-@DriftDatabase(tables: [
-  Profiles, Nodes, Groups, GroupAdditions, Selections, Rules, Providers, Overrides, BorrowGroupMap, AppliedConfigs, LibraryPicks,
-  ProxifierRules,
-])
+/// Local core counter deltas, grouped by the user's local day and hour.
+class TrafficUsageHours extends Table {
+  TextColumn get day => text()();
+  IntColumn get hour => integer()();
+  IntColumn get upload => integer().withDefault(const Constant(0))();
+  IntColumn get download => integer().withDefault(const Constant(0))();
+
+  @override
+  Set<Column> get primaryKey => {day, hour};
+}
+
+/// Device-local baseline for the core's cumulative counters; never exported.
+class TrafficUsageState extends Table {
+  IntColumn get id => integer().withDefault(const Constant(1))();
+  IntColumn get upload => integer()();
+  IntColumn get download => integer()();
+
+  @override
+  Set<Column> get primaryKey => {id};
+}
+
+@DriftDatabase(
+  tables: [
+    Profiles,
+    Nodes,
+    Groups,
+    GroupAdditions,
+    Selections,
+    Rules,
+    Providers,
+    Overrides,
+    BorrowGroupMap,
+    AppliedConfigs,
+    LibraryPicks,
+    ProxifierRules,
+    TrafficUsageHours,
+    TrafficUsageState,
+  ],
+)
 class AppDb extends _$AppDb {
   AppDb(super.e);
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   /// Schema 4 (M3.4): the library runs exactly its picks. Data from before
   /// (an upgrade or an older backup) had every own node in it implicitly.
   Future<void> ownNodesIntoLibrary() async {
-    await customStatement('UPDATE library_picks SET sort_order = sort_order + 1000000');
-    await customStatement('INSERT OR IGNORE INTO library_picks (node_id, sort_order) '
-        'SELECT n.id, n.sort_order FROM nodes n JOIN profiles p ON p.id = n.owner_profile '
-        "WHERE p.kind = 'library' AND n.mihomo_spec IS NOT NULL");
+    await customStatement(
+      'UPDATE library_picks SET sort_order = sort_order + 1000000',
+    );
+    await customStatement(
+      'INSERT OR IGNORE INTO library_picks (node_id, sort_order) '
+      'SELECT n.id, n.sort_order FROM nodes n JOIN profiles p ON p.id = n.owner_profile '
+      "WHERE p.kind = 'library' AND n.mihomo_spec IS NOT NULL",
+    );
   }
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onCreate: (m) => m.createAll(),
-        onUpgrade: (m, from, to) async {
-          if (from < 2) await m.createTable(libraryPicks);
-          if (from < 3) await m.addColumn(profiles, profiles.soloNode);
-          // M3.4: the library is exactly its picks; own nodes that were
-          // implicitly in it become picks, ahead of the subscription picks.
-          if (from < 4) await ownNodesIntoLibrary();
-          // F-PRX-12: nodes nobody pinned to mihomo get the auto engine.
-          if (from < 5) await customStatement("UPDATE nodes SET engine = 'auto' WHERE engine = 'mihomo'");
-          if (from < 6) await m.createTable(proxifierRules);
-        },
-        beforeOpen: (details) async {
-          await customStatement('PRAGMA foreign_keys = ON');
-        },
-      );
+    onCreate: (m) => m.createAll(),
+    onUpgrade: (m, from, to) async {
+      if (from < 2) await m.createTable(libraryPicks);
+      if (from < 3) await m.addColumn(profiles, profiles.soloNode);
+      // M3.4: the library is exactly its picks; own nodes that were
+      // implicitly in it become picks, ahead of the subscription picks.
+      if (from < 4) await ownNodesIntoLibrary();
+      // F-PRX-12: nodes nobody pinned to mihomo get the auto engine.
+      if (from < 5) {
+        await customStatement(
+          "UPDATE nodes SET engine = 'auto' WHERE engine = 'mihomo'",
+        );
+      }
+      if (from < 6) await m.createTable(proxifierRules);
+      if (from < 7) {
+        await m.createTable(trafficUsageHours);
+        await m.createTable(trafficUsageState);
+      }
+    },
+    beforeOpen: (details) async {
+      await customStatement('PRAGMA foreign_keys = ON');
+    },
+  );
 }

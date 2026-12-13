@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show sha256;
-import 'package:drift/drift.dart' show BooleanExpressionOperators, OrderingTerm, Value;
+import 'package:drift/drift.dart'
+    show BooleanExpressionOperators, OrderingTerm, Value;
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:flutter/foundation.dart' show compute;
 import 'package:material_ui/material_ui.dart';
@@ -42,26 +43,49 @@ import 'config_applier.dart';
 import 'geodata.dart';
 import 'rule_prefetch.dart';
 import 'settings.dart';
+import 'traffic_usage.dart';
 import 'timing.dart';
 import '../l10n/l10n.dart';
 
 /// App-wide state, exposed to the UI through Riverpod (`appStateProvider`).
 class AppState extends ChangeNotifier {
-  AppState._(this.db, this.repo, this.core, this.applier, this.settings, this.dataDir);
+  AppState._(
+    this.db,
+    this.repo,
+    this.core,
+    this.applier,
+    this.settings,
+    this.dataDir,
+  );
 
   static Future<AppState> open() async {
     // --demo (app/demo.dart): a temporary folder and an in-memory database,
     // never the user's own.
     final (dir, prefs) = await (
-      demoMode ? Directory.systemTemp.createTemp('mimox-demo') : getApplicationSupportDirectory(),
+      demoMode
+          ? Directory.systemTemp.createTemp('mimox-demo')
+          : getApplicationSupportDirectory(),
       SharedPreferences.getInstance(),
     ).wait;
-    final db = AppDb(demoMode ? NativeDatabase.memory() : driftDatabase(name: 'mimox'));
+    final db = AppDb(
+      demoMode ? NativeDatabase.memory() : driftDatabase(name: 'mimox'),
+    );
     final core = CoreController.create();
     late final AppState s;
-    final repo = ProfileRepo(db, dir, validator: (yaml) => s.validateConfig(yaml));
+    final repo = ProfileRepo(
+      db,
+      dir,
+      validator: (yaml) => s.validateConfig(yaml),
+    );
     final settings = AppSettings(prefs);
-    s = AppState._(db, repo, core, ConfigApplier(repo, core, dir), settings, dir);
+    s = AppState._(
+      db,
+      repo,
+      core,
+      ConfigApplier(repo, core, dir),
+      settings,
+      dir,
+    );
     await s._init();
     return s;
   }
@@ -75,9 +99,20 @@ class AppState extends ChangeNotifier {
     Future<void> Function()? geodataInitializer,
   }) async {
     late final AppState s;
-    final repo = ProfileRepo(db, dataDir, validator: (yaml) => s.validateConfig(yaml));
+    final repo = ProfileRepo(
+      db,
+      dataDir,
+      validator: (yaml) => s.validateConfig(yaml),
+    );
     final settings = AppSettings(prefs);
-    s = AppState._(db, repo, core, ConfigApplier(repo, core, dataDir), settings, dataDir);
+    s = AppState._(
+      db,
+      repo,
+      core,
+      ConfigApplier(repo, core, dataDir),
+      settings,
+      dataDir,
+    );
     // Tests opt in to GeoData IO explicitly instead of copying bundled assets.
     s._geodataInitializer = geodataInitializer ?? () async {};
     await s._init(checkUpdateNotice: false);
@@ -90,6 +125,24 @@ class AppState extends ChangeNotifier {
   final ConfigApplier applier;
   final AppSettings settings;
   final Directory dataDir;
+  late final TrafficUsageHistory trafficUsage = TrafficUsageHistory(db);
+  late final File? _usageJournal = core is AndroidCore && !demoMode
+      ? File('${dataDir.path}/run/usage-v1')
+      : null;
+
+  Future<void> _collectUsage({bool requiredSample = false}) async {
+    final journal = _usageJournal;
+    if (_disposed || journal == null) return;
+    final before = trafficUsage.revision;
+    try {
+      await trafficUsage.syncJournal(journal, requiredSample: requiredSample);
+    } on Object catch (error) {
+      debugPrint('Traffic history sync deferred (${error.runtimeType})');
+    }
+    if (!_disposed && before != trafficUsage.revision) {
+      trafficStatsRevision.value++;
+    }
+  }
 
   Future<void> Function()? _geodataInitializer;
   Future<void>? _geodataReady;
@@ -155,7 +208,8 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   Future<bool> Function()? onLightweightExit;
   @visibleForTesting
-  bool get liveStreamsActive => _trafficSub != null || _logSub != null || _statsTimer != null;
+  bool get liveStreamsActive =>
+      _trafficSub != null || _logSub != null || _statsTimer != null;
 
   /// Recent core log lines (ring buffer, max 500) for F-SET-10 diagnostics.
   final recentLogs = <LogLine>[];
@@ -180,9 +234,13 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _init({bool checkUpdateNotice = true}) async {
-    // These independent reads can overlap, but both finish before profiles
-    // become actionable or any core status subscription can attach.
-    final (_, id) = await (_restoreSystemProxy(), repo.libraryId()).wait;
+    // Read history separately from live streams: a notification may already
+    // have stopped the service while the UI was away.
+    final (_, id, _) = await (
+      _restoreSystemProxy(),
+      repo.libraryId(),
+      trafficUsage.load(),
+    ).wait;
     libraryId = id;
     await refreshProfiles();
     if (active == null && libraryId != null) {
@@ -190,13 +248,16 @@ class AppState extends ChangeNotifier {
       await refreshProfiles();
     }
     _statusSub = core.status.listen(_onStatus);
+    unawaited(_collectUsage());
     settings.addListener(_onSettingsChanged);
     // Windows: say so when the last in-app update did not go through (the
     // old version is running again).
     if (checkUpdateNotice && Platform.isWindows && !demoMode) {
       unawaited(() async {
         try {
-          final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
+          final dir = Directory(
+            '${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates',
+          );
           final why = await lastWindowsUpdateFailure(dir);
           if (why == null) return;
           await Future<void>.delayed(const Duration(seconds: 3));
@@ -205,18 +266,30 @@ class AppState extends ChangeNotifier {
       }());
     }
     if (checkUpdateNotice) {
-      _autoUpdate = Timer.periodic(const Duration(minutes: 15), (_) => runAutoUpdate());
-      unawaited(Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate));
+      _autoUpdate = Timer.periodic(
+        const Duration(minutes: 15),
+        (_) => runAutoUpdate(),
+      );
+      unawaited(
+        Future<void>.delayed(const Duration(seconds: 5), runAutoUpdate),
+      );
     }
   }
 
   Future<void> refreshProfiles() async {
     _invalidatePreparation();
-    profiles = await (db.select(db.profiles)..orderBy([(p) => OrderingTerm.asc(p.sortOrder), (p) => OrderingTerm.asc(p.id)])).get();
+    profiles =
+        await (db.select(db.profiles)..orderBy([
+              (p) => OrderingTerm.asc(p.sortOrder),
+              (p) => OrderingTerm.asc(p.id),
+            ]))
+            .get();
     active = profiles.where((p) => p.isActive).firstOrNull;
     final solo = active?.kind == 'library' ? active?.soloNode : null;
     final soloRow = solo == null ? null : await repo.node(solo);
-    soloName = soloRow == null ? null : (soloRow.remark ?? soloRow.upstreamName);
+    soloName = soloRow == null
+        ? null
+        : (soloRow.remark ?? soloRow.upstreamName);
     dataRevision++;
     notifyListeners();
     if (api == null) unawaited(loadOfflineGroups());
@@ -231,7 +304,23 @@ class AppState extends ChangeNotifier {
 
   void _onStatus(CoreStatus s) {
     _invalidatePreparation();
+    final wasRunning = running;
     status = s;
+    if (_usageJournal != null) {
+      // STOPPING precedes the final service sample. Read again on the receipt.
+      if (!uiBackground &&
+          (s.state == CoreState.idle ||
+              s.state == CoreState.error ||
+              s.state == CoreState.running)) {
+        unawaited(_collectUsage());
+      }
+    } else if ((wasRunning && !running) || s.state == CoreState.starting) {
+      unawaited(
+        trafficUsage.resetCoreCounters().catchError((Object error) {
+          debugPrint('Could not reset usage counters (${error.runtimeType})');
+        }),
+      );
+    }
     final trace = _trace;
     if (trace != null) {
       switch (s.state) {
@@ -282,6 +371,7 @@ class AppState extends ChangeNotifier {
       notifyListeners();
     } else {
       _cancelLightweightExit();
+      unawaited(_collectUsage());
       final a = api;
       if (running && a != null) {
         _startLiveStreams(a);
@@ -324,13 +414,21 @@ class AppState extends ChangeNotifier {
       return;
     }
     final c = core;
-    final exitFn = onLightweightExit ??
+    final exitFn =
+        onLightweightExit ??
         (Platform.isAndroid && c is AndroidCore ? c.exitUiKeepCore : null);
     if (exitFn == null) return;
-    final delay = lightweightDelayOverride ?? Duration(seconds: settings.androidLightweightDelaySec);
+    final delay =
+        lightweightDelayOverride ??
+        Duration(seconds: settings.androidLightweightDelaySec);
     _lightweightTimer = Timer(delay, () async {
       _lightweightTimer = null;
-      if (!uiBackground || !settings.androidLightweight || !running || demoMode) return;
+      if (!uiBackground ||
+          !settings.androidLightweight ||
+          !running ||
+          demoMode) {
+        return;
+      }
       if (busy || testing.isNotEmpty || _lightweightHoldCount > 0) {
         _scheduleLightweightExit();
         return;
@@ -349,7 +447,9 @@ class AppState extends ChangeNotifier {
   /// Makes the OS setting match "connected and the switch is on" (F-RUN-3).
   Future<void> _syncSystemProxy() async {
     if (!core.supportsSystemProxy) return;
-    final want = core.isRunning && settings.systemProxy ? settings.mixedPort : null;
+    final want = core.isRunning && settings.systemProxy
+        ? settings.mixedPort
+        : null;
     if (want == _sysProxyPort) return;
     try {
       if (want == null) {
@@ -509,8 +609,12 @@ class AppState extends ChangeNotifier {
     // Desktop TUN (M5) / process proxy (M6): the core listens for the
     // service. The program rules apply in both: the process proxy takes
     // over only their programs, the TUN routes their programs by them.
-    final tunRules = _tunWanted ? await processRules.forTun() : const <ProcessRule>[];
-    final plan = _tunWanted ? await _tunPorts.plan(forcedGroups(tunRules, p.id)) : null;
+    final tunRules = _tunWanted
+        ? await processRules.forTun()
+        : const <ProcessRule>[];
+    final plan = _tunWanted
+        ? await _tunPorts.plan(forcedGroups(tunRules, p.id))
+        : null;
     trace?.mark('platform.prepared');
     final out = await applier.apply(
       p.id,
@@ -558,24 +662,24 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> connect() => _guard(() async {
-        final trace = _trace = timing.begin('connect');
-        trace.mark('tap');
-        try {
-          await _apply(start: true, trace: trace);
-          if (core.isRunning) {
-            connectedSince = DateTime.now();
-            trace.mark('connected');
-            // Through the core's own port: GitHub may not be reachable directly.
-            unawaited(updates.checkAfterConnect(settings.mixedPort));
-          } else if (lastError != null) {
-            _notices.add(lastError!);
-            trace.mark('failed');
-          }
-          trace.mark('button.free');
-        } finally {
-          if (identical(_trace, trace)) _trace = null;
-        }
-      });
+    final trace = _trace = timing.begin('connect');
+    trace.mark('tap');
+    try {
+      await _apply(start: true, trace: trace);
+      if (core.isRunning) {
+        connectedSince = DateTime.now();
+        trace.mark('connected');
+        // Through the core's own port: GitHub may not be reachable directly.
+        unawaited(updates.checkAfterConnect(settings.mixedPort));
+      } else if (lastError != null) {
+        _notices.add(lastError!);
+        trace.mark('failed');
+      }
+      trace.mark('button.free');
+    } finally {
+      if (identical(_trace, trace)) _trace = null;
+    }
+  });
 
   /// In-app updates from GitHub Releases.
   late final updates = UpdateController(settings.prefs);
@@ -595,7 +699,8 @@ class AppState extends ChangeNotifier {
   /// their programs are rejected until the user picks again).
   Map<int, String> tunProblems = const {};
 
-  bool get _tunWanted => TunService.supported && (settings.desktopTun || settings.desktopProxify);
+  bool get _tunWanted =>
+      TunService.supported && (settings.desktopTun || settings.desktopProxify);
 
   Future<void> refreshTunStatus() async {
     // The demo never talks to the user's MimoX service.
@@ -609,7 +714,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// Starts, updates or stops the service's TUN to match the settings.
-  Future<void> _syncTun(int profileId, TunPlan? plan, List<ProcessRule> rules) async {
+  Future<void> _syncTun(
+    int profileId,
+    TunPlan? plan,
+    List<ProcessRule> rules,
+  ) async {
     if (!TunService.supported || demoMode) return;
     if (plan == null) {
       await _stopTun();
@@ -619,7 +728,12 @@ class AppState extends ChangeNotifier {
       for (final g in (gen?.config['proxy-groups'] as List? ?? const []))
         if (g is Map) '${g['name']}',
     };
-    final mapped = svcRules(rules, profileId: profileId, groups: groups, groupPorts: plan.groupPorts);
+    final mapped = svcRules(
+      rules,
+      profileId: profileId,
+      groups: groups,
+      groupPorts: plan.groupPorts,
+    );
     tunPortGroups = {for (final e in plan.groupPorts.entries) e.value: e.key};
     tunProblems = mapped.problems;
     final wantProxify = _svcEngine == 'proxify';
@@ -629,22 +743,33 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final svcRulesList = [for (final r in mapped.rules) TunRule(r.kind, r.pattern, r.action, port: r.port, children: r.children)];
+    final svcRulesList = [
+      for (final r in mapped.rules)
+        TunRule(
+          r.kind,
+          r.pattern,
+          r.action,
+          port: r.port,
+          children: r.children,
+        ),
+    ];
     Future<TunStatus> startSvc() => tunService.start(
-          corePort: plan.corePort,
-          user: plan.user,
-          pass: plan.pass,
-          rules: svcRulesList,
-          stack: settings.desktopTunStack,
-          ipv6: settings.ipv6,
-          proxify: wantProxify,
-        );
+      corePort: plan.corePort,
+      user: plan.user,
+      pass: plan.pass,
+      rules: svcRulesList,
+      stack: settings.desktopTunStack,
+      ipv6: settings.ipv6,
+      proxify: wantProxify,
+    );
     try {
       tunStatus = await startSvc();
       // Recover cleanly if MimoXSvc still held the opposite capture mode from
       // a previous run or crash.
       if (tunStatus.installed && tunStatus.error != null) {
-        final conflict = (wantProxify && tunStatus.running) || (!wantProxify && tunStatus.proxify);
+        final conflict =
+            (wantProxify && tunStatus.running) ||
+            (!wantProxify && tunStatus.proxify);
         if (conflict) {
           try {
             if (tunStatus.proxify) {
@@ -669,7 +794,9 @@ class AppState extends ChangeNotifier {
         lastError = tr('TUN：{0}', [tunStatus.error]);
         _notices.add(lastError!);
       } else if (!activeNow) {
-        lastError = wantProxify ? tr('进程代理没有启动，请检查 MimoX 服务状态') : tr('TUN 没有启动，请检查 MimoX 服务状态');
+        lastError = wantProxify
+            ? tr('进程代理没有启动，请检查 MimoX 服务状态')
+            : tr('TUN 没有启动，请检查 MimoX 服务状态');
         _notices.add(lastError!);
       }
     } catch (e) {
@@ -684,7 +811,9 @@ class AppState extends ChangeNotifier {
     if (!TunService.supported) return;
     if (!force && !(tunStatus.running || tunStatus.proxify)) return;
     try {
-      tunStatus = tunStatus.proxify ? await tunService.stopProxify() : await tunService.stop();
+      tunStatus = tunStatus.proxify
+          ? await tunService.stopProxify()
+          : await tunService.stop();
     } catch (_) {}
   }
 
@@ -694,10 +823,10 @@ class AppState extends ChangeNotifier {
   String get _svcEngine => !TunService.supported
       ? 'none'
       : settings.desktopTun
-          ? 'tun'
-          : settings.desktopProxify
-              ? 'proxify'
-              : 'none';
+      ? 'tun'
+      : settings.desktopProxify
+      ? 'proxify'
+      : 'none';
 
   Future<void> _setTakeover(void Function() change) async {
     final before = _svcEngine;
@@ -710,16 +839,17 @@ class AppState extends ChangeNotifier {
 
   /// 进程代理: only the programs in the rules are taken over. It and the
   /// TUN capture the same packets, so turning one on turns the other off.
-  Future<void> setDesktopProxify(bool on) => setDesktopCapture(on ? 'proc' : 'off');
+  Future<void> setDesktopProxify(bool on) =>
+      setDesktopCapture(on ? 'proc' : 'off');
 
   /// TUN: every program goes through MimoX (applies right away when connected).
   Future<void> setDesktopTun(bool on) => setDesktopCapture(on ? 'tun' : 'off');
 
   /// 'off', 'proc' or 'tun': the one engine the service runs.
   Future<void> setDesktopCapture(String mode) => _setTakeover(() {
-        settings.desktopTun = mode == 'tun';
-        settings.desktopProxify = mode == 'proc';
-      });
+    settings.desktopTun = mode == 'tun';
+    settings.desktopProxify = mode == 'proc';
+  });
 
   /// After the per-program rules changed.
   Future<void> processRulesChanged() async {
@@ -732,52 +862,52 @@ class AppState extends ChangeNotifier {
   DateTime? connectedSince;
 
   Future<void> disconnect() => _guard(() async {
-        final trace = _trace = timing.begin('disconnect');
-        trace.mark('tap');
-        try {
-          // Restore first, so no app is left pointing at a port about to close.
-          if (_sysProxyPort != null) {
-            await core.setSystemProxy(false);
-            trace.mark('sysproxy.off');
-            _sysProxyPort = null;
-          }
-          // The TUN first too: without the core it would cut every program off.
-          await _stopTun();
-          trace.mark('tun.stopped');
-          await core.stop(traceId: trace.id);
-          trace.mark('stop.submitted');
-          _detach();
-          trace.mark('detached');
-          _dnsAdvisedNodeIds.clear();
-        } finally {
-          // A running core ends the trace when it reports idle in [_onStatus].
-          if (!core.isRunning && identical(_trace, trace)) {
-            trace.mark('button.free');
-            _trace = null;
-          }
-        }
-      });
+    final trace = _trace = timing.begin('disconnect');
+    trace.mark('tap');
+    try {
+      // Restore first, so no app is left pointing at a port about to close.
+      if (_sysProxyPort != null) {
+        await core.setSystemProxy(false);
+        trace.mark('sysproxy.off');
+        _sysProxyPort = null;
+      }
+      // The TUN first too: without the core it would cut every program off.
+      await _stopTun();
+      trace.mark('tun.stopped');
+      await core.stop(traceId: trace.id);
+      trace.mark('stop.submitted');
+      _detach();
+      trace.mark('detached');
+      _dnsAdvisedNodeIds.clear();
+    } finally {
+      // A running core ends the trace when it reports idle in [_onStatus].
+      if (!core.isRunning && identical(_trace, trace)) {
+        trace.mark('button.free');
+        _trace = null;
+      }
+    }
+  });
 
   /// Re-applies the active profile if running (after any change that affects it).
   Future<void> reapply() => _guard(_apply);
 
   /// Attaches to a core that is already running without reloading mihomo.
   Future<void> _attachRunning() => _guard(() async {
-        if (!running || api != null) return;
-        final p = active;
-        if (p != null) {
-          try {
-            final built = await applier.build(p.id, managed: settings.managed);
-            if (built.ok && built.gen != null) {
-              gen = built.gen;
-              lastWarnings = built.warnings;
-            }
-          } catch (_) {
-            // Fall through and attach to the live controller anyway.
-          }
+    if (!running || api != null) return;
+    final p = active;
+    if (p != null) {
+      try {
+        final built = await applier.build(p.id, managed: settings.managed);
+        if (built.ok && built.gen != null) {
+          gen = built.gen;
+          lastWarnings = built.warnings;
         }
-        await _attach();
-      });
+      } catch (_) {
+        // Fall through and attach to the live controller anyway.
+      }
+    }
+    await _attach();
+  });
 
   void _startLiveStreams(MihomoApi a) {
     _stopLiveStreams();
@@ -793,14 +923,32 @@ class AppState extends ChangeNotifier {
         recentLogs.removeRange(0, recentLogs.length - _maxRecentLogs);
       }
     }, onError: (_) {});
-    _statsTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
-      if (uiBackground) return;
+    var polling = false;
+    _statsTimer = Timer.periodic(const Duration(seconds: 3), (timer) async {
+      bool active() =>
+          !_disposed && !uiBackground && timer.isActive && identical(api, a);
+      if (!active() || polling) return;
+      polling = true;
       try {
+        // Android has one writer in :core. Never add REST totals on top of it.
+        if (_usageJournal != null) {
+          await _collectUsage(requiredSample: true);
+          if (!active()) return;
+        }
         final next = await a.stats();
-        if (_disposed || uiBackground || !identical(api, a)) return;
+        if (!active()) return;
+        if (_usageJournal == null) await trafficUsage.record(next);
+        if (!active()) return;
         stats = next;
         trafficStatsRevision.value++;
-      } catch (_) {}
+      } on Object catch (error) {
+        if (active()) {
+          debugPrint('Traffic sample unavailable (${error.runtimeType})');
+          if (trafficUsage.hasError) trafficStatsRevision.value++;
+        }
+      } finally {
+        polling = false;
+      }
     });
   }
 
@@ -844,7 +992,9 @@ class AppState extends ChangeNotifier {
     // Back to the offline view of the nodes (not on the way out: the
     // database is closed right after dispose, and the callback would both
     // outlive the state and touch it after it was disposed).
-    if (!_disposed) unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
+    if (!_disposed) {
+      unawaited(Future<void>.delayed(Duration.zero, loadOfflineGroups));
+    }
   }
 
   /// A display setting changed (no reload needed): redraw the pages.
@@ -861,16 +1011,23 @@ class AppState extends ChangeNotifier {
     final g = gen;
     if (g == null) return;
     final ids = g.nodeIdByName.values.toList();
-    final rows = await (db.select(db.nodes)..where((n) => n.id.isIn(ids))).get();
+    final rows = await (db.select(
+      db.nodes,
+    )..where((n) => n.id.isIn(ids))).get();
     final byId = {for (final r in rows) r.id: r};
-    nodeByName = {for (final e in g.nodeIdByName.entries) if (byId[e.value] != null) e.key: byId[e.value]!};
+    nodeByName = {
+      for (final e in g.nodeIdByName.entries)
+        if (byId[e.value] != null) e.key: byId[e.value]!,
+    };
   }
 
   /// Deterministic snapshot tag (SHA-256) for the notification card so an
   /// unread card pick survives UI process restarts while still invalidating
   /// when the profile, exit group, or its node list changes.
   int _cardSnapshotVersion(int profileId, String group, List<int> nodeIds) {
-    final b = sha256.convert(utf8.encode('$profileId\x00$group\x00${nodeIds.join(',')}')).bytes;
+    final b = sha256
+        .convert(utf8.encode('$profileId\x00$group\x00${nodeIds.join(',')}'))
+        .bytes;
     return ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) & 0x7fffffff;
   }
 
@@ -894,24 +1051,38 @@ class AppState extends ChangeNotifier {
         final names = {for (final x in groups) x.name};
         final cardNodes = pg == null
             ? const <String>[]
-            : [for (final m in pg.members) if (!names.contains(m) && !builtinOutbounds.contains(m)) m];
-        final cardNodeIds = [for (final m in cardNodes) gen?.nodeIdByName[m] ?? -1];
+            : [
+                for (final m in pg.members)
+                  if (!names.contains(m) && !builtinOutbounds.contains(m)) m,
+              ];
+        final cardNodeIds = [
+          for (final m in cardNodes) gen?.nodeIdByName[m] ?? -1,
+        ];
         final expectedVer = curProfile == null || pg == null
             ? -1
             : _cardSnapshotVersion(curProfile, pg.name, cardNodeIds);
         final matchesProfile =
-            curProfile != null && pick.profileId == curProfile && pick.version == expectedVer;
+            curProfile != null &&
+            pick.profileId == curProfile &&
+            pick.version == expectedVer;
         if (!matchesProfile) {
           await c.ackCardPick(pick.seq);
           return;
         }
         final grp = groups.where((x) => x.name == pick.group).firstOrNull;
-        final resolved = (pick.nodeId != null ? gen?.nameByNodeId[pick.nodeId] : null) ?? pick.node;
+        final resolved =
+            (pick.nodeId != null ? gen?.nameByNodeId[pick.nodeId] : null) ??
+            pick.node;
         if (grp == null || !grp.members.contains(resolved)) {
           await c.ackCardPick(pick.seq);
           return;
         }
-        final ok = await _persistSelection(active!, pick.group, resolved, applyApi: grp.now != resolved);
+        final ok = await _persistSelection(
+          active!,
+          pick.group,
+          resolved,
+          applyApi: grp.now != resolved,
+        );
         if (ok) await c.ackCardPick(pick.seq);
       }
     }
@@ -927,9 +1098,16 @@ class AppState extends ChangeNotifier {
     final p = active;
     final g = primaryGroup;
     final names = {for (final x in groups) x.name};
-    final nodes = g == null ? const <String>[] : [for (final m in g.members) if (!names.contains(m) && !builtinOutbounds.contains(m)) m];
+    final nodes = g == null
+        ? const <String>[]
+        : [
+            for (final m in g.members)
+              if (!names.contains(m) && !builtinOutbounds.contains(m)) m,
+          ];
     final nodeIds = [for (final m in nodes) gen?.nodeIdByName[m] ?? -1];
-    final ver = p == null || g == null ? 0 : _cardSnapshotVersion(p.id, g.name, nodeIds);
+    final ver = p == null || g == null
+        ? 0
+        : _cardSnapshotVersion(p.id, g.name, nodeIds);
     final key = p == null || g == null || nodes.isEmpty
         ? ''
         : '${p.id}/$ver/${g.name}\n${nodes.join('\n')}\n${nodeIds.join(',')}';
@@ -944,7 +1122,12 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  Future<bool> _persistSelection(Profile p, String group, String member, {bool applyApi = true}) async {
+  Future<bool> _persistSelection(
+    Profile p,
+    String group,
+    String member, {
+    bool applyApi = true,
+  }) async {
     final a = api;
     if (a == null) return false;
     if (applyApi) {
@@ -957,8 +1140,13 @@ class AppState extends ChangeNotifier {
       }
     }
     final id = gen?.nodeIdByName[member];
-    final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
-    final auto = groups.where((g) => g.name == group).firstOrNull?.isAuto ?? false;
+    final ref = id != null
+        ? NodeRef(id)
+        : (builtinOutbounds.contains(member)
+              ? BuiltinRef(member)
+              : GroupRef(member));
+    final auto =
+        groups.where((g) => g.name == group).firstOrNull?.isAuto ?? false;
     await repo.saveSelection(p.id, group, ref, fixed: auto);
     if (applyApi) await refreshGroups(syncCardPick: false);
     return true;
@@ -989,13 +1177,25 @@ class AppState extends ChangeNotifier {
   /// restoreSelections) and show it right away.
   Future<void> _selectOffline(Profile p, String group, String member) async {
     final id = gen?.nodeIdByName[member];
-    final ref = id != null ? NodeRef(id) : (builtinOutbounds.contains(member) ? BuiltinRef(member) : GroupRef(member));
+    final ref = id != null
+        ? NodeRef(id)
+        : (builtinOutbounds.contains(member)
+              ? BuiltinRef(member)
+              : GroupRef(member));
     final g = groups.where((x) => x.name == group).firstOrNull;
     await repo.saveSelection(p.id, group, ref, fixed: g?.isAuto ?? false);
     _offlineSelectionRevision++;
     groups = [
       for (final x in groups)
-        x.name == group ? ProxyGroup(x.name, x.type, member, x.members, fixed: x.isAuto ? member : x.fixed) : x,
+        x.name == group
+            ? ProxyGroup(
+                x.name,
+                x.type,
+                member,
+                x.members,
+                fixed: x.isAuto ? member : x.fixed,
+              )
+            : x,
     ];
     notifyListeners();
   }
@@ -1010,7 +1210,12 @@ class AppState extends ChangeNotifier {
   /// once connected.
   Future<void> loadOfflineGroups() {
     if (_disposed || api != null || core.isRunning) return Future<void>.value();
-    final key = (active?.id, dataRevision, _preparationRevision, _offlineSelectionRevision);
+    final key = (
+      active?.id,
+      dataRevision,
+      _preparationRevision,
+      _offlineSelectionRevision,
+    );
     if (_offlineLoadKey == key && _offlineLoad != null) return _offlineLoad!;
     _offlineLoadKey = key;
     late final Future<void> run;
@@ -1022,8 +1227,16 @@ class AppState extends ChangeNotifier {
       // Settings/lifecycle changes can invalidate a cold preview without
       // explicitly requesting another one. Keep its callers waiting for the
       // latest snapshot; a failure at the same revision is never retried here.
-      if (!_disposed && api == null && !core.isRunning &&
-          (active?.id, dataRevision, _preparationRevision, _offlineSelectionRevision) != key) {
+      if (!_disposed &&
+          api == null &&
+          !core.isRunning &&
+          (
+                active?.id,
+                dataRevision,
+                _preparationRevision,
+                _offlineSelectionRevision,
+              ) !=
+              key) {
         return loadOfflineGroups();
       }
     });
@@ -1033,8 +1246,17 @@ class AppState extends ChangeNotifier {
 
   Future<void> _buildOfflineGroups((int?, int, int, int) key) async {
     final p = active;
-    bool stale() => _disposed || api != null || core.isRunning ||
-        (active?.id, dataRevision, _preparationRevision, _offlineSelectionRevision) != key;
+    bool stale() =>
+        _disposed ||
+        api != null ||
+        core.isRunning ||
+        (
+              active?.id,
+              dataRevision,
+              _preparationRevision,
+              _offlineSelectionRevision,
+            ) !=
+            key;
     if (p == null) {
       groups = const [];
       notifyListeners();
@@ -1045,7 +1267,11 @@ class AppState extends ChangeNotifier {
       final g = out.gen;
       if (!out.ok || g == null || g.yaml == null || stale()) return;
       // Parse the final YAML (including overrides) off the UI isolate too.
-      final y = await compute(tryLoadYamlMap, g.yaml!, debugLabel: 'offline.parseYaml');
+      final y = await compute(
+        tryLoadYamlMap,
+        g.yaml!,
+        debugLabel: 'offline.parseYaml',
+      );
       if (y == null || stale()) return;
       final sels = await repo.selections(p.id);
       if (stale()) return;
@@ -1061,7 +1287,9 @@ class AppState extends ChangeNotifier {
       for (final x in (y['proxy-groups'] as List? ?? const [])) {
         if (x is! Map) continue;
         final name = '${x['name']}';
-        var members = [for (final m in (x['proxies'] as List? ?? const [])) '$m'];
+        var members = [
+          for (final m in (x['proxies'] as List? ?? const [])) '$m',
+        ];
         if (members.isEmpty && x['include-all'] == true) members = proxyNames;
         final saved = switch (sels[name]) {
           NodeRef(:final nodeId) => g.nameByNodeId[nodeId],
@@ -1077,14 +1305,28 @@ class AppState extends ChangeNotifier {
           'relay' => 'Relay',
           final t => t,
         };
-        final now = saved != null && members.contains(saved) ? saved : members.firstOrNull;
-        out2.add(ProxyGroup(name, type, now, members, fixed: type != 'Selector' && saved != null ? saved : null));
+        final now = saved != null && members.contains(saved)
+            ? saved
+            : members.firstOrNull;
+        out2.add(
+          ProxyGroup(
+            name,
+            type,
+            now,
+            members,
+            fixed: type != 'Selector' && saved != null ? saved : null,
+          ),
+        );
       }
       final ids = g.nodeIdByName.values.toList();
-      final rows = await (db.select(db.nodes)..where((n) => n.id.isIn(ids))).get();
+      final rows = await (db.select(
+        db.nodes,
+      )..where((n) => n.id.isIn(ids))).get();
       final byId = {for (final row in rows) row.id: row};
-      final index = {for (final entry in g.nodeIdByName.entries)
-        if (byId[entry.value] != null) entry.key: byId[entry.value]!};
+      final index = {
+        for (final entry in g.nodeIdByName.entries)
+          if (byId[entry.value] != null) entry.key: byId[entry.value]!,
+      };
       if (stale()) return;
       gen = g;
       _offlineConfigDirty = false;
@@ -1111,13 +1353,18 @@ class AppState extends ChangeNotifier {
         return;
       }
     }
-    await (db.delete(db.selections)..where((s) => s.profileId.equals(p.id) & s.groupName.equals(group))).go();
+    await (db.delete(
+      db.selections,
+    )..where((s) => s.profileId.equals(p.id) & s.groupName.equals(group))).go();
     if (a != null) {
       await refreshGroups();
     } else {
       _offlineSelectionRevision++;
       groups = [
-        for (final x in groups) x.name == group ? ProxyGroup(x.name, x.type, x.now, x.members, fixed: null) : x,
+        for (final x in groups)
+          x.name == group
+              ? ProxyGroup(x.name, x.type, x.now, x.members, fixed: null)
+              : x,
       ];
       notifyListeners();
     }
@@ -1140,7 +1387,10 @@ class AppState extends ChangeNotifier {
     if (_offlineProxies.isEmpty) await loadOfflineGroups();
     final resident = await _residentApi();
     if (resident != null) {
-      final ids = [for (final n in names.toSet()) if (_offlineProxies[n] != null) n];
+      final ids = [
+        for (final n in names.toSet())
+          if (_offlineProxies[n] != null) n,
+      ];
       if (ids.isEmpty) return;
       testing.addAll(ids);
       notifyListeners();
@@ -1150,8 +1400,15 @@ class AppState extends ChangeNotifier {
           await Future.wait([
             for (final n in ids.skip(i).take(k))
               resident
-                  .delay(n, url: settings.testUrl, timeoutMs: settings.testTimeoutMs)
-                  .then((d) => delays[n] = d ?? -1, onError: (_) => delays[n] = -1),
+                  .delay(
+                    n,
+                    url: settings.testUrl,
+                    timeoutMs: settings.testTimeoutMs,
+                  )
+                  .then(
+                    (d) => delays[n] = d ?? -1,
+                    onError: (_) => delays[n] = -1,
+                  ),
           ]);
           notifyListeners();
         }
@@ -1171,7 +1428,10 @@ class AppState extends ChangeNotifier {
       final p = _offlineProxies[n];
       if (p == null || p['dialer-proxy'] != null) continue;
       // The Xray plugin's local socks entry: only alive while connected.
-      if (p['type'] == 'socks5' && (p['server'] == '127.0.0.1' || p['server'] == 'localhost')) continue;
+      if (p['type'] == 'socks5' &&
+          (p['server'] == '127.0.0.1' || p['server'] == 'localhost')) {
+        continue;
+      }
       specs.add(p);
     }
     if (specs.isEmpty) return;
@@ -1209,7 +1469,9 @@ class AppState extends ChangeNotifier {
     if (core is! AndroidCore || running) return null;
     await prepareGeodata();
     if (_disposed || running) return null;
-    if (_offlineConfigDirty || _offlineProxies.isEmpty) await loadOfflineGroups();
+    if (_offlineConfigDirty || _offlineProxies.isEmpty) {
+      await loadOfflineGroups();
+    }
     final config = gen?.yaml ?? '';
     // The resident engine keeps the config it was started with, so a changed
     // setting (unified-delay, TLS fingerprint, ...) only reaches the delay
@@ -1223,7 +1485,10 @@ class AppState extends ChangeNotifier {
     // A stuck core must not hang the tap.
     final r = await core
         .rpc('engine.ensure', {'config': config})
-        .timeout(const Duration(seconds: 6), onTimeout: () => {'error': 'timeout'});
+        .timeout(
+          const Duration(seconds: 6),
+          onTimeout: () => {'error': 'timeout'},
+        );
     final secret = r['secret'];
     if (secret is! String || secret.isEmpty) return null;
     _residentConfig = config;
@@ -1249,16 +1514,29 @@ class AppState extends ChangeNotifier {
     testing.add(g.name);
     notifyListeners();
     try {
-      final r = await a.groupDelay(g.name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      final r = await a.groupDelay(
+        g.name,
+        url: settings.testUrl,
+        timeoutMs: settings.testTimeoutMs,
+      );
       for (final m in g.members) {
         delays[m] = r[m] ?? -1;
       }
       await refreshGroups();
-      final failed = [for (final m in g.members) if ((r[m] ?? -1) <= 0) m];
+      final failed = [
+        for (final m in g.members)
+          if ((r[m] ?? -1) <= 0) m,
+      ];
       await _autoEngine(failed);
-      final stillFailed = [for (final m in failed) if ((delays[m] ?? -1) <= 0) m];
+      final stillFailed = [
+        for (final m in failed)
+          if ((delays[m] ?? -1) <= 0) m,
+      ];
       if (stillFailed.isNotEmpty) {
-        await _diagnoseFailedNodes(stillFailed, allowAutoSwitch: stillFailed.length == g.members.length);
+        await _diagnoseFailedNodes(
+          stillFailed,
+          allowAutoSwitch: stillFailed.length == g.members.length,
+        );
       }
     } finally {
       testing.remove(g.name);
@@ -1272,7 +1550,11 @@ class AppState extends ChangeNotifier {
     testing.add(proxy);
     notifyListeners();
     try {
-      final d = await a.delay(proxy, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+      final d = await a.delay(
+        proxy,
+        url: settings.testUrl,
+        timeoutMs: settings.testTimeoutMs,
+      );
       delays[proxy] = d ?? -1;
       if (autoSwitch && (d ?? -1) <= 0) {
         await _autoEngine([proxy]);
@@ -1317,9 +1599,19 @@ class AppState extends ChangeNotifier {
   /// others go back. Users see a dead node, not a core problem, so MimoX
   /// switches for them instead of asking.
   Future<void> _autoEngine(List<String> failed) async {
-    if (_autoEngineBusy || failed.isEmpty || api == null || await core.isEmbedded()) return;
+    if (_autoEngineBusy ||
+        failed.isEmpty ||
+        api == null ||
+        await core.isEmbedded()) {
+      return;
+    }
     final now = DateTime.now();
-    final cands = xrayRetryCandidates(failed, nodeByName, _xrayTriedAt, now: now);
+    final cands = xrayRetryCandidates(
+      failed,
+      nodeByName,
+      _xrayTriedAt,
+      now: now,
+    );
     if (cands.isEmpty) return;
     _autoEngineBusy = true;
     try {
@@ -1330,11 +1622,19 @@ class AppState extends ChangeNotifier {
         cands,
         setEngine: repo.setEngine,
         reapply: _apply,
-        delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+        delay: (name) async => api?.delay(
+          name,
+          url: settings.testUrl,
+          timeoutMs: settings.testTimeoutMs,
+        ),
       );
       delays.addAll(ok);
       dataRevision++;
-      if (ok.isNotEmpty) _notices.add(tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]));
+      if (ok.isNotEmpty) {
+        _notices.add(
+          tr('「{0}」用 mihomo 连不上，已自动改由 Xray 内核运行', [ok.keys.join('」「')]),
+        );
+      }
       await refreshGroups();
     } catch (e) {
       lastError = '$e';
@@ -1359,10 +1659,18 @@ class AppState extends ChangeNotifier {
     }
     final n = name == null ? null : nodeByName[name];
     if (n == null) return;
-    final xrayEligible = !await core.isEmbedded() && n.engine == engineAuto && canRunOnXray(n) && !runsOnXray(n);
+    final xrayEligible =
+        !await core.isEmbedded() &&
+        n.engine == engineAuto &&
+        canRunOnXray(n) &&
+        !runsOnXray(n);
     final dnsEligible = !demoMode && bareDomainHostForNode(n) != null;
     if (!xrayEligible && !dnsEligible) return;
-    final d = await a.delay(name!, url: settings.testUrl, timeoutMs: settings.testTimeoutMs);
+    final d = await a.delay(
+      name!,
+      url: settings.testUrl,
+      timeoutMs: settings.testTimeoutMs,
+    );
     if ((d ?? -1) > 0) return;
     if (xrayEligible) {
       await _autoEngine([name]);
@@ -1389,8 +1697,17 @@ class AppState extends ChangeNotifier {
   /// - If a bare WireGuard/OpenVPN or commercial VPN domain cannot be fixed
   ///   automatically on an unflipped network, emits a one-time actionable
   ///   [DnsAdvisory] prompting the user to set a chained front proxy.
-  Future<void> _diagnoseFailedNodes(List<String> failed, {required bool allowAutoSwitch}) async {
-    if (demoMode || _dnsGuardBusy || api == null || !running || failed.isEmpty) return;
+  Future<void> _diagnoseFailedNodes(
+    List<String> failed, {
+    required bool allowAutoSwitch,
+  }) async {
+    if (demoMode ||
+        _dnsGuardBusy ||
+        api == null ||
+        !running ||
+        failed.isEmpty) {
+      return;
+    }
 
     (String name, Node node, String host)? pick;
     for (final name in failed) {
@@ -1399,7 +1716,10 @@ class AppState extends ChangeNotifier {
       final host = bareDomainHostForNode(n);
       if (host == null) continue;
       final proto = n.type.toLowerCase();
-      final highPriority = proto == 'wireguard' || proto == 'openvpn' || isLikelyCommercialVpnHost(host);
+      final highPriority =
+          proto == 'wireguard' ||
+          proto == 'openvpn' ||
+          isLikelyCommercialVpnHost(host);
       pick ??= (name, n, host);
       if (highPriority) {
         pick = (name, n, host);
@@ -1411,11 +1731,24 @@ class AppState extends ChangeNotifier {
 
     final psn = _runningProxyServerNameservers();
     final isSystemOnly = psn.length == 1 && psn.first == 'system';
-    final usingCustomCnDoh = !isSystemOnly &&
-        psn.any((s) => s.contains('223.5.5.5') || s.contains('223.6.6.6') || s.contains('doh.pub') || s.contains('119.29.29.29'));
+    final usingCustomCnDoh =
+        !isSystemOnly &&
+        psn.any(
+          (s) =>
+              s.contains('223.5.5.5') ||
+              s.contains('223.6.6.6') ||
+              s.contains('doh.pub') ||
+              s.contains('119.29.29.29'),
+        );
     final now = DateTime.now();
-    final cooldownOk = _dnsAutoTriedAt == null || now.difference(_dnsAutoTriedAt!) >= const Duration(minutes: 10);
-    final canAutoSwitch = allowAutoSwitch && settings.dnsYaml == null && isSystemOnly && cooldownOk;
+    final cooldownOk =
+        _dnsAutoTriedAt == null ||
+        now.difference(_dnsAutoTriedAt!) >= const Duration(minutes: 10);
+    final canAutoSwitch =
+        allowAutoSwitch &&
+        settings.dnsYaml == null &&
+        isSystemOnly &&
+        cooldownOk;
 
     if (!canAutoSwitch && _dnsAdvisedNodeIds.contains(node.id)) return;
 
@@ -1443,11 +1776,19 @@ class AppState extends ChangeNotifier {
             // never overwrite `direct-nameserver` / `nameserver` so domestic
             // apps (WeChat, Xiaohongshu, Weibo) are never routed to overseas CDNs.
             final psn = switch (preset) {
-              DnsPreset.overseasDoh => const ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query'],
-              DnsPreset.cnDoh => const ['https://223.5.5.5/dns-query', 'https://doh.pub/dns-query'],
+              DnsPreset.overseasDoh => const [
+                'https://1.1.1.1/dns-query',
+                'https://8.8.8.8/dns-query',
+              ],
+              DnsPreset.cnDoh => const [
+                'https://223.5.5.5/dns-query',
+                'https://doh.pub/dns-query',
+              ],
               DnsPreset.system => const ['system'],
             };
-            settings.dnsYaml = toYaml(defaultDnsWithProxyServerNameservers(psn, ipv6: settings.ipv6));
+            settings.dnsYaml = toYaml(
+              defaultDnsWithProxyServerNameservers(psn, ipv6: settings.ipv6),
+            );
           } else {
             settings.dnsYaml = prevDnsYaml;
           }
@@ -1467,7 +1808,11 @@ class AppState extends ChangeNotifier {
           }
           return true;
         },
-        delay: (name) async => api?.delay(name, url: settings.testUrl, timeoutMs: settings.testTimeoutMs),
+        delay: (name) async => api?.delay(
+          name,
+          url: settings.testUrl,
+          timeoutMs: settings.testTimeoutMs,
+        ),
       );
 
       if (triedPreset) _dnsAutoTriedAt = DateTime.now();
@@ -1479,7 +1824,8 @@ class AppState extends ChangeNotifier {
             ? tr('检测到系统 DNS 返回异常地址，已自动切换为「海外 DoH」并恢复连接')
             : tr('检测到本地 DNS 异常，已自动切换为「国内防劫持 DoH」并恢复连接');
         _notices.add(msg);
-      } else if (outcome.advisory != null && _dnsAdvisedNodeIds.add(outcome.advisory!.nodeId)) {
+      } else if (outcome.advisory != null &&
+          _dnsAdvisedNodeIds.add(outcome.advisory!.nodeId)) {
         _dnsAdvisories.add(outcome.advisory!);
       }
     } catch (_) {
@@ -1501,14 +1847,20 @@ class AppState extends ChangeNotifier {
     if (core.isRunning && active != null) {
       previous = await applier.snapshot(active!.id);
       final deployedMode = tryLoadYamlMap(previous.yaml)?['mode'];
-      if (deployedMode is String && const {'rule', 'global', 'direct'}.contains(deployedMode)) {
+      if (deployedMode is String &&
+          const {'rule', 'global', 'direct'}.contains(deployedMode)) {
         previousMode = deployedMode;
       }
     }
     ApplyOutcome? outcome;
     try {
       await settings.setRunMode(mode);
-      if (await _apply(previousConfig: previous, onOutcome: (out) => outcome = out)) return;
+      if (await _apply(
+        previousConfig: previous,
+        onOutcome: (out) => outcome = out,
+      )) {
+        return;
+      }
     } catch (e) {
       final applied = outcome;
       if (applied != null && applied.ok && applied.appliedConfigId != null) {
@@ -1529,13 +1881,16 @@ class AppState extends ChangeNotifier {
     } catch (e) {
       lastError = '$lastError；$e';
     }
-    if (outcome?.recovery.state == ApplyRecoveryState.restored && core.isRunning) {
+    if (outcome?.recovery.state == ApplyRecoveryState.restored &&
+        core.isRunning) {
       try {
         await _attach();
         if (api == null) throw StateError(tr('控制端点不可用'));
         final applyError = lastError;
         await _syncSystemProxy();
-        if (applyError != null && lastError != null && lastError != applyError) {
+        if (applyError != null &&
+            lastError != null &&
+            lastError != applyError) {
           lastError = '$applyError；$lastError';
         }
       } catch (e) {
@@ -1627,9 +1982,14 @@ class AppState extends ChangeNotifier {
     if (api == null) return _testOffline(names);
     final k = settings.testConcurrency.clamp(1, 64);
     for (var i = 0; i < names.length; i += k) {
-      await Future.wait([for (final n in names.skip(i).take(k)) testOne(n, autoSwitch: false)]);
+      await Future.wait([
+        for (final n in names.skip(i).take(k)) testOne(n, autoSwitch: false),
+      ]);
     }
-    final failed = [for (final n in names) if ((delays[n] ?? -1) <= 0) n];
+    final failed = [
+      for (final n in names)
+        if ((delays[n] ?? -1) <= 0) n,
+    ];
     if (failed.isNotEmpty) await _autoEngine(failed);
   }
 
@@ -1639,16 +1999,22 @@ class AppState extends ChangeNotifier {
   Future<void> setActive(int id) => _switchTo(id, solo: null);
 
   /// docs/M3.3.md R6: run a single own node (library rules, only this node).
-  Future<void> activateNode(int nodeId) async => _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
+  Future<void> activateNode(int nodeId) async =>
+      _switchTo(libraryId ?? await repo.libraryId(), solo: nodeId);
 
   Future<void> _switchTo(int id, {required int? solo}) => _guard(() async {
     final prevId = active?.id;
-    final prevSolo = profiles.where((p) => p.id == libraryId).firstOrNull?.soloNode;
+    final prevSolo = profiles
+        .where((p) => p.id == libraryId)
+        .firstOrNull
+        ?.soloNode;
     final prevGen = gen;
     final wasRunning = core.isRunning;
     // Capture A before persisting B. Never infer the runtime from gen's
     // object identity, or from another profile's newer historical success.
-    final previous = wasRunning && prevId != null ? await applier.snapshot(prevId) : null;
+    final previous = wasRunning && prevId != null
+        ? await applier.snapshot(prevId)
+        : null;
     ApplyOutcome? outcome;
     var reattach = false;
     var ok = false;
@@ -1661,12 +2027,18 @@ class AppState extends ChangeNotifier {
         switching = true;
         notifyListeners();
         try {
-          await prefetchRuleSets(this, viaProxy: Platform.isAndroid ? null : _viaProxy);
+          await prefetchRuleSets(
+            this,
+            viaProxy: Platform.isAndroid ? null : _viaProxy,
+          );
         } finally {
           switching = false;
         }
       }
-      ok = await _apply(previousConfig: previous, onOutcome: (value) => outcome = value);
+      ok = await _apply(
+        previousConfig: previous,
+        onOutcome: (value) => outcome = value,
+      );
     } catch (e) {
       final error = e is StateError ? e.message : '$e';
       if (outcome?.ok == true) {
@@ -1697,7 +2069,8 @@ class AppState extends ChangeNotifier {
       });
       gen = prevGen;
       await refreshProfiles();
-      lastError = wasRunning && core.isRunning && outcome?.recovery.error == null
+      lastError =
+          wasRunning && core.isRunning && outcome?.recovery.error == null
           ? tr('切换没有生效，仍在使用原来的配置：{0}', [why ?? ''])
           : why;
       if (reattach && outcome?.recovery.state == ApplyRecoveryState.restored) {
@@ -1706,7 +2079,9 @@ class AppState extends ChangeNotifier {
           if (api == null) throw StateError(tr('控制端点不可用'));
           final applyError = lastError;
           await _syncSystemProxy();
-          if (applyError != null && lastError != null && lastError != applyError) {
+          if (applyError != null &&
+              lastError != null &&
+              lastError != applyError) {
             lastError = '$applyError；$lastError';
           }
         } catch (e) {
@@ -1727,7 +2102,10 @@ class AppState extends ChangeNotifier {
   Future<UpdateReport?> addSubscription(String url, {String? userAgent}) async {
     UpdateReport? report;
     await _guard(() async {
-      final id = await repo.createSubscription(url: url.trim(), userAgent: userAgent ?? 'clash.meta');
+      final id = await repo.createSubscription(
+        url: url.trim(),
+        userAgent: userAgent ?? 'clash.meta',
+      );
       try {
         report = await repo.refreshSubscription(id, viaProxy: _viaProxy);
       } finally {
@@ -1805,13 +2183,26 @@ class AppState extends ChangeNotifier {
     return reverted;
   }
 
-  Future<void> saveProfileSettings(int id,
-          {String? name, String? url, String? userAgent, bool? autoUpdate, int? intervalMin, bool? useProxy}) =>
-      _guard(() async {
-        await repo.updateProfileSettings(id,
-            name: name, url: url, userAgent: userAgent, autoUpdate: autoUpdate, intervalMin: intervalMin, useProxy: useProxy);
-        await refreshProfiles();
-      });
+  Future<void> saveProfileSettings(
+    int id, {
+    String? name,
+    String? url,
+    String? userAgent,
+    bool? autoUpdate,
+    int? intervalMin,
+    bool? useProxy,
+  }) => _guard(() async {
+    await repo.updateProfileSettings(
+      id,
+      name: name,
+      url: url,
+      userAgent: userAgent,
+      autoUpdate: autoUpdate,
+      intervalMin: intervalMin,
+      useProxy: useProxy,
+    );
+    await refreshProfiles();
+  });
 
   /// F-PRO-4: subscription downloads go through the local mixed port while connected.
   String? get _viaProxy => running ? '127.0.0.1:${settings.mixedPort}' : null;
@@ -1819,20 +2210,24 @@ class AppState extends ChangeNotifier {
   Future<void> setPrimaryGroup(String? name) => _guard(() async {
     final p = active;
     if (p == null) return;
-    await (db.update(db.profiles)..where((x) => x.id.equals(p.id))).write(ProfilesCompanion(primaryGroup: Value(name)));
-    await refreshProfiles();
-    final explicitGlobal = (gen?.config['proxy-groups'] as List? ?? const []).whereType<Map>().any(
-      (group) => group['name'] == 'GLOBAL',
+    await (db.update(db.profiles)..where((x) => x.id.equals(p.id))).write(
+      ProfilesCompanion(primaryGroup: Value(name)),
     );
-    if (!core.isRunning || settings.runMode != 'global' || explicitGlobal) return;
+    await refreshProfiles();
+    final explicitGlobal = (gen?.config['proxy-groups'] as List? ?? const [])
+        .whereType<Map>()
+        .any((group) => group['name'] == 'GLOBAL');
+    if (!core.isRunning || settings.runMode != 'global' || explicitGlobal) {
+      return;
+    }
     try {
       final target = primaryGroup?.name;
       if (target == null || api == null) throw StateError(tr('控制端点不可用'));
       await api!.select('GLOBAL', target);
     } catch (_) {
-      await (db.update(
-        db.profiles,
-      )..where((x) => x.id.equals(p.id))).write(ProfilesCompanion(primaryGroup: Value(p.primaryGroup)));
+      await (db.update(db.profiles)..where((x) => x.id.equals(p.id))).write(
+        ProfilesCompanion(primaryGroup: Value(p.primaryGroup)),
+      );
       await refreshProfiles();
       rethrow;
     }
@@ -1842,18 +2237,23 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------- borrowing (SPEC §3.8.2)
 
   Future<void> setRuleSource(int profileId, String source) => _guard(() async {
-        await repo.setRuleSource(profileId, source);
-        await refreshProfiles();
-        if (active?.id == profileId) await _apply();
-      });
+    await repo.setRuleSource(profileId, source);
+    await refreshProfiles();
+    if (active?.id == profileId) await _apply();
+  });
 
-  Future<void> setBorrowEntry(int profileId, String group, BorrowMode mode, {List<int> nodeIds = const []}) =>
+  Future<void> setBorrowEntry(
+    int profileId,
+    String group,
+    BorrowMode mode, {
+    List<int> nodeIds = const [],
+  }) => _guard(() async {
+    await repo.setBorrowEntry(profileId, group, mode, nodeIds: nodeIds);
+    if (active?.id == profileId) await _apply();
+  });
+
+  Future<void> resetBorrowEntry(int profileId, String group) =>
       _guard(() async {
-        await repo.setBorrowEntry(profileId, group, mode, nodeIds: nodeIds);
-        if (active?.id == profileId) await _apply();
-      });
-
-  Future<void> resetBorrowEntry(int profileId, String group) => _guard(() async {
         await repo.resetBorrowEntry(profileId, group);
         if (active?.id == profileId) await _apply();
       });
@@ -1862,11 +2262,11 @@ class AppState extends ChangeNotifier {
 
   /// Runs a node edit, then re-applies so the running config shows it.
   Future<void> editNodes(Future<void> Function() body) => _guard(() async {
-        await body();
-        dataRevision++;
-        await _apply();
-        notifyListeners();
-      });
+    await body();
+    dataRevision++;
+    await _apply();
+    notifyListeners();
+  });
 
   /// Name of the single own node in use, when the library runs one node.
   String? soloName;
@@ -1879,16 +2279,20 @@ class AppState extends ChangeNotifier {
     return soloName ?? tr('节点库');
   }
 
-  Future<void> reorderNodes(List<int> ids) => editNodes(() => repo.reorderNodes(ids));
-  Future<void> addLibraryPick(int nodeId) => editNodes(() => repo.addLibraryPick(nodeId));
-  Future<void> removeLibraryPick(int nodeId) => editNodes(() => repo.removeLibraryPick(nodeId));
+  Future<void> reorderNodes(List<int> ids) =>
+      editNodes(() => repo.reorderNodes(ids));
+  Future<void> addLibraryPick(int nodeId) =>
+      editNodes(() => repo.addLibraryPick(nodeId));
+  Future<void> removeLibraryPick(int nodeId) =>
+      editNodes(() => repo.removeLibraryPick(nodeId));
 
   /// Bumped whenever nodes, picks or profiles change, so pages that cache
   /// database reads know when to reload.
   int dataRevision = 0;
 
   /// docs/M3.2.md R7.
-  Future<void> setLibraryPicks(List<int> nodeIds) => editNodes(() => repo.setLibraryPicks(nodeIds));
+  Future<void> setLibraryPicks(List<int> nodeIds) =>
+      editNodes(() => repo.setLibraryPicks(nodeIds));
 
   // ---------------------------------------------------------------- import (SPEC §2.2 F-IMP-8)
 
@@ -1906,13 +2310,19 @@ class AppState extends ChangeNotifier {
   }) async {
     final nodes = <NodeInput>[
       for (final i in items)
-        if (i.kind == ImportKind.node) NodeInput(i.node!, raw: i.source, xray: i.xray, xrayOnly: i.xrayOnly),
+        if (i.kind == ImportKind.node)
+          NodeInput(i.node!, raw: i.source, xray: i.xray, xrayOnly: i.xrayOnly),
       // SPEC F-IMP-6: the outbounds of an Xray config run on Xray by default;
       // the ones mihomo can also read can be switched over.
       for (final i in items)
         if (i.kind == ImportKind.xrayJson)
           for (final n in i.xrayJson!.nodes)
-            NodeInput(n.mihomo ?? xraySummary(n.outbound, name: n.name), xray: n.outbound, xrayOnly: n.mihomo == null, engine: engineAutoXray),
+            NodeInput(
+              n.mihomo ?? xraySummary(n.outbound, name: n.name),
+              xray: n.outbound,
+              xrayOnly: n.mihomo == null,
+              engine: engineAutoXray,
+            ),
       for (final i in items)
         if (i.kind == ImportKind.singboxJson)
           for (final (idx, spec) in i.singboxJson!.nodes.indexed)
@@ -1920,12 +2330,15 @@ class AppState extends ChangeNotifier {
     ];
     final subs = <String>[
       for (final i in items)
-        if (i.kind == ImportKind.subscriptionUrl || (i.kind == ImportKind.ambiguousUrl && !ambiguousAsProxy.contains(i.line)))
+        if (i.kind == ImportKind.subscriptionUrl ||
+            (i.kind == ImportKind.ambiguousUrl &&
+                !ambiguousAsProxy.contains(i.line)))
           i.source,
     ];
     final errors = <String>[];
     for (final i in items) {
-      if (i.kind == ImportKind.ambiguousUrl && ambiguousAsProxy.contains(i.line)) {
+      if (i.kind == ImportKind.ambiguousUrl &&
+          ambiguousAsProxy.contains(i.line)) {
         try {
           nodes.add(NodeInput(parseShareLink(i.source)));
         } on FormatException catch (e) {
@@ -1944,7 +2357,12 @@ class AppState extends ChangeNotifier {
         try {
           final id = await repo.createSubscription(
             url: url,
-            name: subs.length == 1 && suggestedName != null && suggestedName.isNotEmpty ? suggestedName : null,
+            name:
+                subs.length == 1 &&
+                    suggestedName != null &&
+                    suggestedName.isNotEmpty
+                ? suggestedName
+                : null,
           );
           await repo.refreshSubscription(id, viaProxy: _viaProxy);
         } catch (e) {
@@ -1955,14 +2373,19 @@ class AppState extends ChangeNotifier {
       await _apply();
     });
     return [
-      if (added > 0) addToLibrary ? tr('已导入 {0} 个自建节点，并加入节点库', [added]) : tr('已导入 {0} 个自建节点', [added]),
+      if (added > 0)
+        addToLibrary
+            ? tr('已导入 {0} 个自建节点，并加入节点库', [added])
+            : tr('已导入 {0} 个自建节点', [added]),
       ...errors,
     ].join('\n');
   }
 
   /// Saves a node built in the form editor to the library (F-PRX-7).
   Future<void> createNode(ProxyMap spec, {bool addToLibrary = true}) =>
-      editNodes(() async { await repo.addToLibrary([spec], pick: addToLibrary); });
+      editNodes(() async {
+        await repo.addToLibrary([spec], pick: addToLibrary);
+      });
 
   /// F-PRX-7: a node filled in by hand (NodeBuilderPage). [mihomo] is null
   /// when only Xray can run it; [engine] is 'auto' for the recommended core.
@@ -1975,17 +2398,23 @@ class AppState extends ChangeNotifier {
   }) async {
     int? createdId;
     await editNodes(() async {
-        final input = mihomo != null
-            ? NodeInput(mihomo, xray: xray, engine: engine)
-            : NodeInput(xraySummary(xray!, name: name), xray: xray, xrayOnly: true, engine: engine);
-        final ids = await repo.addNodesToLibrary([input], pick: addToLibrary);
-        createdId = ids.single;
-      });
+      final input = mihomo != null
+          ? NodeInput(mihomo, xray: xray, engine: engine)
+          : NodeInput(
+              xraySummary(xray!, name: name),
+              xray: xray,
+              xrayOnly: true,
+              engine: engine,
+            );
+      final ids = await repo.addNodesToLibrary([input], pick: addToLibrary);
+      createdId = ids.single;
+    });
     return createdId;
   }
 
   /// F-PRX-12: run a node on mihomo or on the Xray plugin.
-  Future<void> setNodeEngine(int nodeId, String engine) => editNodes(() => repo.setEngine(nodeId, engine));
+  Future<void> setNodeEngine(int nodeId, String engine) =>
+      editNodes(() => repo.setEngine(nodeId, engine));
 
   /// SPEC §3.10: edits the Xray outbound of a library node.
   Future<void> saveXrayOutbound(int nodeId, Map<String, Object?> outbound) =>
@@ -2001,7 +2430,10 @@ class AppState extends ChangeNotifier {
 
   /// Builds the active profile with [overrides] instead of the stored ones,
   /// without touching the core (override editor preview).
-  Future<ApplyOutcome?> preview({List<OverrideItem>? overrides, int? profileId}) async {
+  Future<ApplyOutcome?> preview({
+    List<OverrideItem>? overrides,
+    int? profileId,
+  }) async {
     final id = profileId ?? active?.id;
     if (id == null) return null;
     return applier.build(id, managed: settings.managed, overrides: overrides);
@@ -2068,7 +2500,14 @@ class AppState extends ChangeNotifier {
   /// [passphrase] is given.
   Future<File> exportBackup({String? passphrase}) async {
     await prepareGeodata();
-    final zip = await buildBackup(db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings.export());
+    await _collectUsage();
+    await trafficUsage.drained;
+    final zip = await buildBackup(
+      db: db,
+      dataDir: dataDir,
+      mihomoHome: mihomoHome(this),
+      settings: settings.export(),
+    );
     final dir = Directory('${dataDir.path}/backup');
     if (await dir.exists()) await dir.delete(recursive: true);
     await dir.create(recursive: true);
@@ -2108,7 +2547,9 @@ class AppState extends ChangeNotifier {
       final err = await core.seal(inF.path, outF.path, passphrase, open: true);
       await inF.delete();
       if (err != null) {
-        throw BackupException(err.contains('wrong passphrase') ? tr('口令不对，或者文件已损坏') : err);
+        throw BackupException(
+          err.contains('wrong passphrase') ? tr('口令不对，或者文件已损坏') : err,
+        );
       }
       zip = await outF.readAsBytes();
       await outF.delete();
@@ -2118,37 +2559,47 @@ class AppState extends ChangeNotifier {
 
   /// Replaces everything with the backup. The core is stopped first.
   Future<void> restore(BackupContents c) => _guard(() async {
-        repo.invalidateInFlight();
-        if (_sysProxyPort != null) {
-          try {
-            await core.setSystemProxy(false);
-            _sysProxyPort = null;
-          } catch (_) {}
-        }
-        await _stopTun(force: true);
-        if (core.isRunning) {
-          await core.stop();
-          _detach();
-        }
-        await prepareGeodata();
-        await ensureGeodata(mihomoHome(this));
-        await restoreBackup(c, db: db, dataDir: dataDir, mihomoHome: mihomoHome(this), settings: settings);
-        repo.invalidateInFlight();
-        if (core is AndroidCore) {
-          await (core as AndroidCore).clearSnapshot();
-        }
-        applier.xrayPorts.reset();
-        _tunPorts.reset();
-        _xrayTriedAt.clear();
-        _cardSent = null;
-        gen = null;
-        libraryId = await repo.libraryId();
-        await refreshProfiles();
-        if (active == null && libraryId != null) {
-          await repo.setActive(libraryId!);
-          await refreshProfiles();
-        }
-      });
+    repo.invalidateInFlight();
+    if (_sysProxyPort != null) {
+      try {
+        await core.setSystemProxy(false);
+        _sysProxyPort = null;
+      } catch (_) {}
+    }
+    await _stopTun(force: true);
+    if (core.isRunning) {
+      await core.stop();
+      _detach();
+    }
+    await prepareGeodata();
+    await ensureGeodata(mihomoHome(this));
+    await _collectUsage();
+    await trafficUsage.drained;
+    await restoreBackup(
+      c,
+      db: db,
+      dataDir: dataDir,
+      mihomoHome: mihomoHome(this),
+      settings: settings,
+    );
+    await trafficUsage.reload();
+    if (!_disposed) trafficStatsRevision.value++;
+    repo.invalidateInFlight();
+    if (core is AndroidCore) {
+      await (core as AndroidCore).clearSnapshot();
+    }
+    applier.xrayPorts.reset();
+    _tunPorts.reset();
+    _xrayTriedAt.clear();
+    _cardSent = null;
+    gen = null;
+    libraryId = await repo.libraryId();
+    await refreshProfiles();
+    if (active == null && libraryId != null) {
+      await repo.setActive(libraryId!);
+      await refreshProfiles();
+    }
+  });
 
   // ---------------------------------------------------------------- diagnostics (F-OVR-5)
 
@@ -2158,8 +2609,15 @@ class AppState extends ChangeNotifier {
     if (!core.isRunning || id == null) return null;
     final last =
         await (db.select(db.appliedConfigs)
-              ..where((c) => c.profileId.equals(id) & c.status.isIn(['active', 'last_good']))
-              ..orderBy([(c) => OrderingTerm.desc(c.createdAt), (c) => OrderingTerm.desc(c.id)])
+              ..where(
+                (c) =>
+                    c.profileId.equals(id) &
+                    c.status.isIn(['active', 'last_good']),
+              )
+              ..orderBy([
+                (c) => OrderingTerm.desc(c.createdAt),
+                (c) => OrderingTerm.desc(c.id),
+              ])
               ..limit(1))
             .getSingleOrNull();
     if (last == null) return null;
@@ -2167,22 +2625,23 @@ class AppState extends ChangeNotifier {
     return await f.exists() ? f.readAsString() : null;
   }
 
-  Future<List<AppliedConfig>> recentApplies() => (db.select(db.appliedConfigs)
-        ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
-        ..limit(30))
-      .get();
+  Future<List<AppliedConfig>> recentApplies() =>
+      (db.select(db.appliedConfigs)
+            ..orderBy([(c) => OrderingTerm.desc(c.createdAt)])
+            ..limit(30))
+          .get();
 
   /// For the diagnostics page: a short JSON summary of the app state.
   String diagnosticsSummary() => const JsonEncoder.withIndent('  ').convert({
-        'status': status.state.name,
-        'profile': active?.name,
-        'ruleSource': active?.ruleSource,
-        'mode': settings.runMode,
-        'appMode': settings.appMode.name,
-        'groups': groups.length,
-        'warnings': lastWarnings,
-        'lastError': lastError == null ? null : redact(lastError!),
-      });
+    'status': status.state.name,
+    'profile': active?.name,
+    'ruleSource': active?.ruleSource,
+    'mode': settings.runMode,
+    'appMode': settings.appMode.name,
+    'groups': groups.length,
+    'warnings': lastWarnings,
+    'lastError': lastError == null ? null : redact(lastError!),
+  });
 
   /// F-SET-10: exports a redacted diagnostics bundle (.zip) containing
   /// device/runtime info, redacted running config, recent applies, and logs.
@@ -2192,7 +2651,9 @@ class AppState extends ChangeNotifier {
     String? winUpdateLog;
     if (Platform.isWindows && !demoMode) {
       try {
-        final f = File('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates${Platform.pathSeparator}mimox-update.log');
+        final f = File(
+          '${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates${Platform.pathSeparator}mimox-update.log',
+        );
         if (await f.exists()) winUpdateLog = await f.readAsString();
       } catch (_) {}
     }
@@ -2260,7 +2721,7 @@ class AppState extends ChangeNotifier {
     _notices.close();
     _takeoverNeeds.close();
     core.dispose();
-    db.close();
+    unawaited(trafficUsage.drained.then((_) => db.close()));
     super.dispose();
   }
 }

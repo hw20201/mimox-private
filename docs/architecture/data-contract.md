@@ -47,7 +47,11 @@
 
 ## 4. 持久化、导出与恢复
 
-**基线格式。** 当前 SQLite schema 为 6，ZIP 格式为 1；加密封装魔数为 `MIMOXBK1`。旧归档保留行 ID，包含原文、设置和可携带的 provider 文件；`applied_configs` 等本次安装的运行记录不导入。现有设置导出明确排除 `webdav.pass`。口令封装、ZIP 格式、SQLite 版本、编译计划版本和宿主协议分别演进。新实现保留既有明文与口令备份入口，在 UI 中明确展示选用方式和明文归档内容的敏感性。[数据库迁移](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/lib/data/db.dart#L193) · [归档](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/lib/app/backup.dart) · [设置过滤](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/lib/app/settings.dart) · [加密格式](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/core/tools/seal.go)
+**流量记录（1.0.27 起）。** [版本 7](../../lib/data/db.dart) 新增以本地日期和小时为主键的 `traffic_usage_hours`，只留上传和下载字节数。Android 由 `:core` 服务在通知采样及正常关闭前读取 `traffic.watch` 的累计值，原子替换私有 `run/usage-v1` 文件。每行保存小时结束前最近一次采样的累计值。界面按未入账差额补记，小时记录和 `traffic_usage_state` 读取进度在同一事务提交。提交后再写 `.ack` 供服务压缩文件，丢失回执不影响重读。其他平台沿用本次核心的累计计数。跨小时的增量归到采样时段，长时间休眠或强制终止可能造成归档偏差或丢失最后一次采样后的增量。更新记录时清理早于最近 400 个本地自然日的记录。
+
+[备份](../../lib/app/backup.dart)包含小时汇总，恢复 v7 时以归档记录替换，恢复没有流量表的旧备份时保留本机已有记录。读取进度、日志和回执仅留在本机。v6 及更早版本无法导入 v7 备份，回退需使用升级前的备份。
+
+**基线格式。** 当前 SQLite schema 为 7，ZIP 格式为 1；加密封装魔数为 `MIMOXBK1`。旧归档保留行 ID，包含原文、设置和可携带的 provider 文件；`applied_configs` 等本次安装的运行记录不导入。现有设置导出明确排除 `webdav.pass`。口令封装、ZIP 格式、SQLite 版本、编译计划版本和宿主协议分别演进。新实现保留既有明文与口令备份入口，在 UI 中明确展示选用方式和明文归档内容的敏感性。[数据库迁移](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/lib/data/db.dart#L193) · [归档](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/lib/app/backup.dart) · [设置过滤](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/lib/app/settings.dart) · [加密格式](https://github.com/seweratian/mimox/blob/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e/core/tools/seal.go)
 
 **一致导出。** 一次读事务复制所需行及数据库指向的原文清单，记录偏好快照与资料世代；在复制期间锁定所引用的文件，或者复制到私有暂存区再解除锁定。可重新下载的缓存标注为可选。新归档记录成员大小与摘要；旧归档按其旧校验规则读取。归档发布前回读、核对清单，最后同卷替换目标文件。并发刷新和原文垃圾回收期间也要能完整恢复生成的归档。采用设备密钥保护本机秘密时，跨设备导出必须明确哪些秘密经用户选择重新封装，哪些需要重新录入；操作系统句柄和设备密钥始终留在本机。
 

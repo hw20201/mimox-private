@@ -13,6 +13,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
+import '../capsule/popup.dart' as capsule;
 import '../prism_bridge.dart';
 import '../theme.dart';
 import 'world_land.dart';
@@ -408,7 +409,7 @@ class _GlobeState extends State<Globe> with SingleTickerProviderStateMixin {
 
   Widget _capsule(GlobePin pin, TextStyle style) => PrismBridge(
     child: Builder(
-      builder: (context) => prism.PopupAnchor(
+      builder: (context) => capsule.PopupAnchor(
         key: ValueKey('region-anchor-${pin.id}'),
         targetBuilder: (open) {
           void begin() {

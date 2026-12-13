@@ -25,7 +25,13 @@ const backupFormat = 1;
 /// Files in mihomo's home that are not worth carrying: bundled geodata,
 /// the runtime cache and the generated config.
 const _skipHome = {
-  'geosite.dat', 'geoip.dat', 'geoip.metadb', 'country.mmdb', 'asn.mmdb', 'cache.db', 'config.yaml',
+  'geosite.dat',
+  'geoip.dat',
+  'geoip.metadb',
+  'country.mmdb',
+  'asn.mmdb',
+  'cache.db',
+  'config.yaml',
 };
 
 class BackupException implements Exception {
@@ -47,16 +53,23 @@ Future<List<int>> buildBackup({
     a.addFile(ArchiveFile(name, bytes.length, bytes));
   }
 
-  addText('manifest.json', jsonEncode({
-    'app': 'MimoX',
-    'format': backupFormat,
-    'schema': db.schemaVersion,
-    'created': DateTime.now().toUtc().toIso8601String(),
-  }));
+  addText(
+    'manifest.json',
+    jsonEncode({
+      'app': 'MimoX',
+      'format': backupFormat,
+      'schema': db.schemaVersion,
+      'created': DateTime.now().toUtc().toIso8601String(),
+    }),
+  );
   addText('db.json', jsonEncode(await dumpDb(db)));
   addText('settings.json', jsonEncode(settings));
 
-  Future<void> addDir(Directory d, String prefix, {bool Function(String name)? skip}) async {
+  Future<void> addDir(
+    Directory d,
+    String prefix, {
+    bool Function(String name)? skip,
+  }) async {
     if (!await d.exists()) return;
     await for (final e in d.list(recursive: true, followLinks: false)) {
       if (e is! File) continue;
@@ -68,8 +81,12 @@ Future<List<int>> buildBackup({
   }
 
   await addDir(Directory('${dataDir.path}/raw'), 'files/raw');
-  await addDir(mihomoHome, 'files/mihomo',
-      skip: (rel) => _skipHome.contains(rel.toLowerCase()) || rel.endsWith('.tmp'));
+  await addDir(
+    mihomoHome,
+    'files/mihomo',
+    skip: (rel) =>
+        _skipHome.contains(rel.toLowerCase()) || rel.endsWith('.tmp'),
+  );
   return ZipEncoder().encode(a);
 }
 
@@ -99,7 +116,9 @@ BackupContents readBackup(List<int> zip) {
   }
 
   final manifestText = text('manifest.json');
-  if (manifestText == null) throw BackupException(tr('不是 MimoX 备份（缺少 manifest.json）'));
+  if (manifestText == null) {
+    throw BackupException(tr('不是 MimoX 备份（缺少 manifest.json）'));
+  }
   final Map<String, Object?> manifest;
   try {
     final m = jsonDecode(manifestText);
@@ -113,7 +132,9 @@ BackupContents readBackup(List<int> zip) {
   if (manifest['app'] != 'MimoX') throw BackupException(tr('不是 MimoX 备份'));
   final fmt = manifest['format'];
   if (fmt is! int && fmt != null) throw BackupException(tr('不是有效的备份文件'));
-  if ((fmt as int? ?? 0) > backupFormat) throw BackupException(tr('备份来自更新版本的 MimoX，请先升级'));
+  if ((fmt as int? ?? 0) > backupFormat) {
+    throw BackupException(tr('备份来自更新版本的 MimoX，请先升级'));
+  }
 
   final tables = <String, List<Map<String, Object?>>>{};
   // A backup without its database would restore as empty tables and wipe
@@ -126,13 +147,19 @@ BackupContents readBackup(List<int> zip) {
   } catch (_) {
     throw BackupException(tr('不是有效的备份文件'));
   }
-  if (dbJson is! Map || !dbJson.containsKey('profiles') || !dbJson.containsKey('nodes')) {
+  if (dbJson is! Map ||
+      !dbJson.containsKey('profiles') ||
+      !dbJson.containsKey('nodes')) {
     throw BackupException(tr('备份不完整：数据库里缺少配置或节点表，没有恢复'));
   }
   for (final e in dbJson.entries) {
     final rows = e.value;
-    if (rows is! List || rows.any((r) => r is! Map)) throw BackupException(tr('不是有效的备份文件'));
-    tables['${e.key}'] = [for (final r in rows) Map<String, Object?>.from(r as Map)];
+    if (rows is! List || rows.any((r) => r is! Map)) {
+      throw BackupException(tr('不是有效的备份文件'));
+    }
+    tables['${e.key}'] = [
+      for (final r in rows) Map<String, Object?>.from(r as Map),
+    ];
   }
   final settingsText = text('settings.json');
   if (settingsText == null) throw BackupException(tr('不是有效的备份文件'));
@@ -151,7 +178,11 @@ BackupContents readBackup(List<int> zip) {
     if (!f.isFile || !f.name.startsWith('files/')) continue;
     final rel = f.name.substring(6);
     // Zip-slip guard: only plain relative paths.
-    if (rel.isEmpty || rel.startsWith('/') || rel.split('/').contains('..') || rel.contains('\\') || rel.contains(':')) {
+    if (rel.isEmpty ||
+        rel.startsWith('/') ||
+        rel.split('/').contains('..') ||
+        rel.contains('\\') ||
+        rel.contains(':')) {
       throw BackupException(tr('备份里有不安全的路径：{0}', [f.name]));
     }
     files[rel] = f.content;
@@ -159,7 +190,9 @@ BackupContents readBackup(List<int> zip) {
   // Every subscription's raw file the database points at must be there.
   for (final p in tables['profiles'] ?? const <Map<String, Object?>>[]) {
     final rel = p['rawRelPath'];
-    if (rel is String && rel.isNotEmpty && (!rel.startsWith('raw/') || !files.containsKey(rel))) {
+    if (rel is String &&
+        rel.isNotEmpty &&
+        (!rel.startsWith('raw/') || !files.containsKey(rel))) {
       throw BackupException(tr('备份不完整：缺少文件 {0}，没有恢复', [rel]));
     }
   }
@@ -179,9 +212,14 @@ Future<void> restoreBackup(
     throw BackupException(tr('不是有效的备份文件'));
   }
   for (final table in _tables(db)) {
-    // These two tables were added after the initial backup schema.
-    if (schema < 2 && table == db.libraryPicks || schema < 6 && table == db.proxifierRules) continue;
-    if (!c.tables.containsKey(table.actualTableName)) throw BackupException(tr('不是有效的备份文件'));
+    if (schema < 2 && table == db.libraryPicks ||
+        schema < 6 && table == db.proxifierRules ||
+        schema < 7 && table == db.trafficUsageHours) {
+      continue;
+    }
+    if (!c.tables.containsKey(table.actualTableName)) {
+      throw BackupException(tr('不是有效的备份文件'));
+    }
   }
   await dataDir.create(recursive: true);
   final stage = await dataDir.createTemp('restore-');
@@ -194,10 +232,14 @@ Future<void> restoreBackup(
   Future<void> ensureDirectory(Directory dir) async {
     final type = await FileSystemEntity.type(dir.path, followLinks: false);
     if (type == FileSystemEntityType.directory) return;
-    if (type != FileSystemEntityType.notFound) throw FileSystemException('Expected a directory', dir.path);
+    if (type != FileSystemEntityType.notFound) {
+      throw FileSystemException('Expected a directory', dir.path);
+    }
     await ensureDirectory(dir.parent);
     await dir.create();
-    undo.add(() async { await dir.delete(); });
+    undo.add(() async {
+      await dir.delete();
+    });
   }
 
   try {
@@ -205,8 +247,10 @@ Future<void> restoreBackup(
     final homeFiles = <String, File>{};
     for (final e in c.files.entries) {
       final parts = e.key.split('/');
-      if (parts.length < 2 || parts.any((part) => part.isEmpty || part == '.' || part == '..') ||
-          e.key.contains('\\') || e.key.contains(':')) {
+      if (parts.length < 2 ||
+          parts.any((part) => part.isEmpty || part == '.' || part == '..') ||
+          e.key.contains('\\') ||
+          e.key.contains(':')) {
         throw BackupException(tr('不是有效的备份文件'));
       }
       final File file;
@@ -217,7 +261,8 @@ Future<void> restoreBackup(
         // the app data and the core home are on separate disks.
         if (homeStage == null) {
           var parent = mihomoHome.parent;
-          while (await FileSystemEntity.type(parent.path, followLinks: false) == FileSystemEntityType.notFound) {
+          while (await FileSystemEntity.type(parent.path, followLinks: false) ==
+              FileSystemEntityType.notFound) {
             parent = parent.parent;
           }
           homeStage = await parent.createTemp('mihomo-restore-');
@@ -235,14 +280,22 @@ Future<void> restoreBackup(
     await db.transaction(() async {
       await loadDb(db, c.tables);
       if (schema < 4) await db.ownNodesIntoLibrary();
-      if (schema < 5) await db.customStatement("UPDATE nodes SET engine = 'auto' WHERE engine = 'mihomo'");
+      if (schema < 5) {
+        await db.customStatement(
+          "UPDATE nodes SET engine = 'auto' WHERE engine = 'mihomo'",
+        );
+      }
       final raw = Directory('${dataDir.path}/raw');
       if (await raw.exists()) {
         final old = await raw.rename('${stage.path}/previous-raw');
-        undo.add(() async { await old.rename(raw.path); });
+        undo.add(() async {
+          await old.rename(raw.path);
+        });
       }
       await stagedRaw.rename(raw.path);
-      undo.add(() async { await raw.rename(stagedRaw.path); });
+      undo.add(() async {
+        await raw.rename(stagedRaw.path);
+      });
 
       for (final e in homeFiles.entries) {
         var parent = mihomoHome;
@@ -253,17 +306,27 @@ Future<void> restoreBackup(
           await ensureDirectory(parent);
         }
         final target = File('${parent.path}/${parts.last}');
-        final type = await FileSystemEntity.type(target.path, followLinks: false);
+        final type = await FileSystemEntity.type(
+          target.path,
+          followLinks: false,
+        );
         if (type == FileSystemEntityType.file) {
           final old = File('${homeStage!.path}/previous/${e.key}');
           await old.parent.create(recursive: true);
           await target.rename(old.path);
-          undo.add(() async { await old.rename(target.path); });
+          undo.add(() async {
+            await old.rename(target.path);
+          });
         } else if (type != FileSystemEntityType.notFound) {
-          throw FileSystemException('Expected a regular provider file', target.path);
+          throw FileSystemException(
+            'Expected a regular provider file',
+            target.path,
+          );
         }
         await e.value.rename(target.path);
-        undo.add(() async { await target.delete(); });
+        undo.add(() async {
+          await target.delete();
+        });
       }
       if (settings != null) {
         final previous = settings.export();
@@ -284,7 +347,9 @@ Future<void> restoreBackup(
     }
     if (rollbackError != null) {
       keepRecoveryFiles = true;
-      throw BackupException('Restore rollback failed ($rollbackError). Recovery files: ${stage.path}, ${homeStage?.path ?? stage.path}');
+      throw BackupException(
+        'Restore rollback failed ($rollbackError). Recovery files: ${stage.path}, ${homeStage?.path ?? stage.path}',
+      );
     }
     rethrow;
   } finally {
@@ -306,30 +371,44 @@ Future<void> restoreBackup(
 
 /// Tables in an order that satisfies foreign keys on insert.
 List<TableInfo<Table, Object?>> _tables(AppDb db) => [
-      db.profiles, db.nodes, db.groups, db.groupAdditions, db.selections,
-      db.rules, db.providers, db.overrides, db.borrowGroupMap, db.libraryPicks, db.proxifierRules,
-      // applied_configs is not carried: it points at files the new install regenerates.
-    ];
+  db.profiles, db.nodes, db.groups, db.groupAdditions, db.selections,
+  db.rules, db.providers, db.overrides, db.borrowGroupMap, db.libraryPicks,
+  db.proxifierRules, db.trafficUsageHours,
+  // Core counter baselines are device-local and intentionally not carried.
+  // applied_configs is not carried: it points at files the new install regenerates.
+];
 
 Future<Map<String, List<Map<String, Object?>>>> dumpDb(AppDb db) async => {
-      for (final t in _tables(db))
-        t.actualTableName: [
-          for (final row in await db.select(t).get()) (row as DataClass).toJson(serializer: _ser),
-        ],
-    };
+  for (final t in _tables(db))
+    t.actualTableName: [
+      for (final row in await db.select(t).get())
+        (row as DataClass).toJson(serializer: _ser),
+    ],
+};
 
-Future<void> loadDb(AppDb db, Map<String, List<Map<String, Object?>>> tables) async {
+Future<void> loadDb(
+  AppDb db,
+  Map<String, List<Map<String, Object?>>> tables,
+) async {
   final known = {for (final t in _tables(db)) t.actualTableName};
   final unknown = tables.keys.where((k) => !known.contains(k)).toList();
-  if (unknown.isNotEmpty) throw BackupException(tr('备份里有不认识的数据表：{0}', [unknown.join(', ')]));
+  if (unknown.isNotEmpty) {
+    throw BackupException(tr('备份里有不认识的数据表：{0}', [unknown.join(', ')]));
+  }
   await db.transaction(() async {
     for (final t in _tables(db).reversed) {
+      // A pre-v7 backup has no usage data and must not erase local history.
+      if (t == db.trafficUsageHours && !tables.containsKey(t.actualTableName)) {
+        continue;
+      }
       await db.delete(t).go();
     }
     await db.delete(db.appliedConfigs).go();
     for (final t in _tables(db)) {
-      for (final row in tables[t.actualTableName] ?? const <Map<String, Object?>>[]) {
-        final Insertable<Object?> data = t.map(_toColumns(t, row)) as Insertable<Object?>;
+      for (final row
+          in tables[t.actualTableName] ?? const <Map<String, Object?>>[]) {
+        final Insertable<Object?> data =
+            t.map(_toColumns(t, row)) as Insertable<Object?>;
         await db.into(t).insert(data);
       }
     }
@@ -339,7 +418,10 @@ Future<void> loadDb(AppDb db, Map<String, List<Map<String, Object?>>> tables) as
 const _ser = ValueSerializer.defaults();
 
 /// toJson keys are camelCase Dart getters; `map` wants SQL column names.
-Map<String, Object?> _toColumns(TableInfo<Table, Object?> t, Map<String, Object?> json) {
+Map<String, Object?> _toColumns(
+  TableInfo<Table, Object?> t,
+  Map<String, Object?> json,
+) {
   final out = <String, Object?>{};
   for (final c in t.$columns) {
     final key = _camel(c.$name);
@@ -352,5 +434,9 @@ Map<String, Object?> _toColumns(TableInfo<Table, Object?> t, Map<String, Object?
 
 String _camel(String snake) {
   final parts = snake.split('_');
-  return parts.first + parts.skip(1).map((p) => p.isEmpty ? p : p[0].toUpperCase() + p.substring(1)).join();
+  return parts.first +
+      parts
+          .skip(1)
+          .map((p) => p.isEmpty ? p : p[0].toUpperCase() + p.substring(1))
+          .join();
 }

@@ -155,8 +155,11 @@ const _initialSource = (visible: true, top: 24.0, label: 'View nodes');
 Future<void> _pump(
   WidgetTester t, {
   ValueNotifier<_SourceState>? source,
+  ValueNotifier<Color>? background,
 }) async {
   final live = source ?? ValueNotifier(_initialSource);
+  final backdrop = background ?? ValueNotifier(spaceShade.bg);
+  if (background == null) addTearDown(backdrop.dispose);
   if (source == null) addTearDown(live.dispose);
   t.view.physicalSize = _viewport;
   t.view.devicePixelRatio = 1;
@@ -172,8 +175,11 @@ Future<void> _pump(
         builder: (context, child) => PrismBridge(
           child: prism.LiquidGlassHost(enabled: true, child: child!),
         ),
-        home: Scaffold(
-          body: ValueListenableBuilder<_SourceState>(
+        home: ValueListenableBuilder<Color>(
+          valueListenable: backdrop,
+          builder: (_, color, child) =>
+              Scaffold(backgroundColor: color, body: child),
+          child: ValueListenableBuilder<_SourceState>(
             valueListenable: live,
             builder: (_, value, _) => Padding(
               padding: EdgeInsets.fromLTRB(24, value.top, 24, 24),
@@ -215,6 +221,37 @@ Future<void> _pump(
 }
 
 void main() {
+  testWidgets('open panel admits a little light without washing out the list', (
+    t,
+  ) async {
+    final background = ValueNotifier<Color>(Colors.black);
+    addTearDown(background.dispose);
+    await _pump(t, background: background);
+    await t.tap(find.text('View nodes'));
+    await t.pumpAndSettle(_frameStep);
+    final route = _panelRoute(t);
+    expect(route.opaque, isFalse);
+    expect(route.animation!.isCompleted, isTrue);
+    final inside = t.getRect(find.byType(ProfilePanelFrame)).deflate(24);
+    expect(inside.contains(t.getCenter(find.text('Node 0'))), isTrue);
+    final black = await _frame(t);
+    background.value = Colors.white;
+    await t.pumpAndSettle(_frameStep);
+    final white = await _frame(t);
+    final outside = _difference(
+      black,
+      white,
+      const Rect.fromLTWH(0, 560, 10, 72),
+    );
+    expect(outside.mean, greaterThan(100));
+    final tint = _difference(black, white, inside);
+    debugPrint(
+      'PANEL_TINT mean=${tint.mean} worst=${tint.worstTile} outside=${outside.mean}',
+    );
+    expect(tint.mean, greaterThan(1));
+    expect(tint.worstTile, lessThanOrEqualTo(26));
+  });
+
   testWidgets('capsule settles before handing the glass back to its button', (
     t,
   ) async {

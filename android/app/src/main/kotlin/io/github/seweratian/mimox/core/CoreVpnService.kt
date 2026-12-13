@@ -149,6 +149,17 @@ class CoreVpnService : VpnService() {
     /** Main-thread only; retain the gate across runs until the old refresh returns. */
     private var trafficTickPending = false
 
+    // Concord's counters belong to the process, not the activity or service instance.
+    // This is ancillary telemetry: errors must not interrupt notifications or shutdown.
+    private fun recordUsage(snapshot: org.json.JSONObject? = null) {
+        if (!concordRunning) return
+        runCatching {
+            val sample = snapshot ?: ConcordHost.call("traffic.watch").getJSONObject("snapshot")
+            val journal = usageJournal ?: TrafficJournal(CoreProtocol.runDir(this)).also { usageJournal = it }
+            journal.sample(sample.getLong("totalUp"), sample.getLong("totalDown"))
+        }.onFailure { Log.d(TAG, "traffic totals unavailable") }
+    }
+
     private val trafficTick = object : Runnable {
         override fun run() {
             if (state != State.RUNNING) return
@@ -164,6 +175,7 @@ class CoreVpnService : VpnService() {
                 // ColorOS / OriginOS do not rate-limit or fold the notification.
                 if (readNode || !notifiedRunning) {
                     refreshAsync {
+                        recordUsage()
                         val c = CardNodes.load(this@CoreVpnService)
                         val nextNode = if (c == null) null else (CardNodes.now(this@CoreVpnService, secret, c.group) ?: cardNode)
                         main.post {
@@ -193,6 +205,7 @@ class CoreVpnService : VpnService() {
                             // The initial snapshot contains current bytes/s. call() closes
                             // its session, so this leaves no traffic subscription behind.
                             val snapshot = ConcordHost.call("traffic.watch").getJSONObject("snapshot")
+                            if (readNode) recordUsage(snapshot)
                             longArrayOf(snapshot.getLong("up"), snapshot.getLong("down"))
                         },
                         legacyTraffic = { NativeCore.nativeTraffic() },
@@ -424,6 +437,7 @@ class CoreVpnService : VpnService() {
     /** Stops whichever core is running. Runs on [worker]. */
     private fun stopNativeCore() {
         if (concordRunning) {
+            recordUsage()
             ConcordHost.shutdown()
             concordRunning = false
         } else {
@@ -1212,6 +1226,7 @@ class CoreVpnService : VpnService() {
 
     companion object {
         /** Read by the tiles (same :core process). */
+        private var usageJournal: TrafficJournal? = null
         @Volatile var current: State = State.IDLE
         @Volatile var activeSecret: String = ""
         @Volatile var activeNode: String? = null

@@ -14,7 +14,7 @@
 
 ## 当前分支状态
 
-本页按 **应用 1.0.26+127** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。
+本页按 **应用 1.0.27+128** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。
 
 | 范围 | 当前实现与边界 |
 | --- | --- |

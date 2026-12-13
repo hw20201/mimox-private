@@ -55,6 +55,10 @@ const _avoidGap = 8.0;
 
 const _cardInset = 8.0;
 
+// The glaze covers the frosted backdrop only. Text, controls and the fine
+// rim stay at full contrast on both the moving and the resting surface.
+Color _readingTint(Color surface) => surface.withValues(alpha: .90);
+
 const _itemRadius = AppCorner.md;
 
 const _cardRadius = _itemRadius + _cardInset;
@@ -364,6 +368,9 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
     Widget child,
   ) {
     final colorScheme = context.colorScheme;
+    final panelFill = SurfaceLevel.floatingOf(colorScheme)
+        .colorOf(colorScheme)
+        .withValues(alpha: 1);
     final glass = LiquidGlassScope.of(context);
     return Stack(
       children: [
@@ -387,8 +394,7 @@ class AnchoredPopupRoute<T> extends PopupRoute<T> {
               sourceImage: sourceImage,
               sourceLostFrom: _sourceLostFrom,
               bareSource: bareSource,
-              surfaceColor: SurfaceLevel.floatingOf(colorScheme)
-                  .colorOf(colorScheme),
+              surfaceColor: panelFill,
               shadows: menuShadows(colorScheme),
               glass: glass
                   ? (
@@ -1150,12 +1156,7 @@ class _RenderPopupMorph extends RenderProxyBox {
       );
     }
     _paintShadows(context.canvas, path, platter.shift(offset), radius, settled);
-    final Color fill;
-    if (glass == null) {
-      fill = Color.lerp(_sourceColor, _surfaceColor, settled)!;
-    } else {
-      fill = _sourceColor.withValues(alpha: _sourceColor.a * (1 - settled));
-    }
+    final fill = _panelFill(settled);
     context.canvas.drawPath(path, Paint()..color = fill);
     rim?.paintLine(context.canvas, platter.shift(offset), radius);
     if (image != null && droplet != null) {
@@ -1286,9 +1287,7 @@ class _RenderPopupMorph extends RenderProxyBox {
       radius,
       material,
     );
-    final fill = glass == null
-        ? Color.lerp(_sourceColor, _surfaceColor, material)!
-        : _sourceColor.withValues(alpha: _sourceColor.a * (1 - material));
+    final fill = _panelFill(material);
     context.canvas.drawPath(path, Paint()..color = fill);
     rim?.paintLine(context.canvas, platter.shift(offset), radius);
     final sourceUnder = math.min(1.0, settled / _glyphUnderAt);
@@ -1327,6 +1326,12 @@ class _RenderPopupMorph extends RenderProxyBox {
       );
     }
   }
+
+  Color _panelFill(double progress) => Color.lerp(
+    _sourceColor,
+    _glass == null ? _surfaceColor : _readingTint(_surfaceColor),
+    _smooth(progress / 0.45),
+  )!;
 
   void _paintShadows(
     Canvas canvas,
@@ -1620,6 +1625,7 @@ class PopupAnchor extends StatefulWidget {
     required this.popupBuilder,
     this.placement = PopupPlacement.overAnchorEnd,
     this.bare = false,
+    this.openOnTap = false,
   });
 
   final Widget Function(PopupOpen open) targetBuilder;
@@ -1630,6 +1636,9 @@ class PopupAnchor extends StatefulWidget {
 
   /// Whether the target shows no surface of its own at rest, as a bar's title.
   final bool bare;
+
+  /// Allow a draggable control to win the gesture arena before opening.
+  final bool openOnTap;
 
   @override
   State<PopupAnchor> createState() => _PopupAnchorState();
@@ -1904,19 +1913,20 @@ class _PopupAnchorState extends State<PopupAnchor> {
     return RawGestureDetector(
       excludeFromSemantics: true,
       gestures: {
-        _PopupPressRecognizer:
-            GestureRecognizerFactoryWithHandlers<_PopupPressRecognizer>(
-              () => _PopupPressRecognizer(debugOwner: this),
-              (recognizer) => recognizer
-                ..delay = Scrollable.maybeOf(context) == null
-                    ? Duration.zero
-                    : kPressTimeout
-                ..canOpen = _canOpen
-                ..onPress = _handlePress
-                ..onMove = _handlePointerMove
-                ..onUp = _handlePointerUp
-                ..onCancel = _handlePressCancel,
-            ),
+        if (!widget.openOnTap)
+          _PopupPressRecognizer:
+              GestureRecognizerFactoryWithHandlers<_PopupPressRecognizer>(
+                () => _PopupPressRecognizer(debugOwner: this),
+                (recognizer) => recognizer
+                  ..delay = Scrollable.maybeOf(context) == null
+                      ? Duration.zero
+                      : kPressTimeout
+                  ..canOpen = _canOpen
+                  ..onPress = _handlePress
+                  ..onMove = _handlePointerMove
+                  ..onUp = _handlePointerUp
+                  ..onCancel = _handlePressCancel,
+              ),
       },
       child: ValueListenableBuilder<bool>(
         valueListenable: _sourceHidden,
@@ -3383,7 +3393,10 @@ class _RenderPopupMenuCard extends RenderProxyBox {
     final radius = _radius;
     final shape = AppShape.all(radius).getOuterPath(rect);
     final glass = _glass;
-    if (glass == null) {
+    if (_bare) {
+      _pane.clear();
+    } else if (glass == null) {
+      _pane.clear();
       final canvas = context.canvas;
       final surface = shape.shift(offset);
       final corners = AppRadius.all(radius);
@@ -3393,20 +3406,23 @@ class _RenderPopupMenuCard extends RenderProxyBox {
           shadow.toPaint(),
         );
       }
-      canvas.drawPath(surface, Paint()..color = _fill);
-    } else if (_bare) {
-      _pane.clear();
+      canvas.drawPath(surface, Paint()..color = _fill.withValues(alpha: 1));
     } else {
+      final target = rect.shift(offset);
       _pane.paint(
         context,
-        rect.shift(offset),
+        target,
         shape: LiquidGlassCorners.circular(radius),
         style: glass,
         shadows: _shadows,
         hold: (Offset.zero & size).shift(offset),
         rim: _rim,
       );
-      _rim?.paintLine(context.canvas, rect.shift(offset), radius);
+      context.canvas.drawPath(
+        shape.shift(offset),
+        Paint()..color = _readingTint(_fill),
+      );
+      _rim?.paintLine(context.canvas, target, radius);
     }
     _clip.layer = context.pushClipPath(
       needsCompositing,

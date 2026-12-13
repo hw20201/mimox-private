@@ -10,11 +10,13 @@ import 'package:mimox/app/app_state.dart';
 import 'package:mimox/app/ip_test.dart';
 import 'package:mimox/app/providers.dart';
 import 'package:mimox/app/settings.dart';
+import 'package:mimox/app/traffic_usage.dart';
 import 'package:mimox/core_bridge/core_controller.dart';
 import 'package:mimox/core_bridge/mihomo_api.dart';
 import 'package:mimox/data/db.dart';
 import 'package:mimox/data/profile_repo.dart';
 import 'package:mimox/l10n/l10n.dart';
+import 'package:mimox/ui/common.dart';
 import 'package:mimox/ui/earth/earth_page.dart';
 import 'package:mimox/ui/earth/globe.dart';
 import 'package:mimox/ui/earth/ip_test_button.dart';
@@ -25,6 +27,7 @@ import 'package:mimox/ui/profile_panels.dart';
 import 'package:mimox/ui/profile_picker.dart';
 import 'package:mimox/ui/theme.dart';
 import 'package:mimox/ui/widgets.dart';
+import 'package:prism_ui/prism_ui.dart' as prism;
 
 class _Settings extends ChangeNotifier implements AppSettings {
   @override
@@ -42,7 +45,9 @@ class _EmptyProfiles implements ProfileRepo {
 
 class _HomeState extends ChangeNotifier implements AppState {
   @override
-  final trafficStatsRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> trafficStatsRevision = ValueNotifier<int>(0);
+  @override
+  final TrafficUsageHistory trafficUsage = TrafficUsageHistory.memory();
   @override
   final AppSettings settings = _Settings();
   @override
@@ -136,6 +141,7 @@ Future<_HomeState> _pump(
   IpTestSource Function()? ipTestSource,
 }) async {
   final state = _HomeState();
+  await state.trafficUsage.record(state.stats);
   L10n.english = english;
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -161,7 +167,9 @@ Future<_HomeState> _pump(
           child: MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: TextScaler.linear(scale)),
-            child: PrismBridge(child: child!),
+            child: PrismBridge(
+              child: prism.LiquidGlassHost(enabled: true, child: child!),
+            ),
           ),
         ),
         home: const Scaffold(body: EarthPage()),
@@ -254,7 +262,7 @@ void main() {
         for (var frame = 0; frame < 14; frame++) {
           await t.pump(const Duration(milliseconds: 100));
         }
-        await _capture(t, 'mimox-1.0.26-home');
+        await _capture(t, 'mimox-1.0.27-home');
       }
       await t.tap(button);
       await t.pump();
@@ -267,6 +275,7 @@ void main() {
       final power = t.widget<PowerOrb>(find.byType(PowerOrb));
       state.traffic = const Traffic(30720, 5242880);
       state.stats = const NetStats(2097152, 29360128, 9);
+      await state.trafficUsage.record(state.stats);
       state.trafficStatsRevision.value++;
       await t.pump();
       expect(find.text('203.0.113.8'), findsOneWidget);
@@ -274,7 +283,7 @@ void main() {
       expect(t.widget<PowerOrb>(find.byType(PowerOrb)), same(power));
       final route = ModalRoute.of(t.element(find.text('203.0.113.8')))!;
       expect(route.animation!.status, AnimationStatus.completed);
-      await _capture(t, 'mimox-1.0.26-ip-panel');
+      await _capture(t, 'mimox-1.0.27-ip-panel');
       await t.tap(find.byIcon(Icons.close_rounded));
       await t.pump();
       expect(route.animation!.status, AnimationStatus.reverse);
@@ -285,6 +294,94 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'today opens hourly usage, selectable bars and past week/month totals',
+    (t) async {
+      final state = await _pump(t);
+      final history = state.trafficUsage;
+      final today = DateTime.now();
+      const mb = 1024 * 1024;
+      await history.resetCoreCounters();
+      for (var d = 12; d >= 1; d--) {
+        await history.record(
+          NetStats((13 - d) * mb, (13 - d) * (13 - d) * mb, 0),
+          observedAt: DateTime(today.year, today.month, today.day - d, 12),
+        );
+      }
+      await history.resetCoreCounters();
+      for (var h = 0; h < 8; h++) {
+        await history.record(
+          NetStats((h + 1) * 2 * mb, (h + 1) * (h + 1) * mb, 0),
+          observedAt: DateTime(today.year, today.month, today.day, h),
+        );
+      }
+      state.stats = NetStats.zero;
+      state.trafficStatsRevision.value++;
+      await t.pump();
+      expect(find.text('105 MB'), findsOneWidget);
+      final tile = find.byKey(_totals);
+      Future<void> press(Finder button) async {
+        await t.tap(button);
+        await t.pump();
+        await t.pump(const Duration(seconds: 1));
+        await t.pump();
+      }
+
+      await t.drag(tile, const Offset(-40, 6));
+      await t.pump();
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('流量记录'), findsNothing);
+      await press(tile);
+      final total = find.byKey(const ValueKey('usage-total'));
+      String shown() => t.widget<Text>(total).data!;
+      expect(find.text('流量记录'), findsOneWidget);
+      expect(find.text('今天'), findsOneWidget);
+      expect(shown(), '105 MB');
+      await _capture(t, 'mimox-1.0.27-day');
+      final hour = today.hour == 6 ? 5 : 6;
+      await press(find.byKey(ValueKey('usage-bar-$hour')));
+      expect(shown(), hour == 5 ? '13.0 MB' : '15.0 MB');
+      await press(find.byKey(const ValueKey('usage-previous')));
+      expect(find.text('昨天'), findsOneWidget);
+      expect(shown(), '24.0 MB');
+      await press(find.byKey(const ValueKey('usage-next')));
+      expect(shown(), '105 MB');
+      await press(find.text('周').first);
+      expect(find.text('本周'), findsOneWidget);
+      expect(
+        shown(),
+        fmtBytes(history.report(period: TrafficUsagePeriod.week).total),
+      );
+      await _capture(t, 'mimox-1.0.27-week');
+      await press(find.text('月').first);
+      expect(find.text('本月'), findsOneWidget);
+      expect(
+        shown(),
+        fmtBytes(history.report(period: TrafficUsagePeriod.month).total),
+      );
+      await _capture(t, 'mimox-1.0.27-month');
+      await press(find.byKey(const ValueKey('usage-previous')));
+      expect(find.text('上月'), findsOneWidget);
+      await press(find.byKey(const ValueKey('usage-previous')));
+      expect(find.text('这个时段还没有流量记录'), findsOneWidget);
+      await press(find.byIcon(Icons.close_rounded));
+      expect(find.text('流量记录'), findsNothing);
+      expect((state.starts, state.stops), (0, 0));
+      expect(t.takeException(), isNull);
+    },
+  );
+
+  testWidgets('large English history fits a narrow screen', (t) async {
+    await _pump(t, size: const Size(320, 640), english: true, scale: 2);
+    await t.tap(find.byKey(const ValueKey('traffic-usage-anchor')));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    await t.pump();
+    expect(find.text('Traffic history'), findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded).hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 
   testWidgets('zoomed earth paints behind the profile label', (t) async {
     await _pump(t, size: const Size(393, 760));
@@ -317,7 +414,7 @@ void main() {
     final after = await t.runAsync(() => _brightLabelPixels(t, rect));
     expect((t.getCenter(marker) - initialPosition).distance, greaterThan(15));
     expect(after, greaterThan(before! * .8));
-    await _capture(t, 'mimox-1.0.26-zoom');
+    await _capture(t, 'mimox-1.0.27-zoom');
     await t.tap(find.byType(ProfilePickerButton));
     await t.pump();
     expect(find.byType(ProfilePanelFrame), findsOneWidget);
@@ -370,6 +467,7 @@ void main() {
       final globe = t.widget<Globe>(find.byType(Globe));
       state.traffic = const Traffic(30720, 5242880);
       state.stats = const NetStats(2097152, 29360128, 9);
+      await state.trafficUsage.record(state.stats);
       state.trafficStatsRevision.value++;
       await t.pump();
       expect(identical(t.widget<Globe>(find.byType(Globe)), globe), isTrue);
