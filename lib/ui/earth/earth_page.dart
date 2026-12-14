@@ -126,8 +126,7 @@ class _EarthPageState extends ConsumerState<EarthPage> {
   String? _lastLeaf;
   final _globeKey = GlobalKey();
   final _pageKey = GlobalKey();
-  String? _lastWide;
-  int _layoutSwitches = 0;
+  final _controls = _HomeControls();
 
   /// The stacked bottom panel, measured after each frame: deciding whether
   /// the globe gets more room side by side needs its real height.
@@ -337,19 +336,6 @@ class _EarthPageState extends ConsumerState<EarthPage> {
         popupBuilder: (context, id) => _RegionPopup(regionId: id),
       ),
     );
-    // Panels re-enter on any arrangement change (side by side, stacked,
-    // floating card).
-    final arrangement = '$wide/$roomy/${_density.name}';
-    if (_lastWide != null && _lastWide != arrangement) _layoutSwitches++;
-    _lastWide = arrangement;
-    // Panels of the new layout fade and slide in while the globe moves.
-    Widget panel(Widget w, {Offset from = const Offset(0, 24)}) => _FadeIn(
-      key: ValueKey('$arrangement/$_layoutSwitches'),
-      animate: _layoutSwitches > 0,
-      from: from,
-      child: w,
-    );
-
     return AnnotatedRegion<SystemUiOverlayStyle>(
       key: _pageKey,
       // Light status bar icons over space.
@@ -376,24 +362,21 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                 children: [
                   Positioned.fill(child: bg),
                   Positioned.fill(
-                    child: panel(
-                      _MiniHome(
-                        s: s,
-                        leaf: leaf,
-                        region: selRegion,
-                        onNode: regions.isEmpty
-                            ? null
-                            : () => _openRegion(
-                                s,
-                                regions.firstWhere(
-                                  (r) =>
-                                      selRegion != null &&
-                                      r.id == selRegion.code,
-                                  orElse: () => regions.first,
-                                ),
+                    child: _MiniHome(
+                      controls: _controls,
+                      s: s,
+                      leaf: leaf,
+                      region: selRegion,
+                      onNode: regions.isEmpty
+                          ? null
+                          : () => _openRegion(
+                              s,
+                              regions.firstWhere(
+                                (r) =>
+                                    selRegion != null && r.id == selRegion.code,
+                                orElse: () => regions.first,
                               ),
-                      ),
-                      from: const Offset(0, 16),
+                            ),
                     ),
                   ),
                 ],
@@ -426,41 +409,37 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                                 edge,
                                 0,
                               ),
-                              child: panel(
-                                _TopBar(s: s),
-                                from: const Offset(0, -16),
-                              ),
+                              child: _controls.header(s),
                             ),
                           ),
                           if (!wide)
                             LayoutId(
                               id: _Layer.controls,
-                              child: panel(
-                                KeyedSubtree(
-                                  key: _panelKey,
-                                  child: roomy
-                                      ? Padding(
-                                          padding: EdgeInsets.fromLTRB(
-                                            16,
-                                            0,
-                                            16,
-                                            16 + padding.bottom,
-                                          ),
-                                          child: Center(
-                                            heightFactor: 1,
-                                            child: ConstrainedBox(
-                                              constraints: const BoxConstraints(
-                                                maxWidth: 580,
-                                              ),
-                                              child: _BottomPanel(
-                                                s: s,
-                                                floating: true,
-                                                dense: dense,
-                                              ),
-                                            ),
-                                          ),
+                              child: KeyedSubtree(
+                                key: _panelKey,
+                                child: Padding(
+                                  padding: roomy
+                                      ? EdgeInsets.fromLTRB(
+                                          16,
+                                          0,
+                                          16,
+                                          16 + padding.bottom,
                                         )
-                                      : _BottomPanel(s: s, dense: dense),
+                                      : EdgeInsets.zero,
+                                  child: Center(
+                                    heightFactor: 1,
+                                    child: ConstrainedBox(
+                                      constraints: BoxConstraints(
+                                        maxWidth: roomy ? 580 : double.infinity,
+                                      ),
+                                      child: _BottomPanel(
+                                        s: s,
+                                        controls: _controls,
+                                        floating: roomy,
+                                        dense: dense,
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -472,16 +451,14 @@ class _EarthPageState extends ConsumerState<EarthPage> {
                 if (wide)
                   SizedBox(
                     width: panelWidth,
-                    child: panel(
-                      from: const Offset(40, 0),
-                      _SidePanel(
-                        s: s,
-                        regions: regions,
-                        leaf: leaf,
-                        best: (n) => _best(s, n),
-                        onRegion: (r) => _openRegion(s, r),
-                        compact: short,
-                      ),
+                    child: _SidePanel(
+                      controls: _controls,
+                      s: s,
+                      regions: regions,
+                      leaf: leaf,
+                      best: (n) => _best(s, n),
+                      onRegion: (r) => _openRegion(s, r),
+                      compact: short,
                     ),
                   ),
               ],
@@ -535,37 +512,35 @@ class _EarthLayout extends MultiChildLayoutDelegate {
   bool shouldRelayout(_EarthLayout oldDelegate) => wide != oldDelegate.wide;
 }
 
-/// Fades and slides a panel in after a layout switch; still on first show.
-class _FadeIn extends StatelessWidget {
-  const _FadeIn({
-    super.key,
-    required this.animate,
-    required this.from,
-    required this.child,
-  });
-  final bool animate;
-  final Offset from;
-  final Widget child;
-  @override
-  Widget build(BuildContext context) {
-    if (!animate) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      // Timed with the globe (FlipOnLayout): the new panels arrive while the
-      // small globe glides over, before it grows again.
-      duration: const Duration(milliseconds: 1700),
-      curve: const Interval(0.34, 0.80, curve: Curves.easeInOutCubic),
-      builder: (context, t, c) => Opacity(
-        opacity: t,
-        child: Transform.translate(offset: from * (1 - t), child: c),
-      ),
-      child: child,
-    );
-  }
+/// Each layout has one slot for each control. Move the existing elements
+/// between slots so resizing keeps the orb animation and popup anchors alive.
+class _HomeControls {
+  final _orbKey = GlobalKey();
+  final _headerKey = GlobalKey();
+  final usage = KeyedSubtree(
+    key: GlobalKey(),
+    child: const TrafficUsageButton(key: ValueKey('earth-totals')),
+  );
+  final ip = IpTestButton(key: GlobalKey());
+
+  Widget get actions => SizedBox(
+    height: 56,
+    child: Row(
+      children: [
+        Expanded(child: usage),
+        const SizedBox(width: 8),
+        Expanded(child: ip),
+      ],
+    ),
+  );
+
+  Widget header(AppState s) => _TopBar(key: _headerKey, s: s);
+  Widget orb(AppState s, double size, {bool glass = false}) =>
+      _Orb(key: _orbKey, s: s, size: size, glass: glass);
 }
 
 class _TopBar extends StatelessWidget {
-  const _TopBar({required this.s});
+  const _TopBar({super.key, required this.s});
   final AppState s;
 
   @override
@@ -577,7 +552,9 @@ class _TopBar extends StatelessWidget {
 
 /// The power button and its two small glass readouts sit above the mode bar.
 class _BottomPanel extends StatelessWidget {
+  final _HomeControls controls;
   const _BottomPanel({
+    required this.controls,
     required this.s,
     this.floating = false,
     this.dense = false,
@@ -607,7 +584,7 @@ class _BottomPanel extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          _PowerCluster(s: s, orbSize: dense ? 112 : 144),
+          _PowerCluster(s: s, controls: controls, orbSize: dense ? 112 : 144),
           SizedBox(height: dense ? 12 : 16),
           _EarthMode(s: s, dense: dense),
         ],
@@ -617,7 +594,12 @@ class _BottomPanel extends StatelessWidget {
 }
 
 class _PowerCluster extends StatelessWidget {
-  const _PowerCluster({required this.s, required this.orbSize});
+  final _HomeControls controls;
+  const _PowerCluster({
+    required this.controls,
+    required this.s,
+    required this.orbSize,
+  });
   final AppState s;
   final double orbSize;
 
@@ -639,21 +621,16 @@ class _PowerCluster extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            _Orb(s: s, size: size, glass: true),
+            controls.orb(s, size, glass: true),
             const SizedBox(width: 6),
             Expanded(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SizedBox(
-                    height: tileHeight,
-                    child: const TrafficUsageButton(
-                      key: ValueKey('earth-totals'),
-                    ),
-                  ),
+                  SizedBox(height: tileHeight, child: controls.usage),
                   const SizedBox(height: 8),
-                  SizedBox(height: tileHeight, child: const IpTestButton()),
+                  SizedBox(height: tileHeight, child: controls.ip),
                 ],
               ),
             ),
@@ -781,7 +758,12 @@ class _Metric extends ConsumerWidget {
 }
 
 class _Orb extends StatelessWidget {
-  const _Orb({required this.s, required this.size, this.glass = false});
+  const _Orb({
+    super.key,
+    required this.s,
+    required this.size,
+    this.glass = false,
+  });
   final AppState s;
   final double size;
   final bool glass;
@@ -896,7 +878,9 @@ class _CodeBadge extends StatelessWidget {
 
 /// Desktop: connection card and the region list on the right.
 class _SidePanel extends StatelessWidget {
+  final _HomeControls controls;
   const _SidePanel({
+    required this.controls,
     required this.s,
     required this.regions,
     required this.leaf,
@@ -940,7 +924,7 @@ class _SidePanel extends StatelessWidget {
                             child: _CurrentNode(s: s, leaf: leaf),
                           ),
                           const SizedBox(width: 8),
-                          _Orb(s: s, size: 72),
+                          controls.orb(s, 72),
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -953,7 +937,7 @@ class _SidePanel extends StatelessWidget {
                   )
                 : Column(
                     children: [
-                      _Orb(s: s, size: 120),
+                      controls.orb(s, 120),
                       const SizedBox(height: 16),
                       _CurrentNode(s: s, leaf: leaf),
                       const SizedBox(height: 16),
@@ -966,16 +950,7 @@ class _SidePanel extends StatelessWidget {
                   ),
           ),
           const SizedBox(height: 12),
-          const SizedBox(
-            height: 56,
-            child: Row(
-              children: [
-                Expanded(child: TrafficUsageButton()),
-                SizedBox(width: 8),
-                Expanded(child: IpTestButton()),
-              ],
-            ),
-          ),
+          controls.actions,
           const SizedBox(height: 20),
           Row(
             children: [
@@ -1313,7 +1288,9 @@ enum _Density { full, compact, mini }
 /// A sliver of a window: just the switch, the current node and the speed,
 /// centred over space. Grow the window and the globe comes back.
 class _MiniHome extends ConsumerWidget {
+  final _HomeControls controls;
   const _MiniHome({
+    required this.controls,
     required this.s,
     required this.leaf,
     required this.region,
@@ -1366,11 +1343,9 @@ class _MiniHome extends ConsumerWidget {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _TopBar(s: s),
+                  controls.header(s),
                   const SizedBox(height: 12),
-                  Center(
-                    child: _Orb(s: s, size: orb),
-                  ),
+                  Center(child: controls.orb(s, orb)),
                   const SizedBox(height: 12),
                   // The node: tap to pick another in its region.
                   prism.PressRegion(
@@ -1413,16 +1388,7 @@ class _MiniHome extends ConsumerWidget {
                     ),
                   ),
                   const SizedBox(height: 8),
-                  const SizedBox(
-                    height: 56,
-                    child: Row(
-                      children: [
-                        Expanded(child: TrafficUsageButton()),
-                        SizedBox(width: 8),
-                        Expanded(child: IpTestButton()),
-                      ],
-                    ),
-                  ),
+                  controls.actions,
                   const SizedBox(height: 8),
                   // Speed, one strip.
                   Container(

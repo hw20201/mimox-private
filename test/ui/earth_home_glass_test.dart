@@ -20,6 +20,7 @@ import 'package:mimox/ui/common.dart';
 import 'package:mimox/ui/earth/earth_page.dart';
 import 'package:mimox/ui/earth/globe.dart';
 import 'package:mimox/ui/earth/ip_test_button.dart';
+import 'package:mimox/ui/earth/traffic_usage_panel.dart';
 import 'package:mimox/ui/jelly_motion.dart';
 import 'package:mimox/ui/prism_bridge.dart';
 import 'package:mimox/ui/prism_l10n.dart';
@@ -434,6 +435,53 @@ void main() {
       expect(t.takeException(), isNull);
     }
   });
+  testWidgets('split screen keeps home controls visible and mounted', (
+    t,
+  ) async {
+    await _pump(t);
+    final controls = [
+      find.byType(PowerOrb),
+      find.byType(TrafficUsageButton),
+      find.byType(IpTestButton),
+      find.byType(ProfilePickerButton),
+    ];
+    final initial = controls.map(t.element).toList();
+    final rates = t.element(find.byKey(_rates));
+    final replaced = <String>[];
+    final hidden = <String>[];
+    for (final size in const [
+      Size(393, 550),
+      Size(393, 520),
+      Size(393, 420),
+      Size(393, 360),
+      Size(760, 393),
+      Size(1000, 700),
+      Size(540, 880),
+      Size(393, 852),
+    ]) {
+      t.view.physicalSize = size;
+      await t.pump(const Duration(milliseconds: 16));
+      for (var i = 0; i < controls.length; i++) {
+        final element = t.element(controls[i]);
+        final label = '$size ${element.widget.runtimeType}';
+        if (element != initial[i]) replaced.add(label);
+        element.visitAncestorElements((ancestor) {
+          final widget = ancestor.widget;
+          if (widget is Opacity && widget.opacity < 1) hidden.add(label);
+          return widget is! EarthPage;
+        });
+      }
+      if (size.height == 550) {
+        expect(t.element(find.byKey(_rates)), same(rates));
+      }
+      await t.pump(const Duration(milliseconds: 16));
+      expect(t.takeException(), isNull);
+    }
+    expect(hidden, isEmpty);
+    expect(replaced, isEmpty);
+    expect(find.byType(PowerOrb).hitTestable(), findsOneWidget);
+  });
+
   testWidgets(
     'home keeps a named glass picker and puts live readouts beside power',
     (t) async {

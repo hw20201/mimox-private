@@ -17,6 +17,7 @@ import 'package:mimox/ui/prism_bridge.dart';
 import 'package:mimox/ui/settings_page.dart';
 import 'package:mimox/ui/shell.dart';
 import 'package:mimox/ui/theme.dart';
+import 'package:mimox/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Core extends CoreController {
@@ -138,6 +139,12 @@ void main() {
       expect(paints, greaterThan(0));
       await t.pump(const Duration(milliseconds: 400));
       final earth = t.state(find.byType(EarthPage));
+      final power = find.descendant(
+        of: find.byType(EarthPage, skipOffstage: false),
+        matching: find.byType(PowerOrb, skipOffstage: false),
+        skipOffstage: false,
+      );
+      final orb = t.state(power);
       await select(2);
       await t.pump(const Duration(milliseconds: 500));
       // Going wide changes the navigation but not Earth's set of pages.
@@ -150,7 +157,11 @@ void main() {
           t.state(find.byType(EarthPage, skipOffstage: false)),
           same(earth),
         );
+        expect(t.state(power), same(orb));
       }
+      await select(0);
+      await t.pump(const Duration(milliseconds: 500));
+      expect(t.state(power.hitTestable()), same(orb));
     } finally {
       debugOnRebuildDirtyWidget = previousBuild;
       debugOnProfilePaint = previousPaint;
