@@ -7,7 +7,7 @@ import '../l10n/l10n.dart';
 /// Extracts supported proxy outbounds (and WireGuard endpoints) into standard
 /// mihomo [ProxyMap] specs plus lossless [XrayOutbound] when applicable.
 /// Non-proxy sections (`route`, `dns`, `inbounds`, ...) are reported as ignored
-/// so pure-node subscriptions use MimoX's rule template or borrowed rules.
+/// so pure-node subscriptions use Acra's rule template or borrowed rules.
 class SingboxJsonImport {
   SingboxJsonImport();
 

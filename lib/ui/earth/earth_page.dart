@@ -649,7 +649,8 @@ class _GlassReadout extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = prismSchemeOf(context);
     return JellyMotion(
-      maxOffset: 6,
+      maxOffset: 4,
+      maxStretch: 0.025,
       hitTestBehavior: HitTestBehavior.opaque,
       child: Stack(
         fit: StackFit.expand,

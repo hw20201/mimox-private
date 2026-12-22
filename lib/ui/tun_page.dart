@@ -77,7 +77,7 @@ class _TunPageState extends ConsumerState<TunPage> {
           PrismSwitchTile(
             leading: const IconBadge(Icons.settings_ethernet_rounded),
             title: Text(tr('系统代理')),
-            subtitle: Text(tr('浏览器等遵循 Windows 代理设置的程序走 MimoX；断开或退出时恢复')),
+            subtitle: Text(tr('浏览器等遵循 Windows 代理设置的程序走 Acra；断开或退出时恢复')),
             value: s.settings.systemProxy,
             onChanged: s.busy ? null : (_) => toggleTakeover(context, s, 'sys'),
           ),
@@ -86,8 +86,8 @@ class _TunPageState extends ConsumerState<TunPage> {
           for (final (value, title, subtitle) in [
             ('off', tr('都不用'), tr('只有系统代理和本地端口')),
             ('proc', tr('进程代理'),
-                tr('只有下面选中的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连')),
-            ('tun', 'TUN', tr('所有程序都经过 MimoX（虚拟网卡）；下面的程序按指定的方式走')),
+                tr('只有下面选中的程序走 Acra（游戏等不认系统代理的也行），其余程序直连')),
+            ('tun', 'TUN', tr('所有程序都经过 Acra（虚拟网卡）；下面的程序按指定的方式走')),
           ])
             PrismTile(
               selected: capture == value,
@@ -118,7 +118,7 @@ class _TunPageState extends ConsumerState<TunPage> {
         ]),
         Padding(
           padding: const EdgeInsets.fromLTRB(22, 0, 22, 14),
-          child: note(tr('MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。指定的策略组属于当前配置，切换配置后如果没有同名组，规则会标红。')),
+          child: note(tr('Acra 自己的内核和 Xray 总是直连，不会绕回 TUN。指定的策略组属于当前配置，切换配置后如果没有同名组，规则会标红。')),
         ),
         SettingsGroup(title: tr('服务'), children: [
           PrismTile(

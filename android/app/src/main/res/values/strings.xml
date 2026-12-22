@@ -3,13 +3,13 @@
     <string name="core_channel">Connection status</string>
     <string name="core_connecting">Connecting…</string>
     <string name="core_disconnect">Disconnect</string>
-    <string name="tile_label">MimoX</string>
+    <string name="tile_label">Acra</string>
     <string name="tile_on">Connected</string>
     <string name="tile_off">Off</string>
     <string name="core_connect">Connect</string>
     <string name="core_hide">Hide</string>
-    <string name="core_on_title">MimoX · Connected</string>
-    <string name="core_off_title">MimoX · Off</string>
+    <string name="core_on_title">Acra · Connected</string>
+    <string name="core_off_title">Acra · Off</string>
     <string name="core_off_text">Tap Connect to use the last profile</string>
     <string name="core_prev">Previous node</string>
     <string name="core_next">Next node</string>
@@ -18,9 +18,9 @@
     <string name="core_native_connected_text">Tap actions below to control</string>
     <string name="core_channel_plain">Connection speed</string>
     <string name="node_tile_label">Switch node</string>
-    <string name="node_tile_not_connected">MimoX is not connected yet.</string>
+    <string name="node_tile_not_connected">Acra is not connected yet.</string>
     <string name="node_tile_empty">No switchable nodes in the active profile.</string>
-    <string name="node_tile_open_app">Open MimoX</string>
+    <string name="node_tile_open_app">Open Acra</string>
     <string name="node_tile_switched">Switched to %1$s</string>
     <string name="node_tile_switch_failed">Failed to switch node</string>
 </resources>

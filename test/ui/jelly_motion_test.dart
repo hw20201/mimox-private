@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/jelly_motion.dart';
+import 'package:acra/ui/jelly_motion.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 const _surfaceKey = ValueKey('jelly-surface');
@@ -10,6 +10,7 @@ Future<void> _pumpJelly(
   bool enabled = true,
   bool reduceMotion = false,
   double maxOffset = 12,
+  double maxStretch = 0.14,
   VoidCallback? onTap,
 }) async {
   await tester.pumpWidget(
@@ -23,6 +24,7 @@ Future<void> _pumpJelly(
           child: JellyMotion(
             enabled: enabled,
             maxOffset: maxOffset,
+            maxStretch: maxStretch,
             child: prism.PressRegion(
               onTap: onTap,
               child: Container(
@@ -87,6 +89,24 @@ void main() {
       await tester.pumpAndSettle();
       expect((_center(tester) - resting).distance, lessThan(0.01));
     }
+  });
+
+  testWidgets('a subtle configuration caps home stretch at 2.5 percent', (
+    tester,
+  ) async {
+    await _pumpJelly(tester, maxOffset: 4, maxStretch: 0.025);
+    final resting = _center(tester);
+    final gesture = await tester.startGesture(resting);
+    await gesture.moveBy(const Offset(120, 0));
+    await tester.pump();
+    expect((_center(tester) - resting).distance, lessThanOrEqualTo(4));
+    expect(
+      _stretchAlong(tester, const Offset(1, 0)),
+      lessThanOrEqualTo(1.0251),
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(_stretchAlong(tester, const Offset(1, 0)), closeTo(1, 0.001));
   });
 
   testWidgets('release crosses home once and settles with no idle ticker', (

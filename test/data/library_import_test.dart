@@ -3,17 +3,17 @@ import 'dart:io';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/app_state.dart';
-import 'package:mimox/app/backup.dart';
-import 'package:mimox/core_bridge/core_controller.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/data/custom_repo.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/import_analyzer.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/domain/share_link.dart';
+import 'package:acra/app/app_state.dart';
+import 'package:acra/app/backup.dart';
+import 'package:acra/core_bridge/core_controller.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/data/custom_repo.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/import_analyzer.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/domain/share_link.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _local = '''

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/domain/clash_profile.dart';
-import 'package:mimox/domain/tun_plan.dart';
+import 'package:acra/app/config_applier.dart';
+import 'package:acra/domain/clash_profile.dart';
+import 'package:acra/domain/tun_plan.dart';
 
 import '../data/m3_test.dart' show TestCore, hasCore;
 

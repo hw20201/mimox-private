@@ -7,9 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
-import 'package:mimox/ui/prism_bridge.dart';
-import 'package:mimox/ui/prism_tiles.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/prism_bridge.dart';
+import 'package:acra/ui/prism_tiles.dart';
+import 'package:acra/ui/theme.dart';
 
 Widget _host(Widget child, {Brightness brightness = Brightness.dark}) =>
     MaterialApp(

@@ -56,7 +56,7 @@ Future<List<int>> buildBackup({
   addText(
     'manifest.json',
     jsonEncode({
-      'app': 'MimoX',
+      'app': 'Acra',
       'format': backupFormat,
       'schema': db.schemaVersion,
       'created': DateTime.now().toUtc().toIso8601String(),
@@ -117,7 +117,7 @@ BackupContents readBackup(List<int> zip) {
 
   final manifestText = text('manifest.json');
   if (manifestText == null) {
-    throw BackupException(tr('不是 MimoX 备份（缺少 manifest.json）'));
+    throw BackupException(tr('不是 Acra 备份（缺少 manifest.json）'));
   }
   final Map<String, Object?> manifest;
   try {
@@ -129,11 +129,13 @@ BackupContents readBackup(List<int> zip) {
   } catch (_) {
     throw BackupException(tr('不是有效的备份文件'));
   }
-  if (manifest['app'] != 'MimoX') throw BackupException(tr('不是 MimoX 备份'));
+  if (manifest['app'] != 'Acra' && manifest['app'] != 'MimoX') {
+    throw BackupException(tr('不是 Acra 备份'));
+  }
   final fmt = manifest['format'];
   if (fmt is! int && fmt != null) throw BackupException(tr('不是有效的备份文件'));
   if ((fmt as int? ?? 0) > backupFormat) {
-    throw BackupException(tr('备份来自更新版本的 MimoX，请先升级'));
+    throw BackupException(tr('备份来自更新版本的 Acra，请先升级'));
   }
 
   final tables = <String, List<Map<String, Object?>>>{};

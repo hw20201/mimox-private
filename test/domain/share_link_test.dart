@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/share_link.dart';
+import 'package:acra/domain/share_link.dart';
 
 String vmessLink(Map<String, Object?> j) => 'vmess://${base64.encode(utf8.encode(jsonEncode(j)))}';
 

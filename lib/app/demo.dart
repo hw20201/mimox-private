@@ -15,12 +15,12 @@ import '../ui/takeover.dart';
 import 'app_state.dart';
 
 /// `--demo`: a showcase run for the README's screenshots and GIF, cut off
-/// from the user's own MimoX:
+/// from the user's own Acra:
 ///
 /// * settings live in memory (never written to the real settings file),
 ///   the database is in memory, the data folder is a temporary one;
-/// * system proxy, TUN and process proxy are off, and the MimoX service is
-///   never called (it belongs to the user's own MimoX);
+/// * system proxy, TUN and process proxy are off, and the Acra service is
+///   never called (it belongs to the user's own Acra);
 /// * the core listens on its own port (17897), with sample nodes whose
 ///   servers do not exist, so nothing is proxied anywhere.
 ///

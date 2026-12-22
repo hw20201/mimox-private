@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="docs/images/icon.png" width="96" alt="MimoX">
+<img src="docs/images/icon.png" width="96" alt="Acra">
 
-# MimoX
+# Acra
 
 **Flutter 代理客户端 · Android 使用 Rust Concord · Windows 保留 Go mihomo / Xray 路径**
 
@@ -14,7 +14,7 @@
 
 ## 当前分支状态
 
-本页按 **应用 1.0.28+129** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。
+本页按 **Acra 2.0.0+132** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。Android 使用新包名 `io.github.hw20201.acra`，作为与 MimoX 分离的完整安装；不会自动迁移旧应用私有数据。
 
 | 范围 | 当前实现与边界 |
 | --- | --- |
@@ -59,24 +59,15 @@ Android 服务源码还保留了缺少 Concord 时尝试旧 Go 核心的兼容�
 
 ### Android：当前 Concord 路径
 
-构建环境以 [APK 工作流](.github/workflows/android-release.yml)、[Gradle 配置](android/app/build.gradle.kts) 和 [CMake 配置](android/app/src/main/cpp/CMakeLists.txt) 为准：APK 工作流固定 Flutter **3.50.1**、JDK **17**、NDK **27.0.12077973**，CMake **3.22.1**；Dart SDK 要求见 [pubspec.yaml](pubspec.yaml)。
+构建环境以 [APK 工作流](.github/workflows/android-release.yml)、[Gradle 配置](android/app/build.gradle.kts) 和 [CMake 配置](android/app/src/main/cpp/CMakeLists.txt) 为准：APK 工作流固定 Flutter **3.50.1**、JDK **17**、NDK **27.0.12077973**，CMake **3.22.1**；Dart SDK 要求见 [pubspec.yaml](pubspec.yaml)。已跟踪的 Concord 核心只有 `arm64-v8a`；签名 ARM64 APK 只在 GitHub Actions 构建，不在本机生成。
 
-在仓库根目录执行，ARM64 示例：
+将改动推送到 `main` 会运行普通 CI 与 Android Release APK 工作流；后者默认产出 `acra-arm64-v8a-release` artifact。也可在 Actions 手动运行并选其他 ABI，但当前只有 ARM64 Concord 核心已跟踪，其他 ABI 会在核心预检阶段失败。交付须使用 Actions 上传的 APK，不要在本机执行 release build。
 
-```sh
-# 必须先具备目标 ABI 的预编译核心；Gradle 不会从 Rust 源码构建它。
-test -f android/app/src/main/jniLibs/arm64-v8a/libconcord.so
-flutter pub get
-flutter build apk --release --target-platform android-arm64
-```
-
-当前分支未提供 `x86_64` 或 `armeabi-v7a` 的 Concord 制品。工作流输入项有这些架构，并不代表核心已就绪。不要用旧的全 ABI 命令推断每个 APK 都可运行。
-
-本地 Gradle／CMake 即使缺少 Concord 库也可能完成编译，因此仅有 APK 构建成功不足以证明包含可运行核心。APK 工作流会先检查目标 ABI 的库；交付时还应核对 APK 中的 ABI、核心、共享 C++ 运行库及签名。
+APK 工作流会检查目标 ABI 的库、APK 包名／版本／ABI 与签名，再上传 artifact；本地 Gradle/CMake 不作签名交付证明。
 
 Android 这条构建路径不需要运行旧的 Go / Xray Android 构建脚本。构建不会自动生成独立脚本库；它的开发说明见 [mimox_script](rust/mimox_script/README.md)，当前 Android 产品路径仍不启用 JS 覆写。
 
-签名配置读取本机、不入库的 `android/key.properties`。存在时使用指定密钥，否则 release 构建回退到 debug 签名；因此 `--release` 不等于正式分发签名。APK 工作流从仓库 Secrets 注入签名材料，升级兼容性仍须核对实际签名。
+Actions 从仓库 Secrets 注入签名材料；若缺少任一密钥 secret，工作流会在构建前失败，不会把 debug 签名产物交付为正式 APK。Android 应用 ID 与 MimoX 不同，旧安装不会自动升级或迁移数据。
 
 ### Windows：保留的 Go 路径
 
@@ -107,9 +98,9 @@ flutter test
 
 ## 制品、截图与应用内更新
 
-当前 Android APK 从本分支的「Android Release APK」工作流 artifact 获取，或按上文在本地构建。上游 [seweratian/mimox Releases](https://github.com/seweratian/mimox/releases) 的包、截图和功能介绍不能作为本分支 Concord 制品的验收证据。
+当前 Android APK 从本分支的「Android Release APK」GitHub Actions artifact 获取；不会创建公开 Release。上游 MimoX 的包、截图和功能介绍不能作为本分支 Acra Concord 制品的验收证据。
 
-[version.dart](lib/app/version.dart) 中的 `updateRepo` 目前仍指向 `seweratian/mimox`。应用内更新读取的是这个上游仓库，尚不能把它视为本分支定制 APK 的发布／升级渠道。准备分发时须同步核对版本号、仓库、标签、资产名和签名；修改文档不会改变该更新地址。
+[version.dart](lib/app/version.dart) 中的 `updateRepo` 现在指向本分支仓库 `hw20201/mimox-private`，不会从上游 MimoX 安装不兼容包。仓库目前不发布公开 Release；Android APK 通过 Actions artifact 交付，不是应用内更新源。将来若启用应用内更新，需提供可公开读取的 Acra Release，并核对包名、标签、资产名和签名；私有仓库的 Release 不能由当前匿名客户端读取。
 
 [文档图片](docs/images) 包含上游演示界面的历史素材，不作为当前导航、主题或核心能力的截图。`--demo` / `--tour` 是演示入口，不能用示例节点、示例延迟替代真实网络验证。
 
@@ -119,7 +110,7 @@ flutter test
 | --- | --- |
 | 当前界面、地球渲染、动效与材质 | [当前界面说明](docs/UI.md) |
 | 启动、前后台、连接、配置切换 | [main](lib/main.dart)、[AppState](lib/app/app_state.dart)、[ConfigApplier](lib/app/config_applier.dart) |
-| Android 桥接、VPN 与 Concord RPC | [AndroidCore](lib/core_bridge/android_core.dart)、[CoreVpnService](android/app/src/main/kotlin/io/github/seweratian/mimox/core/CoreVpnService.kt)、[ConcordHost](android/app/src/main/kotlin/io/github/seweratian/mimox/core/ConcordHost.kt)、[JNI 桥](android/app/src/main/cpp/concord_host.c) |
+| Android 桥接、VPN 与 Concord RPC | [AndroidCore](lib/core_bridge/android_core.dart)、[CoreVpnService](android/app/src/main/kotlin/io/github/hw20201/acra/core/CoreVpnService.kt)、[ConcordHost](android/app/src/main/kotlin/io/github/hw20201/acra/core/ConcordHost.kt)、[JNI 桥](android/app/src/main/cpp/concord_host.c) |
 | 数据、节点身份与配置生成 | [ProfileRepo](lib/data/profile_repo.dart)、[数据库](lib/data/db.dart)、[生成器](lib/domain/generator.dart) |
 | 目标架构与迁移约束 | [架构设计书](docs/ARCHITECTURE.md)、[运行时契约](docs/architecture/runtime-contract.md)、[资料契约](docs/architecture/data-contract.md)、[实施路线](docs/architecture/implementation.md) |
 | 产品规格与历史决定 | [产品规格](docs/SPEC.md)；其中旧版本条目须结合开头的现状说明阅读 |

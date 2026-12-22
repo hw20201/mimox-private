@@ -135,7 +135,7 @@ class AndroidCore extends CoreController {
   Future<String> cardMode() async => await _method.invokeMethod<String>('cardMode') ?? 'native';
   Future<void> setCardMode(String mode) => _method.invokeMethod('setCardMode', {'mode': mode});
 
-  /// Opens the system notification channel settings for MimoX's control card
+  /// Opens the system notification channel settings for Acra's control card
   /// so users on HyperOS / ColorOS / OriginOS / HarmonyOS can disable folding.
   Future<bool> openNotificationSettings() async =>
       await _method.invokeMethod<bool>('openNotificationSettings') ?? false;
@@ -165,7 +165,7 @@ class AndroidCore extends CoreController {
   Future<bool> bootConnect() async => await _method.invokeMethod<bool>('bootConnect') ?? false;
   Future<void> setBootConnect(bool on) => _method.invokeMethod('setBootConnect', {'on': on});
 
-  /// Asks Android 13+ to add the MimoX switch tile to quick settings: "added",
+  /// Asks Android 13+ to add the Acra switch tile to quick settings: "added",
   /// "already", "declined" or "manual" (older Android, or a vendor system that
   /// ignores the request).
   Future<String> requestTile() async => await _method.invokeMethod<String>('requestTile') ?? 'manual';

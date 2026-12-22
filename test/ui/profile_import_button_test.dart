@@ -1,13 +1,13 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/capsule/popup.dart' as capsule;
-import 'package:mimox/l10n/l10n.dart';
-import 'package:mimox/ui/import_page.dart';
-import 'package:mimox/ui/prism_bridge.dart';
-import 'package:mimox/ui/prism_l10n.dart';
-import 'package:mimox/ui/profile_import_button.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/capsule/popup.dart' as capsule;
+import 'package:acra/l10n/l10n.dart';
+import 'package:acra/ui/import_page.dart';
+import 'package:acra/ui/prism_bridge.dart';
+import 'package:acra/ui/prism_l10n.dart';
+import 'package:acra/ui/profile_import_button.dart';
+import 'package:acra/ui/theme.dart';
 
 Future<void> pumpImportButton(
   WidgetTester t, {

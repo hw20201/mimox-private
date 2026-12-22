@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/ip_family.dart';
+import 'package:acra/domain/ip_family.dart';
 
 void main() {
   test('IPv4 / IPv6 labels (M3.2 R5)', () {

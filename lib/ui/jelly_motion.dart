@@ -16,8 +16,10 @@ class JellyMotion extends StatefulWidget {
     required this.child,
     this.enabled = true,
     this.maxOffset = 12,
+    this.maxStretch = 0.14,
     this.hitTestBehavior = HitTestBehavior.deferToChild,
-  }) : assert(maxOffset >= 0 && maxOffset < double.infinity);
+  }) : assert(maxOffset >= 0 && maxOffset < double.infinity),
+       assert(maxStretch >= 0 && maxStretch < 1);
 
   final Widget child;
   final bool enabled;
@@ -27,6 +29,9 @@ class JellyMotion extends StatefulWidget {
 
   /// Maximum distance, in logical pixels, from the resting center.
   final double maxOffset;
+
+  /// Maximum directional stretch at the edge of [maxOffset].
+  final double maxStretch;
 
   @override
   State<JellyMotion> createState() => _JellyMotionState();
@@ -132,7 +137,7 @@ class _JellyMotionState extends State<JellyMotion>
         ? Offset.zero
         : _pull * (limit / (limit + distance));
     final amount = limit == 0 ? 0.0 : offset.distance / limit;
-    final stretch = 1 + amount * 0.14;
+    final stretch = 1 + amount * widget.maxStretch;
     final angle = offset == Offset.zero
         ? 0.0
         : math.atan2(offset.dy, offset.dx);

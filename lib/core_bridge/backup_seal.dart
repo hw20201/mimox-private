@@ -4,7 +4,7 @@ import 'dart:typed_data';
 
 import 'package:pointycastle/export.dart';
 
-/// MimoX backup encryption, byte-compatible with `core/tools/seal.go`:
+/// Acra backup encryption, byte-compatible with `core/tools/seal.go`:
 ///
 ///     magic "MIMOXBK1" | t u32 | m KiB u32 | p u8 | salt 16 | nonce 12 | ciphertext+tag
 ///
@@ -52,7 +52,7 @@ class BackupSeal {
 
   /// Decrypts what [seal] produced. Throws on a wrong passphrase or damage.
   static Uint8List open(List<int> sealed, String passphrase) {
-    if (!isSealed(sealed)) throw const FormatException('not an encrypted MimoX backup');
+    if (!isSealed(sealed)) throw const FormatException('not an encrypted Acra backup');
     final header = Uint8List.fromList(sealed.sublist(0, _headerLength));
     final t = _readU32(header, 8);
     final m = _readU32(header, 12);

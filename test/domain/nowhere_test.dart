@@ -1,9 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/import_analyzer.dart';
-import 'package:mimox/domain/node_identity.dart';
-import 'package:mimox/domain/nowhere.dart';
-import 'package:mimox/domain/share_link.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/import_analyzer.dart';
+import 'package:acra/domain/node_identity.dart';
+import 'package:acra/domain/nowhere.dart';
+import 'package:acra/domain/share_link.dart';
 
 const _key = '0123456789abcdef0123456789abcdef';
 const _otherKey = '1123456789abcdef0123456789abcdef';

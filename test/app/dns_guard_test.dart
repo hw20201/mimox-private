@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/dns_guard.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/domain/generator.dart' show DnsPreset;
+import 'package:acra/app/dns_guard.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/domain/generator.dart' show DnsPreset;
 
 Node _node({
   int id = 1,

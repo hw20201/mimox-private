@@ -47,7 +47,7 @@ class _BackupPageState extends ConsumerState<BackupPage> {
     try {
       tempFile = await s.exportBackup(passphrase: pass.isEmpty ? null : pass);
       final stamp = DateTime.now().toIso8601String().substring(0, 10);
-      final name = 'MimoX-$stamp.${pass.isEmpty ? 'zip' : 'mimoxbak'}';
+      final name = 'Acra-$stamp.${pass.isEmpty ? 'zip' : 'mimoxbak'}';
       final bytes = await tempFile.readAsBytes();
       // The picker writes the bytes itself (SAF on Android, a save dialog on desktop).
       final saved = await s.suspendLightweight(

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/theme.dart';
-import 'package:mimox/ui/widgets.dart';
+import 'package:acra/ui/theme.dart';
+import 'package:acra/ui/widgets.dart';
 
 /// The frost amount the orb currently shows, read back from the tint alpha
 /// (0 clear lens … 1 frosted); the overlay is gone at the end of the exit.

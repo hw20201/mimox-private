@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import '../l10n/l10n.dart';
 import 'version.dart';
 
-const defaultWebDavPath = 'MimoX/backup.mimoxbak';
+const defaultWebDavPath = 'Acra/backup.mimoxbak';
 
 class WebDavConfig {
   const WebDavConfig({
@@ -78,7 +78,7 @@ List<String> normalizeRemoteSegments(String remotePath) {
     for (final s in effective.split('/'))
       if (s.isNotEmpty) s,
   ];
-  if (segments.isEmpty) return const ['MimoX', 'backup.mimoxbak'];
+  if (segments.isEmpty) return const ['Acra', 'backup.mimoxbak'];
   if (segments.any((s) => s == '.' || s == '..')) {
     throw WebDavException(tr('远程路径不能包含 . 或 ..'));
   }
@@ -125,7 +125,7 @@ class WebDavClient {
   static HttpClient _client(int? proxyPort) {
     final c = HttpClient()
       ..connectionTimeout = const Duration(seconds: 20)
-      ..userAgent = 'MimoX/$appVersion (webdav)';
+      ..userAgent = 'Acra/$appVersion (webdav)';
     if (proxyPort != null) {
       c.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
     }

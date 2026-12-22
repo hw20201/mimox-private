@@ -1,8 +1,8 @@
 import 'dart:math' as math;
-import 'dart:typed_data';
+import 'dart:typed_data' show Float32List;
 import 'dart:ui'
     as ui
-    show FragmentProgram, FragmentShader, Image, instantiateImageCodec;
+    show FragmentProgram, FragmentShader, Image, ImageDescriptor;
 
 import 'package:flutter/services.dart' show rootBundle;
 
@@ -89,16 +89,25 @@ class _Gpu {
   late final Paint paint;
 }
 
+/// Decode from Flutter's engine asset buffer without copying the encoded
+/// texture bytes into a second Dart-side Uint8List. The decoded image is the
+/// only native resource retained by the globe cache.
 Future<ui.Image> _asset(String path, {int? targetWidth}) async {
-  final data = await rootBundle.load(path);
-  final codec = await ui.instantiateImageCodec(
-    data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
-    targetWidth: targetWidth,
-  );
+  final buffer = await rootBundle.loadBuffer(path);
   try {
-    return (await codec.getNextFrame()).image;
+    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+    try {
+      final codec = await descriptor.instantiateCodec(targetWidth: targetWidth);
+      try {
+        return (await codec.getNextFrame()).image;
+      } finally {
+        codec.dispose();
+      }
+    } finally {
+      descriptor.dispose();
+    }
   } finally {
-    codec.dispose();
+    buffer.dispose();
   }
 }
 

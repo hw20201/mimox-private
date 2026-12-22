@@ -1,29 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1254 1254">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#111638"/><stop offset="0.55" stop-color="#080b2d"/><stop offset="1" stop-color="#10102f"/>
+      <stop stop-color="#121b4a"/><stop offset=".56" stop-color="#080d2b"/><stop offset="1" stop-color="#21103f"/>
     </linearGradient>
-    <linearGradient id="cyanBlue" x1="0.18" y1="0" x2="0.88" y2="1">
-      <stop offset="0" stop-color="#08d7e9"/><stop offset="0.52" stop-color="#168cf5"/><stop offset="1" stop-color="#1452e9"/>
+    <radialGradient id="cyanGlow"><stop stop-color="#00d7ff" stop-opacity=".48"/><stop offset="1" stop-color="#00d7ff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="purpleGlow"><stop stop-color="#963dff" stop-opacity=".54"/><stop offset="1" stop-color="#963dff" stop-opacity="0"/></radialGradient>
+    <radialGradient id="centerGlow"><stop stop-color="#41edff" stop-opacity=".56"/><stop offset="1" stop-color="#41edff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="leftRibbon" x1=".12" y1=".08" x2=".86" y2=".94">
+      <stop stop-color="#f1fdff"/><stop offset=".3" stop-color="#7ceeff"/><stop offset=".72" stop-color="#278dff"/><stop offset="1" stop-color="#4961ff"/>
     </linearGradient>
-    <linearGradient id="purpleBlue" x1="0" y1="0.2" x2="1" y2="0.9">
-      <stop offset="0" stop-color="#c52bfa"/><stop offset="0.48" stop-color="#7836f4"/><stop offset="1" stop-color="#1268ef"/>
+    <linearGradient id="rightRibbon" x1=".18" y1=".08" x2=".88" y2=".94">
+      <stop stop-color="#f5e5ff"/><stop offset=".32" stop-color="#b563ff"/><stop offset=".72" stop-color="#7055ff"/><stop offset="1" stop-color="#208bff"/>
     </linearGradient>
-    <linearGradient id="white" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dce7ff"/>
+    <linearGradient id="barRibbon" x1="0" y1="0" x2="1" y2="0">
+      <stop stop-color="#65edff"/><stop offset=".5" stop-color="#589eff"/><stop offset="1" stop-color="#bd70ff"/>
     </linearGradient>
-    <clipPath id="round"><rect width="1254" height="1254" rx="112"/></clipPath>
+    <linearGradient id="diamond" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#ffffff"/><stop offset=".48" stop-color="#78f4ff"/><stop offset="1" stop-color="#8e8dff"/>
+    </linearGradient>
+    <clipPath id="round"><rect width="1024" height="1024" rx="214"/></clipPath>
   </defs>
   <g clip-path="url(#round)">
-    <rect width="1254" height="1254" fill="url(#bg)"/>
-    <!-- Lower crossing ribbon -->
-    <path d="M632 785 L530 679 L315 924 L480 924 Q499 924 514 909 Z" fill="url(#purpleBlue)"/>
-    <path d="M632 785 L739 716 L905 924 L772 924 Q749 924 733 907 Z" fill="url(#cyanBlue)"/>
-    <!-- Upper-right arm of the X -->
-    <path d="M622 595 L862 369 Q880 348 901 348 L1031 348 L704 704 L632 785 L532 685 Z" fill="url(#cyanBlue)"/>
-    <!-- Left and central strokes of the M -->
-    <path d="M245 348 L347 348 Q368 348 383 364 L632 608 L632 785 L367 524 L365 797 L251 922 Z" fill="url(#white)"/>
-    <!-- Right finishing stroke -->
-    <path d="M882 560 L882 721 L1035 924 L905 924 L739 716 Z" fill="url(#white)"/>
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <circle cx="790" cy="275" r="390" fill="url(#cyanGlow)"/>
+    <circle cx="210" cy="840" r="400" fill="url(#purpleGlow)"/>
+    <ellipse cx="512" cy="598" rx="390" ry="335" fill="url(#centerGlow)" opacity=".30"/>
+    <rect x="28" y="28" width="968" height="968" rx="190" fill="none" stroke="#b8d5ff" stroke-opacity=".17" stroke-width="4"/>
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 310 778 L 512 263 L 714 778" stroke="#1e9fff" stroke-opacity=".20" stroke-width="158"/>
+      <path d="M 354 594 L 670 594" stroke="url(#barRibbon)" stroke-width="82"/>
+      <path d="M 310 778 L 512 263" stroke="url(#leftRibbon)" stroke-width="118"/>
+      <!-- Woven over-under: the cross-ribbon passes over the left leg, under the right. -->
+      <path d="M 354 594 L 474 594" stroke="url(#barRibbon)" stroke-width="82"/>
+      <path d="M 512 263 L 714 778" stroke="url(#rightRibbon)" stroke-width="118"/>
+      <path d="M 385 552 L 448 552" stroke="#efffff" stroke-opacity=".82" stroke-width="8"/>
+      <path d="M 574 630 L 630 630" stroke="#eadbff" stroke-opacity=".68" stroke-width="7"/>
+    </g>
+    <circle cx="512" cy="594" r="132" fill="url(#centerGlow)"/>
+    <path d="M 512 548 L 558 594 L 512 640 L 466 594 Z" fill="url(#diamond)" stroke="#e8ffff" stroke-width="8"/>
+    <path d="M 512 562 L 544 594 L 512 626 L 480 594 Z" fill="none" stroke="#fff" stroke-opacity=".76" stroke-width="3"/>
   </g>
 </svg>

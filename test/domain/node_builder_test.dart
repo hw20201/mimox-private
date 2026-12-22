@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/domain/node_builder.dart';
-import 'package:mimox/domain/openvpn.dart';
-import 'package:mimox/domain/xray.dart';
-import 'package:mimox/ui/node_form.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/domain/node_builder.dart';
+import 'package:acra/domain/openvpn.dart';
+import 'package:acra/domain/xray.dart';
+import 'package:acra/ui/node_form.dart';
 
 import '../data/m3_test.dart' show TestCore, hasCore;
 

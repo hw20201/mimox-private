@@ -38,8 +38,8 @@ const en = <String, String>{
   '点按柱形查看每小时用量': 'Tap a bar for hourly usage',
   '点按柱形查看每天用量': 'Tap a bar for daily usage',
   '流量记录暂未更新，请稍后查看': 'Traffic records could not be updated. Check again later.',
-  '仅统计经 MimoX 传输的流量，按设备本地时间记录。':
-      'Only traffic through MimoX is counted, in local device time.',
+  '仅统计经 Acra 传输的流量，按设备本地时间记录。':
+      'Only traffic through Acra is counted, in local device time.',
   '还没有订阅': 'No subscriptions yet',
   '本地来源': 'Local sources',
   '完整配置 · 保留原文、规则与 DNS': 'Full config · Original text, rules & DNS preserved',
@@ -94,11 +94,11 @@ const en = <String, String>{
   '这个备份已加密，需要口令': 'This backup is encrypted; a passphrase is required',
   '口令不对，或者文件已损坏': 'Wrong passphrase, or the file is damaged',
   '不是有效的备份文件': 'Not a valid backup file',
-  '不是 MimoX 备份（缺少 manifest.json）':
-      'Not a MimoX backup (manifest.json is missing)',
-  '不是 MimoX 备份': 'Not a MimoX backup',
-  '备份来自更新版本的 MimoX，请先升级':
-      'This backup comes from a newer MimoX; please update first',
+  '不是 Acra 备份（缺少 manifest.json）':
+      'Not a Acra backup (manifest.json is missing)',
+  '不是 Acra 备份': 'Not a Acra backup',
+  '备份来自更新版本的 Acra，请先升级':
+      'This backup comes from a newer Acra; please update first',
   '备份里有不安全的路径：{0}': 'The backup contains an unsafe path: {0}',
   '备份里有不认识的数据表：{0}': 'The backup contains unknown tables: {0}',
   '内核检查': 'Core check',
@@ -603,7 +603,7 @@ const en = <String, String>{
   '白名单': 'Allow list',
   '搜索应用': 'Search apps',
   '系统应用': 'System apps',
-  '所有应用都走代理（MimoX 自身除外）': 'All apps use the proxy (except MimoX itself)',
+  '所有应用都走代理（Acra 自身除外）': 'All apps use the proxy (except Acra itself)',
   '生效配置': 'Running config',
   '打码': 'Mask',
   '显示敏感字段': 'Show secrets',
@@ -622,7 +622,7 @@ const en = <String, String>{
   '系统代理：{0}': 'System proxy: {0}',
   '点击右上角切换配置，点击开关连接':
       'Switch profiles at the top right, tap the button to connect',
-  '流量正在经过 MimoX': 'Traffic is going through MimoX',
+  '流量正在经过 Acra': 'Traffic is going through Acra',
   '轻点右侧按钮开始': 'Tap the button to start',
   '上传': 'Upload',
   '下载': 'Download',
@@ -892,7 +892,7 @@ const en = <String, String>{
   // Node form (F-PRX-7)
   'mihomo 的 {0} 不支持 XHTTP': 'mihomo\'s {0} does not support XHTTP',
   'Xray 没有 {0} 出站': 'Xray has no {0} outbound',
-  'MimoX 只用 mihomo 运行 {0} 节点': 'MimoX runs {0} nodes on mihomo only',
+  'Acra 只用 mihomo 运行 {0} 节点': 'Acra runs {0} nodes on mihomo only',
   'Xray 已不支持跳过证书验证，可以改填证书指纹': 'Xray no longer supports skipping certificate checks; fill in the certificate fingerprint instead',
   '请填写服务器地址': 'Fill in the server address',
   '端口要在 1–65535 之间': 'The port must be 1–65535',
@@ -1006,9 +1006,9 @@ const en = <String, String>{
   '还没有连接': 'No connections yet',
   // M5: desktop TUN, program rules, tray
   'TUN：{0}': 'TUN: {0}',
-  'MimoX · 已连接 · {0}': 'MimoX · connected · {0}',
-  'MimoX · 未连接': 'MimoX · not connected',
-  '显示 MimoX': 'Show MimoX',
+  'Acra · 已连接 · {0}': 'Acra · connected · {0}',
+  'Acra · 未连接': 'Acra · not connected',
+  '显示 Acra': 'Show Acra',
   '断开': 'Disconnect',
   '退出': 'Quit',
   '策略组属于另一个配置，现在的配置里没有自动沿用，请重新选择': 'The policy group belongs to another profile and is not carried over to this one; pick again',
@@ -1059,7 +1059,7 @@ const en = <String, String>{
   '没有获得管理员授权': 'Administrator approval was not given',
   '退出码 {0}': 'Exit code {0}',
   // In-app updates
-  '请在打开的设置里允许 MimoX 安装更新，然后再点一次「立即更新」': 'Allow MimoX to install updates in the settings that opened, then tap "Update now" again',
+  '请在打开的设置里允许 Acra 安装更新，然后再点一次「立即更新」': 'Allow Acra to install updates in the settings that opened, then tap "Update now" again',
   '有新版本 {0}': 'Version {0} is available',
   '当前版本 {0}': 'Current version {0}',
   '正在下载… {0}%': 'Downloading… {0}%',
@@ -1071,6 +1071,10 @@ const en = <String, String>{
   '检查失败：{0}': 'Check failed: {0}',
   '已是最新版本 {0}': 'Up to date ({0})',
   '还没有发布的版本': 'No release published yet',
+  '应用内更新暂不可用': 'In-app updates are unavailable',
+  '当前没有公开更新源；APK 从 GitHub Actions artifact 获取': 'No public update feed is configured; download the APK from the GitHub Actions artifact',
+  '当前未配置公开 Release，Actions artifact 需手动下载':
+      'No public Release is configured; download the Actions artifact manually',
   '连接时检查更新': 'Check for updates when connecting',
   '连接后通过代理检查 GitHub，有新版本时提醒': 'After connecting, checks GitHub through the proxy and tells you about a new version',
   // M6a
@@ -1079,7 +1083,7 @@ const en = <String, String>{
   'TUN 和进程代理由一个受限的 Windows 服务运行，它只接受你这个账户的几条固定命令。安装时 Windows 会弹出一次管理员授权。': 'TUN and the process proxy run in a restricted Windows service that accepts only a few fixed commands from your account. Windows asks for administrator approval once while installing.',
   '「始终开启的 VPN」和「屏蔽未使用 VPN 的连接」在系统里设置': '"Always-on VPN" and "Block connections without VPN" are set in the system',
   '下一步': 'Next',
-  '下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX': 'Toggle VPN or switch nodes via a popup from Control Center without opening MimoX',
+  '下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 Acra': 'Toggle VPN or switch nodes via a popup from Control Center without opening Acra',
   '从剪贴板导入了 {0} 个已安装的应用': 'Imported {0} installed apps from the clipboard',
   '例如游戏总是走「游戏」组': 'e.g. games always use the "Games" group',
   '允许应用绕过 VPN': 'Allow apps to bypass the VPN',
@@ -1100,8 +1104,8 @@ const en = <String, String>{
   '应用可以自己选择不走 VPN（例如部分银行、游戏加速器）；默认关闭更严格': 'Apps may choose to go around the VPN themselves (some banking apps, game boosters); off is stricter',
   '应用和游戏按整个文件夹匹配：启动器、子进程和更新后的程序都包括在内': 'Apps and games match their whole folder: launchers, child processes and updated programs are included',
   '开机自动连接': 'Connect at boot',
-  '所有程序都经过 MimoX（虚拟网卡）':
-      'Every program goes through MimoX (virtual network card)',
+  '所有程序都经过 Acra（虚拟网卡）':
+      'Every program goes through Acra (virtual network card)',
   '手机开机后用上次的配置自动连接': 'Connects with the last profile after the phone starts',
   '按包名选中了 {0} 个国内应用，请检查一遍': 'Selected {0} apps from mainland China by package name; please check the list',
   '接管方式': 'Takeover',
@@ -1111,8 +1115,8 @@ const en = <String, String>{
   '没有找到': 'Nothing found',
   '没有找到 Steam / Epic / GOG 游戏。别的游戏在「应用」里，或者用「选文件夹」': 'No Steam / Epic / GOG games found. Other games are under "Apps", or use "Choose folder"',
   '浏览 exe': 'Browse exe',
-  '浏览器等遵循 Windows 代理设置的程序走 MimoX': 'Browsers and other programs that follow the Windows proxy setting use MimoX',
-  '浏览器等遵循 Windows 代理设置的程序走 MimoX；断开或退出时恢复': 'Browsers and other programs that follow the Windows proxy setting use MimoX; restored on disconnect or exit',
+  '浏览器等遵循 Windows 代理设置的程序走 Acra': 'Browsers and other programs that follow the Windows proxy setting use Acra',
+  '浏览器等遵循 Windows 代理设置的程序走 Acra；断开或退出时恢复': 'Browsers and other programs that follow the Windows proxy setting use Acra; restored on disconnect or exit',
   '添加 {0} 条规则': 'Add {0} rules',
   '添加程序': 'Add programs',
   '游戏 {0}': 'Games {0}',
@@ -1138,11 +1142,11 @@ const en = <String, String>{
   '都没选：只开放本地端口 127.0.0.1:{0}':
       'None selected: only the local port 127.0.0.1:{0} is open',
   '附加 HTTP 代理': 'Attach HTTP proxy',
-  '需要安装 MimoX 服务': 'The MimoX service is needed',
+  '需要安装 Acra 服务': 'The Acra service is needed',
   '（没有权限读取路径，按程序名匹配）': '(path not readable; matched by program name)',
   '服务没有安装：选 TUN 或进程代理时会提示安装': 'The service is not installed: you are prompted when choosing TUN or process proxy',
   // ---- 0.6.2: takeover either-or, WinDivert download, program panel
-  'MimoX 自己的内核和 Xray 总是直连，不会绕回 TUN。指定的策略组属于当前配置，切换配置后如果没有同名组，规则会标红。': 'MimoX\'s own core and Xray always go direct and never loop back into the TUN. A chosen group belongs to the current profile; after switching to a profile without a group of that name, the rule turns red.',
+  'Acra 自己的内核和 Xray 总是直连，不会绕回 TUN。指定的策略组属于当前配置，切换配置后如果没有同名组，规则会标红。': 'Acra\'s own core and Xray always go direct and never loop back into the TUN. A chosen group belongs to the current profile; after switching to a profile without a group of that name, the rule turns red.',
   'TUN 协议栈': 'TUN stack',
   'TUN 接管所有程序': 'TUN takes over every program',
   'TUN 接管所有程序；这里的程序按指定的方式走，其余按配置规则。': 'The TUN takes over every program; the programs here go the way you set, the rest follow the profile\'s rules.',
@@ -1153,7 +1157,7 @@ const en = <String, String>{
   '停用': 'Disable',
   '只有系统代理和本地端口': 'Only the system proxy and the local port',
   '启用': 'Enable',
-  '所有程序都经过 MimoX（虚拟网卡）；下面的程序按指定的方式走': 'Every program goes through MimoX (virtual network card); the programs below go the way you set',
+  '所有程序都经过 Acra（虚拟网卡）；下面的程序按指定的方式走': 'Every program goes through Acra (virtual network card); the programs below go the way you set',
   '按名称或路径': 'By name or path',
   '文件夹内所有程序 · {0}': 'All programs in the folder · {0}',
   '更多设置': 'More settings',
@@ -1169,10 +1173,10 @@ const en = <String, String>{
   '都不用': 'Neither',
   '重试': 'Retry',
   // ---- 0.6.3: process proxy on the TUN, card panels, offline delay test
-  'MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务': 'The MimoX service is outdated: update it under "Process proxy and TUN → Service"',
+  'Acra 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务': 'The Acra service is outdated: update it under "Process proxy and TUN → Service"',
   '切换配置': 'Switch profile',
-  '只有下面选中的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连': 'Only the programs chosen below go through MimoX (also games that ignore the system proxy); the rest connect directly',
-  '只有你选的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连': 'Only the programs you choose go through MimoX (also games that ignore the system proxy); the rest connect directly',
+  '只有下面选中的程序走 Acra（游戏等不认系统代理的也行），其余程序直连': 'Only the programs chosen below go through Acra (also games that ignore the system proxy); the rest connect directly',
+  '只有你选的程序走 Acra（游戏等不认系统代理的也行），其余程序直连': 'Only the programs you choose go through Acra (also games that ignore the system proxy); the rest connect directly',
   '只用这一个节点 · {0}': 'Only this node · {0}',
   '已安装的服务是旧版本，不支持新的进程代理。更新时 Windows 会弹出一次管理员授权。': 'The installed service is outdated and does not support the new process proxy. Windows asks for administrator approval once while updating.',
   '已安装的服务是旧版本；需要一次管理员授权':
@@ -1185,9 +1189,9 @@ const en = <String, String>{
   '当前内核不支持 JS 覆写（script）': 'This core cannot run JS overrides (script)',
   '未连接时不能测速：当前内核不支持离线测速，连接后再测': 'Cannot test while disconnected: this core has no offline delay test, connect first',
   '管理配置': 'Manage profiles',
-  '进程代理：只有这些程序走 MimoX，其余程序直连。': 'Process proxy: only these programs go through MimoX; the rest connect directly.',
-  '选「进程代理」或「TUN」后生效：进程代理只让这些程序走 MimoX，TUN 里它们按指定的方式走。': 'Applies once "Process proxy" or "TUN" is chosen: the process proxy sends only these programs through MimoX; in the TUN they go the way you set.',
-  '需要更新 MimoX 服务': 'The MimoX service needs an update',
+  '进程代理：只有这些程序走 Acra，其余程序直连。': 'Process proxy: only these programs go through Acra; the rest connect directly.',
+  '选「进程代理」或「TUN」后生效：进程代理只让这些程序走 Acra，TUN 里它们按指定的方式走。': 'Applies once "Process proxy" or "TUN" is chosen: the process proxy sends only these programs through Acra; in the TUN they go the way you set.',
+  '需要更新 Acra 服务': 'The Acra service needs an update',
   // ---- 0.6.4: child processes, connections by program, proxy sorting, space theme
   '不显示超时的节点': 'Hide timed-out nodes',
   '全部程序': 'All programs',
@@ -1210,29 +1214,29 @@ const en = <String, String>{
   '下拉通知栏两次，展开快捷设置': 'Swipe down twice to open Quick Settings',
   '从屏幕右上角下拉，打开控制中心': 'Swipe down from the top right to open Control Center',
   '从屏幕顶部下拉两次，展开控制中心': 'Swipe down twice from the top to open Control Center',
-  '在下方「更多开关」里找到 MimoX，点它或拖到上方':
-      'Find MimoX under More tiles, then tap it or drag it up',
-  '在下方找到 MimoX，长按拖到上方': 'Find MimoX below, then long-press and drag it up',
+  '在下方「更多开关」里找到 Acra，点它或拖到上方':
+      'Find Acra under More tiles, then tap it or drag it up',
+  '在下方找到 Acra，长按拖到上方': 'Find Acra below, then long-press and drag it up',
   '已添加': 'Added',
   '已添加到快捷开关': 'Added to Quick Settings',
   '手动添加': 'Add it yourself',
   '打开应用设置': 'Open app settings',
   '打开自启动设置': 'Open auto-start settings',
-  '找到 MimoX，拖到上方': 'Find MimoX and drag it up',
-  '找到 MimoX，点它或拖到上方': 'Find MimoX, then tap it or drag it up',
-  '找到 MimoX，长按拖到上方': 'Find MimoX, then long-press and drag it up',
+  '找到 Acra，拖到上方': 'Find Acra and drag it up',
+  '找到 Acra，点它或拖到上方': 'Find Acra, then tap it or drag it up',
+  '找到 Acra，长按拖到上方': 'Find Acra, then long-press and drag it up',
   '未添加': 'Not added',
   '没有添加': 'Not added',
   '点了没反应？': 'Nothing happens when you tap it?',
   '点右上角的编辑图标（部分版本在设置 → 控制中心 → 编辑开关）': 'Tap the edit icon at the top right (on some versions: Settings → Control Center → Edit tiles)',
   '点右上角的编辑（铅笔）图标': 'Tap the edit (pencil) icon at the top right',
   '点编辑（铅笔）图标': 'Tap the edit (pencil) icon',
-  '系统不允许后台连接时，点开关会打开 MimoX 并自动连接。': 'If the system blocks connecting in the background, the tile opens MimoX and connects.',
+  '系统不允许后台连接时，点开关会打开 Acra 并自动连接。': 'If the system blocks connecting in the background, the tile opens Acra and connects.',
   '系统没有弹出添加提示，请按下面的步骤手动添加':
       'The system showed no prompt. Add the tile with the steps below.',
-  '请在应用设置里把 MimoX 的电池使用设为「无限制」。':
-      'In app settings, set MimoX battery use to Unrestricted.',
-  '这类系统默认不让后台应用被唤醒，快捷开关点了会没反应。请在「自启动」里允许 MimoX，并把电池策略设为「无限制」。': 'This system stops background apps from waking up by default, so the tile does nothing. Allow MimoX under Auto-start and set its battery use to Unrestricted.',
+  '请在应用设置里把 Acra 的电池使用设为「无限制」。':
+      'In app settings, set Acra battery use to Unrestricted.',
+  '这类系统默认不让后台应用被唤醒，快捷开关点了会没反应。请在「自启动」里允许 Acra，并把电池策略设为「无限制」。': 'This system stops background apps from waking up by default, so the tile does nothing. Allow Acra under Auto-start and set its battery use to Unrestricted.',
   // ---- 0.6.7: Windows Packet Filter engine
   // ---- 0.6.8: Windows Packet Filter only, compact mode
   'Windows Packet Filter 已安装': 'Windows Packet Filter installed',
@@ -1245,7 +1249,7 @@ const en = <String, String>{
   '正在查找最新版本…': 'Looking for the latest version…',
   '没有安装或没有运行：点这里下载并安装':
       'Not installed or not running: tap to download and install',
-  '点「下载并安装」：MimoX 从官方 GitHub 发布页下载安装包（不到 1 MB），校验数字签名后打开安装程序；按安装程序的提示完成即可，Windows 会弹出一次管理员授权。驱动的授权不允许 MimoX 直接打包，所以需要这一步。': 'Download and install: MimoX downloads the installer (under 1 MB) from the official GitHub releases, checks its signature and opens it; follow the installer, and Windows asks for administrator approval once. The driver\'s licence does not let MimoX ship it, hence this step.',
+  '点「下载并安装」：Acra 从官方 GitHub 发布页下载安装包（不到 1 MB），校验数字签名后打开安装程序；按安装程序的提示完成即可，Windows 会弹出一次管理员授权。驱动的授权不允许 Acra 直接打包，所以需要这一步。': 'Download and install: Acra downloads the installer (under 1 MB) from the official GitHub releases, checks its signature and opens it; follow the installer, and Windows asks for administrator approval once. The driver\'s licence does not let Acra ship it, hence this step.',
   '请在安装程序里完成安装…': 'Finish the installation in the installer…',
   '进程代理用 Windows Packet Filter 驱动（ProxiFyre 也用它）接管选中的程序，不建虚拟网卡，其他程序照常直连。': 'The process proxy takes over the chosen programs with the Windows Packet Filter driver (also used by ProxiFyre). No virtual adapter; other programs go direct as usual.',
   '进程代理需要 Windows Packet Filter 驱动':
@@ -1286,10 +1290,9 @@ const en = <String, String>{
   '从链接导入': 'Import from link',
   '外部链接': 'External link',
   '外部链接「{0}」': 'External link "{0}"',
-  '进程代理没有启动，请检查 MimoX 服务状态':
-      'Process proxy did not start; check the MimoX service status',
-  'TUN 没有启动，请检查 MimoX 服务状态':
-      'TUN did not start; check the MimoX service status',
+  '进程代理没有启动，请检查 Acra 服务状态':
+      'Process proxy did not start; check the Acra service status',
+  'TUN 没有启动，请检查 Acra 服务状态': 'TUN did not start; check the Acra service status',
   '恢复策略组选择失败：{0}': 'Could not restore group selections: {0}',
   // ---- 1.0.0: sing-box import, diagnostics bundle, subscription xray-only
   '{0}：只在 sing-box 里有意义，没有导入': '{0}: sing-box specific, not imported',
@@ -1321,8 +1324,8 @@ const en = <String, String>{
   '切换节点': 'Switch node',
   '在控制中心直接弹出原生列表选节点，无需跳回 App': 'Opens a native node picker right over Control Center without leaving your app',
   '添加切节点磁贴': 'Add node-picker tile',
-  '可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。':
-      'You can add both the "MimoX" and "Switch node" tiles from the editor.',
+  '可在编辑页同时添加「Acra」和「切换节点」两个磁贴。':
+      'You can add both the "Acra" and "Switch node" tiles from the editor.',
   // ---- 1.0.2: background UI sleep & Android lightweight mode
   '后台轻量模式': 'Lightweight background mode',
   '已连接并退到后台后自动关闭界面进程，仅保留独立 VPN 内核、控制卡片与磁贴（不断网、不中断听歌，省约 100 MB 内存）': 'Automatically closes the UI process after going to background while connected, keeping only the isolated VPN core, card, and tiles running (no network drops or audio interruption; saves ~100 MB RAM)',
@@ -1519,7 +1522,7 @@ const en = <String, String>{
   '「{0}」可能受 DNS 污染或直连限制':
       '"{0}" may be blocked by DNS poisoning or direct-access restrictions',
   '当前自定义 DNS 可能返回了异常地址': 'Your custom DNS may be returning poisoned addresses',
-  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 MimoX 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。': 'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nSet a chained front proxy for this node (MimoX will automatically resolve its domain via overseas DoH through that front proxy), or edit the node to use a verified real IP.',
+  '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 Acra 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。': 'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nSet a chained front proxy for this node (Acra will automatically resolve its domain via overseas DoH through that front proxy), or edit the node to use a verified real IP.',
   '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议先导入一个可用节点作为它的前置链式代理，或在节点编辑中将地址改为已验证的真实 IP。': 'This network cannot reach overseas DNS directly, so resolving {0} bare may return a poisoned IP or have its handshake blocked.\n\nImport a working node to use as a chained front proxy, or edit this node to use a verified real IP.',
   '检测到当前网络可直连海外 DoH，但与你自定义 DNS 对 {0} 的解析结果不一致。\n\n建议在「DNS 与 TUN」中切回「跟随系统 / 路由器（默认）」或「海外 DoH」。': 'Overseas DoH is directly reachable on this network, and its answer for {0} disagrees with your custom DNS.\n\nOpen "DNS & TUN" and switch to "Follow system / router (default)" or "Overseas DoH".',
   '暂不处理': 'Dismiss',
@@ -1562,4 +1565,13 @@ const en = <String, String>{
   '当前节点由内置核心直接运行': 'This node runs directly on the built-in core',
   '节点「{0}」不可运行：{1}': 'Node "{0}" cannot run: {1}',
   '当前内置核心不使用 Xray 插件，请重新导入此节点的原生配置': 'The built-in core does not use the Xray plugin; reimport the native configuration for this node',
+  '更新包缓存': 'Update APK cache',
+  '查看占用并清理已安装或更旧的 APK': 'Inspect usage and remove installed or older APKs',
+  '缓存占用 {0}（{1} 个文件）；可安全清理 {2} 个旧版 APK（{3}）。新版本和无法识别的文件会保留。': 'Using {0} across {1} file(s); {2} older APK(s) can be safely removed ({3}). Newer and unrecognized files are kept.',
+  '没有更新包缓存': 'No update packages are cached',
+  '已清理 {0} 个更新包（{1}），另有 {2} 个文件无法清理。':
+      'Removed {0} update package(s) ({1}); {2} file(s) could not be removed.',
+  '缓存已变化，没有可清理的更新包。': 'The cache changed; no update packages can be removed.',
+  '已清理 {0} 个更新包，释放 {1}。': 'Removed {0} update package(s), freeing {1}.',
+  '读取更新包缓存失败：{0}': 'Could not inspect the update cache: {0}',
 };

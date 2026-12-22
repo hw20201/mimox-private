@@ -2,15 +2,15 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/core_bridge/android_core.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/domain/clash_profile.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/import_analyzer.dart';
-import 'package:mimox/domain/node_builder.dart';
-import 'package:mimox/domain/xray.dart';
+import 'package:acra/app/config_applier.dart';
+import 'package:acra/core_bridge/android_core.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/domain/clash_profile.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/import_analyzer.dart';
+import 'package:acra/domain/node_builder.dart';
+import 'package:acra/domain/xray.dart';
 
 import 'm3_test.dart' show TestCore;
 

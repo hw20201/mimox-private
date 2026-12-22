@@ -46,7 +46,8 @@ class TrafficUsageButton extends ConsumerWidget {
     final history = ref.watch(appStateProvider.notifier).trafficUsage;
     return PrismBridge(
       child: JellyMotion(
-        maxOffset: 6,
+        maxOffset: 4,
+        maxStretch: 0.025,
         hitTestBehavior: HitTestBehavior.opaque,
         child: capsule.PopupAnchor(
           key: const ValueKey('traffic-usage-anchor'),
@@ -383,7 +384,7 @@ class _TrafficUsagePanelState extends ConsumerState<_TrafficUsagePanel> {
                         Text(
                           history.hasError
                               ? tr('流量记录暂未更新，请稍后查看')
-                              : tr('仅统计经 MimoX 传输的流量，按设备本地时间记录。'),
+                              : tr('仅统计经 Acra 传输的流量，按设备本地时间记录。'),
                           style: history.hasError
                               ? small.copyWith(color: scheme.error)
                               : small,

@@ -80,7 +80,7 @@ class HomeShell extends ConsumerStatefulWidget {
 class _HomeShellState extends ConsumerState<HomeShell> {
   String _tab = 'home';
 
-  /// F-PRX-12: tells the user when MimoX switched a node's core.
+  /// F-PRX-12: tells the user when Acra switched a node's core.
   StreamSubscription<String>? _notices;
 
   /// A newer release found after connecting.
@@ -159,7 +159,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       final body = isChain
           ? (adv.hasFrontCandidates
                 ? tr(
-                    '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 MimoX 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。',
+                    '当前网络无法直连海外 DNS，裸连域名 {0} 时解析结果可能被污染或握手被拦截。\n\n建议为该节点设置一个前置链式代理（设置后 Acra 会自动经前置代理走海外 DoH 解析该域名），或在节点编辑中将地址改为已验证的真实 IP。',
                     [adv.host],
                   )
                 : tr(
@@ -713,7 +713,7 @@ class _Sidebar extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const GradientText(
-                        'MimoX',
+                        'Acra',
                         style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w800,

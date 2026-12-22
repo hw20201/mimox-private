@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/core_bridge/script_bridge.dart';
+import 'package:acra/core_bridge/script_bridge.dart';
 
 /// The bridge is an optional native library: without a host build of
 /// `rust/mimox_script` these cases cannot run, so they say so instead of

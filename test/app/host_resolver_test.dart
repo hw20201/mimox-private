@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/host_resolver.dart';
-import 'package:mimox/domain/geo_region.dart';
-import 'package:mimox/domain/ip_family.dart';
+import 'package:acra/app/host_resolver.dart';
+import 'package:acra/domain/geo_region.dart';
+import 'package:acra/domain/ip_family.dart';
 
 void main() {
   setUp(() => HostResolver.instance.resetForTest());

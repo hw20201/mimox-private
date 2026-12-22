@@ -3,9 +3,9 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/page_chrome.dart';
-import 'package:mimox/ui/prism_bar.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/page_chrome.dart';
+import 'package:acra/ui/prism_bar.dart';
+import 'package:acra/ui/theme.dart';
 
 Widget _host(Widget child) => MaterialApp(
   theme: buildMimoTheme(Brightness.dark, space: true),

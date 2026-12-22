@@ -30,6 +30,7 @@ bool StartsWithCaseInsensitive(const std::string& text,
 std::string FindDeepLinkArg(const std::vector<std::string>& args) {
   for (const auto& arg : args) {
     if (StartsWithCaseInsensitive(arg, "clash://") ||
+        StartsWithCaseInsensitive(arg, "acra://") ||
         StartsWithCaseInsensitive(arg, "mimox://")) {
       return arg;
     }
@@ -123,7 +124,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
       if (!delivered && !link.empty()) {
         ::MessageBoxW(
             nullptr,
-            L"MimoX did not respond in time to open the link. Please bring MimoX to the foreground and try again.",
+            L"Acra did not respond in time to open the link. Please bring Acra to the foreground and try again.",
             kMainWindowTitle, MB_OK | MB_ICONWARNING);
         return EXIT_FAILURE;
       }
@@ -143,7 +144,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1320, 860);
-  const wchar_t* title = is_demo ? L"MimoX (Demo)" : kMainWindowTitle;
+  const wchar_t* title = is_demo ? L"Acra (Demo)" : kMainWindowTitle;
   if (!window.Create(title, origin, size)) {
     ::CoUninitialize();
     if (ready_event != nullptr) {

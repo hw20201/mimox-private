@@ -15,9 +15,9 @@ BEGIN
   BEGIN
     BLOCK "080404b0"
     BEGIN
-      VALUE "CompanyName", "seweratian"
-      VALUE "FileDescription", "MimoX 安装程序"
-      VALUE "ProductName", "MimoX"
+      VALUE "CompanyName", "hw20201"
+      VALUE "FileDescription", "Acra 安装程序"
+      VALUE "ProductName", "Acra"
       VALUE "ProductVersion", VER_STRING
       VALUE "FileVersion", VER_STRING
       VALUE "LegalCopyright", "GPL-3.0"

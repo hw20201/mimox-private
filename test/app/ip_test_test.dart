@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/ip_test.dart';
+import 'package:acra/app/ip_test.dart';
 
 Stream<List<int>> _body(String value) => Stream.value(utf8.encode(value));
 

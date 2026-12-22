@@ -74,7 +74,7 @@ class _Phone extends StatelessWidget {
               const LogoMark(size: 32),
               const SizedBox(width: 10),
               const GradientText(
-                'MimoX',
+                'Acra',
                 style: TextStyle(
                   fontSize: 26,
                   fontWeight: FontWeight.w800,
@@ -175,7 +175,7 @@ class _HeroCard extends ConsumerWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      on ? tr('流量正在经过 MimoX') : tr('轻点右侧按钮开始'),
+                      on ? tr('流量正在经过 Acra') : tr('轻点右侧按钮开始'),
                       style: TextStyle(color: sub, fontSize: 13),
                     ),
                     const SizedBox(height: 18),

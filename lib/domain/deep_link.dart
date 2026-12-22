@@ -1,6 +1,6 @@
 import 'share_link.dart';
 
-/// Parsed payload of an incoming `clash://` or `mimox://` deep link
+/// Parsed payload of an incoming `clash://`, `acra://` or legacy `mimox://` deep link
 /// (SPEC F-IMP-7).
 ///
 /// The app only opens the import preview with [text] and never downloads or
@@ -15,16 +15,16 @@ class DeepLinkImport {
   final String? name;
 }
 
-/// Parses a `clash://` or `mimox://` URL into an import preview payload, or
+/// Parses a `clash://`, `acra://` or legacy `mimox://` URL into an import preview payload, or
 /// returns null when the URL is not a supported deep link or carries no
-/// importable payload (e.g. bare `mimox://` just activates the window).
+/// importable payload (e.g. a bare supported scheme only activates the window).
 DeepLinkImport? parseDeepLink(String raw) {
   final s = raw.trim();
   if (s.isEmpty) return null;
   final schemeEnd = s.indexOf('://');
   if (schemeEnd <= 0) return null;
   final scheme = s.substring(0, schemeEnd).toLowerCase();
-  if (scheme != 'clash' && scheme != 'mimox') return null;
+  if (scheme != 'clash' && scheme != 'acra' && scheme != 'mimox') return null;
 
   final uri = Uri.tryParse(s);
   if (uri == null) return null;
@@ -43,7 +43,7 @@ DeepLinkImport? parseDeepLink(String raw) {
   if (scheme == 'clash' && action.isNotEmpty && action != 'install-config') {
     return null;
   }
-  if (scheme == 'mimox' &&
+  if ((scheme == 'acra' || scheme == 'mimox') &&
       action.isNotEmpty &&
       action != 'install-config' &&
       action != 'import') {
@@ -59,7 +59,7 @@ DeepLinkImport? parseDeepLink(String raw) {
     return DeepLinkImport(text: urlParam, name: name);
   }
 
-  if (scheme == 'mimox') {
+  if (scheme == 'acra' || scheme == 'mimox') {
     final textParam = (params['text'] ?? params['data'])?.trim();
     if (textParam != null && textParam.isNotEmpty) {
       if (_isForbiddenScheme(textParam)) return null;
@@ -69,10 +69,12 @@ DeepLinkImport? parseDeepLink(String raw) {
   return null;
 }
 
-/// Returns true when [arg] looks like a `clash://` or `mimox://` deep link.
+/// Returns true when [arg] looks like a `clash://`, `acra://` or legacy `mimox://` deep link.
 bool isDeepLinkUrl(String arg) {
   final s = arg.trim().toLowerCase();
-  return s.startsWith('clash://') || s.startsWith('mimox://');
+  return s.startsWith('clash://') ||
+      s.startsWith('acra://') ||
+      s.startsWith('mimox://');
 }
 
 String _actionName(Uri uri) {
@@ -87,20 +89,29 @@ String _actionName(Uri uri) {
 /// `https://` after `url=` and preserve its query parameters up to `&name=`.
 (String, String?)? _extractUnencodedUrl(String rawQuery) {
   if (rawQuery.isEmpty) return null;
-  final m = RegExp(r'(?:^|&)url=(https?://)', caseSensitive: false).firstMatch(rawQuery);
+  final m = RegExp(
+    r'(?:^|&)url=(https?://)',
+    caseSensitive: false,
+  ).firstMatch(rawQuery);
   if (m == null) return null;
   final urlStart = m.start + (rawQuery[m.start] == '&' ? 5 : 4);
   var tail = rawQuery.substring(urlStart);
   String? name;
-  final nameMatch = RegExp(r'&name=([^&]*)(?:&|$)', caseSensitive: false).firstMatch(tail);
+  final nameMatch = RegExp(
+    r'&name=([^&]*)(?:&|$)',
+    caseSensitive: false,
+  ).firstMatch(tail);
   if (nameMatch != null) {
     try {
       name = Uri.decodeQueryComponent(nameMatch.group(1)!);
     } catch (_) {
       name = nameMatch.group(1);
     }
-    tail = tail.substring(0, nameMatch.start) +
-        (nameMatch.end < tail.length ? '&${tail.substring(nameMatch.end)}' : '');
+    tail =
+        tail.substring(0, nameMatch.start) +
+        (nameMatch.end < tail.length
+            ? '&${tail.substring(nameMatch.end)}'
+            : '');
   }
   return (tail.trim(), name);
 }
@@ -110,7 +121,9 @@ bool _isAllowedUrlPayload(String s) {
   final idx = s.indexOf('://');
   if (idx <= 0) return false;
   final scheme = s.substring(0, idx).toLowerCase();
-  return scheme == 'http' || scheme == 'https' || supportedSchemes.contains(scheme);
+  return scheme == 'http' ||
+      scheme == 'https' ||
+      supportedSchemes.contains(scheme);
 }
 
 bool _isForbiddenScheme(String s) {

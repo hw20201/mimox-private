@@ -9,8 +9,8 @@ import 'version.dart';
 /// In-app updates from GitHub Releases (both platforms).
 ///
 /// The latest release of [updateRepo] is read from the public API without a
-/// login. Its assets follow the dist names: `MimoX-<ver>-android-<abi>.apk`
-/// and `MimoX-<ver>-windows-x64.zip`. Downloads are checked against the
+/// login. Its assets follow the dist names: `Acra-<ver>-android-<abi>.apk`
+/// and `Acra-<ver>-windows-x64.zip`. Downloads are checked against the
 /// SHA-256 digest GitHub publishes for each asset when there is one.
 class ReleaseAsset {
   const ReleaseAsset(this.name, this.url, this.size, {this.sha256});
@@ -20,37 +20,47 @@ class ReleaseAsset {
 }
 
 class Release {
-  const Release({required this.tag, required this.name, required this.notes, required this.page, required this.assets});
+  const Release({
+    required this.tag,
+    required this.name,
+    required this.notes,
+    required this.page,
+    required this.assets,
+  });
   final String tag, name, notes, page;
   final List<ReleaseAsset> assets;
 
   /// "v0.6.1" → "0.6.1".
-  String get version => tag.startsWith('v') || tag.startsWith('V') ? tag.substring(1) : tag;
+  String get version =>
+      tag.startsWith('v') || tag.startsWith('V') ? tag.substring(1) : tag;
 
   static Release fromJson(Map<String, Object?> j) => Release(
-        tag: '${j['tag_name'] ?? ''}',
-        name: '${j['name'] ?? j['tag_name'] ?? ''}',
-        notes: '${j['body'] ?? ''}',
-        page: '${j['html_url'] ?? ''}',
-        assets: [
-          for (final a in (j['assets'] as List? ?? const []))
-            if (a is Map)
-              ReleaseAsset(
-                '${a['name']}',
-                '${a['browser_download_url']}',
-                (a['size'] as num?)?.toInt() ?? 0,
-                sha256: (a['digest'] is String && (a['digest'] as String).startsWith('sha256:'))
-                    ? (a['digest'] as String).substring(7).toLowerCase()
-                    : null,
-              ),
-        ],
-      );
+    tag: '${j['tag_name'] ?? ''}',
+    name: '${j['name'] ?? j['tag_name'] ?? ''}',
+    notes: '${j['body'] ?? ''}',
+    page: '${j['html_url'] ?? ''}',
+    assets: [
+      for (final a in (j['assets'] as List? ?? const []))
+        if (a is Map)
+          ReleaseAsset(
+            '${a['name']}',
+            '${a['browser_download_url']}',
+            (a['size'] as num?)?.toInt() ?? 0,
+            sha256:
+                (a['digest'] is String &&
+                    (a['digest'] as String).startsWith('sha256:'))
+                ? (a['digest'] as String).substring(7).toLowerCase()
+                : null,
+          ),
+    ],
+  );
 }
 
 /// Compares "0.6.0", "v0.6.10", "1.0.0-beta.2": numbers part by part; a
 /// pre-release sorts before its release. Negative when [a] is older.
 int compareVersions(String a, String b) {
-  String strip(String v) => v.trim().replaceFirst(RegExp('^[vV]'), '').split('+').first;
+  String strip(String v) =>
+      v.trim().replaceFirst(RegExp('^[vV]'), '').split('+').first;
   final (pa, preA) = _split(strip(a));
   final (pb, preB) = _split(strip(b));
   for (var i = 0; i < 3; i++) {
@@ -66,27 +76,40 @@ int compareVersions(String a, String b) {
 (List<int>, String?) _split(String v) {
   final dash = v.indexOf('-');
   final core = dash < 0 ? v : v.substring(0, dash);
-  return ([for (final p in core.split('.')) int.tryParse(p) ?? 0], dash < 0 ? null : v.substring(dash + 1));
+  return (
+    [for (final p in core.split('.')) int.tryParse(p) ?? 0],
+    dash < 0 ? null : v.substring(dash + 1),
+  );
 }
 
 /// The asset for this device: the APK for [abi] (or a universal one) on
 /// Android, the x64 zip on Windows.
 ReleaseAsset? assetFor(Release r, {required bool android, String? abi}) {
   if (android) {
-    final apks = [for (final a in r.assets) if (a.name.toLowerCase().endsWith('.apk')) a];
-    return apks.where((a) => abi != null && a.name.endsWith('-android-$abi.apk')).firstOrNull ??
+    final apks = [
+      for (final a in r.assets)
+        if (a.name.toLowerCase().startsWith('acra-') &&
+            a.name.toLowerCase().endsWith('.apk'))
+          a,
+    ];
+    return apks
+            .where((a) => abi != null && a.name.endsWith('-android-$abi.apk'))
+            .firstOrNull ??
         apks.where((a) => a.name.contains('universal')).firstOrNull;
   }
-  return r.assets.where((a) => a.name.toLowerCase().endsWith('windows-x64.zip')).firstOrNull;
+  return r.assets
+      .where((a) => a.name.toLowerCase().endsWith('windows-x64.zip'))
+      .firstOrNull;
 }
 
 HttpClient _client(int? proxyPort) {
   final c = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10)
-    ..userAgent = 'MimoX/$appVersion (update check)';
+    ..userAgent = 'Acra/$appVersion (update check)';
   // While connected, go through the local proxy: GitHub may not be reachable
   // directly.
-  if (proxyPort != null) c.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
+  if (proxyPort != null)
+    c.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
   return c;
 }
 
@@ -94,12 +117,15 @@ HttpClient _client(int? proxyPort) {
 Future<Release?> fetchLatest({int? proxyPort}) async {
   final c = _client(proxyPort);
   try {
-    final req = await c.getUrl(Uri.parse('https://api.github.com/repos/$updateRepo/releases/latest'));
+    final req = await c.getUrl(
+      Uri.parse('https://api.github.com/repos/$updateRepo/releases/latest'),
+    );
     req.headers.set('Accept', 'application/vnd.github+json');
     final resp = await req.close().timeout(const Duration(seconds: 20));
     final body = await resp.transform(utf8.decoder).join();
     if (resp.statusCode == 404) return null;
-    if (resp.statusCode != 200) throw HttpException('GitHub ${resp.statusCode}');
+    if (resp.statusCode != 200)
+      throw HttpException('GitHub ${resp.statusCode}');
     return Release.fromJson(Map<String, Object?>.from(jsonDecode(body) as Map));
   } finally {
     c.close(force: true);
@@ -107,13 +133,19 @@ Future<Release?> fetchLatest({int? proxyPort}) async {
 }
 
 /// Downloads [a] into [dir]; checks the published SHA-256 when there is one.
-Future<File> download(ReleaseAsset a, Directory dir, {int? proxyPort, void Function(int got, int total)? onProgress}) async {
+Future<File> download(
+  ReleaseAsset a,
+  Directory dir, {
+  int? proxyPort,
+  void Function(int got, int total)? onProgress,
+}) async {
   await dir.create(recursive: true);
   final out = File('${dir.path}${Platform.pathSeparator}${a.name}');
   final c = _client(proxyPort);
   try {
     final resp = await (await c.getUrl(Uri.parse(a.url))).close();
-    if (resp.statusCode != 200) throw HttpException('download ${resp.statusCode}');
+    if (resp.statusCode != 200)
+      throw HttpException('download ${resp.statusCode}');
     final total = resp.contentLength > 0 ? resp.contentLength : a.size;
     final sink = out.openWrite();
     final hash = AccumulatorSink<Digest>();
@@ -157,12 +189,12 @@ class AccumulatorSink<T> implements Sink<T> {
   void close() {}
 }
 
-/// The script that swaps the app folder after MimoX quits. It runs hidden
+/// The script that swaps the app folder after Acra quits. It runs hidden
 /// with no console (Windows PowerShell 5.1): progress output must be off
 /// (drawing a progress bar there fails, and before 0.7.5 that ended the
 /// script before anything was copied), the zip is unpacked with .NET, the
 /// helpers still running from the folder (core, Xray) are stopped, every
-/// step goes to mimox-update.log next to the zip, and MimoX is started again
+/// step goes to mimox-update.log next to the zip, and Acra is started again
 /// whatever happened (the new version, or the old one after a failure).
 const windowsUpdateScript = r'''
 param([string]$Zip, [string]$Dest, [int]$AppPid, [string]$Exe)
@@ -349,7 +381,9 @@ if ($restart) {
 /// The result of the last update attempt (Windows), read once at start:
 /// null when there was none or it worked, else why it failed.
 Future<String?> lastWindowsUpdateFailure(Directory updatesDir) async {
-  final log = File('${updatesDir.path}${Platform.pathSeparator}mimox-update.log');
+  final log = File(
+    '${updatesDir.path}${Platform.pathSeparator}mimox-update.log',
+  );
   if (!await log.exists()) return null;
   final lines = await log.readAsLines();
   await log.delete();
@@ -358,13 +392,19 @@ Future<String?> lastWindowsUpdateFailure(Directory updatesDir) async {
       if (l.contains('FAILED: ')) l.substring(l.indexOf('FAILED: ') + 8),
   ];
   if (failed.isNotEmpty) return failed.join(' | ');
-  return lines.any((line) => line.endsWith(' OK')) ? null : 'Windows update interrupted';
+  return lines.any((line) => line.endsWith(' OK'))
+      ? null
+      : 'Windows update interrupted';
 }
 
 /// Windows: after the app quits, a script unpacks [zip] over the install
-/// folder and starts MimoX again. Returns an error, or null when the script
+/// folder and starts Acra again. Returns an error, or null when the script
 /// is running (the caller then quits).
-Future<String?> startWindowsUpdate(File zip, {String? executable, int? appPid}) async {
+Future<String?> startWindowsUpdate(
+  File zip, {
+  String? executable,
+  int? appPid,
+}) async {
   final exe = executable ?? Platform.resolvedExecutable;
   final dest = File(exe).parent.path;
   // The install folder must be writable without elevation (portable zip).
@@ -375,21 +415,45 @@ Future<String?> startWindowsUpdate(File zip, {String? executable, int? appPid}) 
   } catch (_) {
     return 'not writable: $dest';
   }
-  final script = File('${zip.parent.path}${Platform.pathSeparator}mimox-update.ps1');
-  final log = File('${zip.parent.path}${Platform.pathSeparator}mimox-update.log');
+  final script = File(
+    '${zip.parent.path}${Platform.pathSeparator}mimox-update.ps1',
+  );
+  final log = File(
+    '${zip.parent.path}${Platform.pathSeparator}mimox-update.log',
+  );
   if (await log.exists()) await log.delete();
   await script.writeAsString(windowsUpdateScript);
   // Windows PowerShell 5.1 requires valid standard handles at startup.
   final helper = await Process.start(
     '${Platform.environment['SystemRoot']}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-WindowStyle', 'Hidden', '-File', script.path,
-      '-Zip', zip.path, '-Dest', dest, '-AppPid', '${appPid ?? pid}', '-Exe', exe],
+    [
+      '-NoProfile',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-File',
+      script.path,
+      '-Zip',
+      zip.path,
+      '-Dest',
+      dest,
+      '-AppPid',
+      '${appPid ?? pid}',
+      '-Exe',
+      exe,
+    ],
   );
   final earlyError = StringBuffer();
   helper.stderr.transform(systemEncoding.decoder).listen(earlyError.write);
   unawaited(helper.stdout.drain<void>());
   int? exitCode;
-  unawaited(helper.exitCode.then<void>((code) { exitCode = code; }));
+  unawaited(
+    helper.exitCode.then<void>((code) {
+      exitCode = code;
+    }),
+  );
   await helper.stdin.close();
   final timer = Stopwatch()..start();
   while (timer.elapsed < const Duration(minutes: 2)) {
@@ -409,7 +473,9 @@ Future<String?> startWindowsUpdate(File zip, {String? executable, int? appPid}) 
     }
     if (exitCode != null) {
       final err = earlyError.toString().trim();
-      return err.isNotEmpty ? err : 'Windows updater exited before it was ready (code $exitCode)';
+      return err.isNotEmpty
+          ? err
+          : 'Windows updater exited before it was ready (code $exitCode)';
     }
     await Future<void>.delayed(const Duration(milliseconds: 200));
   }

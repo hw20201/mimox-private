@@ -1,4 +1,4 @@
-# Builds dist\MimoX-<version>-setup.exe from the Windows release folder
+# Builds dist\Acra-<version>-setup.exe from the Windows release folder
 # (run `flutter build windows --release` first). The setup carries the
 # folder zipped inside it, plus uninstall.exe (the same program without the
 # payload). Wizard with a choosable folder: core/cmd/mimox-setup.
@@ -40,7 +40,7 @@ try {
   Compress-Archive -Path "$rel\*" -DestinationPath $zip -CompressionLevel Optimal
   # 3. The installer.
   New-Item -ItemType Directory -Force "$root\dist" | Out-Null
-  $out = "$root\dist\MimoX-$version-setup.exe"
+  $out = "$root\dist\Acra-$version-setup.exe"
   go build -trimpath -tags payload -ldflags $ld -o $out ./cmd/mimox-setup
   if ($LASTEXITCODE) { throw 'installer build failed' }
   Remove-Item $zip, "$setupDir\setup.res"

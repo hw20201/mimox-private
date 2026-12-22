@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/theme.dart';
 
 /// The shell animates between the page theme and the earth chrome theme; the
 /// two must be interpolable or every switch between the home and another page

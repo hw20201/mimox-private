@@ -2,10 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/domain/share_link.dart';
-import 'package:mimox/domain/xray.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/domain/share_link.dart';
+import 'package:acra/domain/xray.dart';
 
 void main() {
   test('VMess and VLESS HTTP header obfuscation round-trip losslessly across links, mihomo, and Xray', () async {

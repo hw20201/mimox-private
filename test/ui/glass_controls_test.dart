@@ -6,11 +6,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
-import 'package:mimox/ui/dock/navigation_dock.dart' as dock;
-import 'package:mimox/ui/glass.dart';
-import 'package:mimox/ui/prism_glyphs.dart';
-import 'package:mimox/ui/prism_bridge.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/dock/navigation_dock.dart' as dock;
+import 'package:acra/ui/glass.dart';
+import 'package:acra/ui/prism_glyphs.dart';
+import 'package:acra/ui/prism_bridge.dart';
+import 'package:acra/ui/theme.dart';
 
 Widget _host(Widget child) => MaterialApp(
   theme: buildMimoTheme(Brightness.dark, space: true),

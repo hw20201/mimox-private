@@ -1784,9 +1784,9 @@ XrayOutbound? xrayOf(Node n) => n.xrayOutbound == null
     : Map<String, Object?>.from(jsonDecode(n.xrayOutbound!) as Map);
 
 /// F-PRX-12 engine of a node (`nodes.engine`):
-/// - `auto` (default): MimoX picks. Xray when mihomo cannot run the node or
+/// - `auto` (default): Acra picks. Xray when mihomo cannot run the node or
 ///   the node uses a transport Xray runs better ([xrayPreferred]); else mihomo.
-/// - `auto:xray`: auto, and MimoX found that mihomo cannot reach the node
+/// - `auto:xray`: auto, and Acra found that mihomo cannot reach the node
 ///   while Xray can (AppState auto fallback).
 /// - `mihomo` / `xray`: the user chose.
 const engineAuto = 'auto', engineAutoXray = 'auto:xray';

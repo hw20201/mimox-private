@@ -313,7 +313,7 @@ class NodeDraft {
         return tr('Xray 没有 {0} 出站', [proto.label]);
       case NodeProto.socks5:
       case NodeProto.http:
-        return tr('MimoX 只用 mihomo 运行 {0} 节点', [proto.label]);
+        return tr('Acra 只用 mihomo 运行 {0} 节点', [proto.label]);
       default:
     }
     if (proto == NodeProto.shadowsocks &&
@@ -346,7 +346,7 @@ class NodeDraft {
   bool get mihomoOk => mihomoBlocker == null;
   bool get xrayOk => xrayBlocker == null;
 
-  /// The engine MimoX recommends (F-PRX-12, same rule as the auto engine).
+  /// The engine Acra recommends (F-PRX-12, same rule as the auto engine).
   String get recommended {
     if (concord || proto == NodeProto.nowhere) return 'mihomo';
     if (!mihomoOk) return 'xray';

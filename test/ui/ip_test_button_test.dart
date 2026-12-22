@@ -4,14 +4,14 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/app/app_state.dart';
-import 'package:mimox/app/ip_test.dart';
-import 'package:mimox/app/providers.dart';
-import 'package:mimox/core_bridge/core_controller.dart';
-import 'package:mimox/ui/earth/ip_test_button.dart';
-import 'package:mimox/ui/prism_bridge.dart';
-import 'package:mimox/ui/prism_l10n.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/app/app_state.dart';
+import 'package:acra/app/ip_test.dart';
+import 'package:acra/app/providers.dart';
+import 'package:acra/core_bridge/core_controller.dart';
+import 'package:acra/ui/earth/ip_test_button.dart';
+import 'package:acra/ui/prism_bridge.dart';
+import 'package:acra/ui/prism_l10n.dart';
+import 'package:acra/ui/theme.dart';
 
 class _State extends ChangeNotifier implements AppState {
   @override

@@ -1,8 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/clash_profile.dart';
-import 'package:mimox/domain/import_analyzer.dart';
+import 'package:acra/domain/clash_profile.dart';
+import 'package:acra/domain/import_analyzer.dart';
 
 const clashYaml = '''
 mixed-port: 7890

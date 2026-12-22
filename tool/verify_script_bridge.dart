@@ -2,7 +2,7 @@
 // Exercises lib/core_bridge/script_bridge.dart against a host build of
 // rust/mimox_script. Run with MIMOX_SCRIPT_LIB=<path to libmimox_script.so>:
 //   dart run tool/verify_script_bridge.dart
-import 'package:mimox/core_bridge/script_bridge.dart';
+import 'package:acra/core_bridge/script_bridge.dart';
 
 Future<void> main() async {
   if (ScriptBridge.instance == null) {

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/compact_home.dart';
-import 'package:mimox/ui/desktop_frame.dart';
+import 'package:acra/ui/compact_home.dart';
+import 'package:acra/ui/desktop_frame.dart';
 
 
 void main() {

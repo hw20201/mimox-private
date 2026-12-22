@@ -1,4 +1,4 @@
-// Process-level Concord bridge for MimoX: the :core process owns the native core,
+// Process-level Concord bridge for Acra: the :core process owns the native core,
 // the descriptor moves exactly once to it, and Dart drives it over JSON-RPC.
 #include <dlfcn.h>
 #include <jni.h>
@@ -12,7 +12,7 @@
 #include <unistd.h>
 #include <android/log.h>
 
-#define TAG "mimox-concord"
+#define TAG "acra-concord"
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 
 typedef struct {
@@ -140,7 +140,7 @@ static bool load(void) {
   return true;
 }
 
-JNIEXPORT jboolean JNICALL Java_io_github_seweratian_mimox_core_ConcordNative_nativeStart(JNIEnv *env, jclass cls) {
+JNIEXPORT jboolean JNICALL Java_io_github_hw20201_acra_core_ConcordNative_nativeStart(JNIEnv *env, jclass cls) {
   (void)env; (void)cls;
   if (g_started) return JNI_TRUE;
   if (!load() || p_start(on_thread_start, NULL) != 0) return JNI_FALSE;
@@ -148,7 +148,7 @@ JNIEXPORT jboolean JNICALL Java_io_github_seweratian_mimox_core_ConcordNative_na
   return JNI_TRUE;
 }
 
-JNIEXPORT jint JNICALL Java_io_github_seweratian_mimox_core_ConcordNative_nativeSetHost(JNIEnv *env, jclass cls, jobject service) {
+JNIEXPORT jint JNICALL Java_io_github_hw20201_acra_core_ConcordNative_nativeSetHost(JNIEnv *env, jclass cls, jobject service) {
   (void)cls;
   if (!g_started) return -1;
   if (!service) return p_set_host(NULL);
@@ -180,7 +180,7 @@ JNIEXPORT jint JNICALL Java_io_github_seweratian_mimox_core_ConcordNative_native
   return p_set_host(&callbacks);
 }
 
-JNIEXPORT jlong JNICALL Java_io_github_seweratian_mimox_core_ConcordNative_nativeAdoptFd(JNIEnv *env, jclass cls, jint fd) {
+JNIEXPORT jlong JNICALL Java_io_github_hw20201_acra_core_ConcordNative_nativeAdoptFd(JNIEnv *env, jclass cls, jint fd) {
   (void)env; (void)cls;
   if (!g_started) {
     if (fd >= 0) close(fd);
@@ -302,7 +302,7 @@ done:
   return accepted;
 }
 
-JNIEXPORT jstring JNICALL Java_io_github_seweratian_mimox_core_ConcordNative_nativeExchange(JNIEnv *env, jclass cls, jstring request) {
+JNIEXPORT jstring JNICALL Java_io_github_hw20201_acra_core_ConcordNative_nativeExchange(JNIEnv *env, jclass cls, jstring request) {
   (void)cls;
   if (!g_started) return rpc_failure(env, "Core is not started");
   RpcContext *rpc = calloc(1, sizeof(*rpc));

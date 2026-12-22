@@ -187,7 +187,7 @@ class _M0PageState extends State<M0Page> {
     final running = _status.state == CoreState.running;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('MimoX · M0 平台验证')),
+      appBar: AppBar(title: const Text('Acra · M0 平台验证')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [

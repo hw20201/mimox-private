@@ -5,7 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/theme.dart';
 
 const _canvasSize = 128;
 const _globeRadius = 48.0;

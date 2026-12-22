@@ -227,7 +227,7 @@ class _DiagnosticsPageState extends ConsumerState<DiagnosticsPage> {
       final saved = await s.suspendLightweight(
         () => FilePicker.saveFile(
           dialogTitle: tr('保存诊断包'),
-          fileName: 'MimoX-diagnostics-$stamp.zip',
+          fileName: 'Acra-diagnostics-$stamp.zip',
           bytes: Uint8List.fromList(bytes),
         ),
       );

@@ -20,7 +20,7 @@ import 'tun_page.dart';
 import 'widgets.dart';
 
 /// 设置 → 网络与接管: the local port and LAN access, IPv6, DNS/TUN, the speed
-/// test, and how MimoX takes over traffic. These used to be split between
+/// test, and how Acra takes over traffic. These used to be split between
 /// the settings page, 高级设置 and a desktop-only group.
 class NetworkSettingsPage extends ConsumerWidget {
   const NetworkSettingsPage({super.key});

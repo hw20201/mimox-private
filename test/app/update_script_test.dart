@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/updater.dart';
+import 'package:acra/app/updater.dart';
 
 Future<void> _deleteTempDir(Directory dir) async {
   for (var i = 0; i < 20; i++) {

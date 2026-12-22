@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:mimox/app/providers.dart';
-import 'package:mimox/app/settings.dart';
+import 'package:acra/app/providers.dart';
+import 'package:acra/app/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// AppSettings is owned by AppState, not by the provider: disposing a

@@ -24,35 +24,59 @@ class AppSettings extends ChangeNotifier {
 
   T _get<T>(String k, T def) => (_p.get(k) as T?) ?? def;
 
+  static const int defaultTunMtu = 1500;
+  static const int minTunMtu = 1280;
+  static const int maxTunMtu = 9000;
+
+  static bool _isValidTunMtu(Object? value) =>
+      value is int && value >= minTunMtu && value <= maxTunMtu;
+
+  /// Heal values persisted by older builds or imported from malformed backups.
+  Future<void> normalizeLegacyTunMtu() async {
+    final value = _p.get('tun.mtu');
+    if (value != null && !_isValidTunMtu(value)) {
+      if (!await _p.setInt('tun.mtu', defaultTunMtu)) {
+        throw StateError('Could not normalize legacy TUN MTU');
+      }
+    }
+  }
+
   Future<void> _set(String k, Object? v) async {
     await _write(k, v);
     notifyListeners();
   }
 
   Future<bool> _write(String key, Object? value) => switch (value) {
-        null => _p.remove(key),
-        bool b => _p.setBool(key, b),
-        int i => _p.setInt(key, i),
-        double d => _p.setDouble(key, d),
-        String s => _p.setString(key, s),
-        List l when l.every((v) => v is String) => _p.setStringList(key, l.cast<String>()),
-        _ => throw FormatException('Unsupported preference type for $key'),
-      };
+    null => _p.remove(key),
+    bool b => _p.setBool(key, b),
+    int i => _p.setInt(key, i),
+    double d => _p.setDouble(key, d),
+    String s => _p.setString(key, s),
+    List l when l.every((v) => v is String) => _p.setStringList(
+      key,
+      l.cast<String>(),
+    ),
+    _ => throw FormatException('Unsupported preference type for $key'),
+  };
 
   // ---- appearance (F-SET-5, F-SET-7)
-  ThemeMode get themeMode => ThemeMode.values.byName(_get('ui.theme', ThemeMode.system.name));
+  ThemeMode get themeMode =>
+      ThemeMode.values.byName(_get('ui.theme', ThemeMode.system.name));
   set themeMode(ThemeMode v) => _set('ui.theme', v.name);
+
   /// docs/M3.2.md R1: id from lib/ui/palettes.dart.
   String get palette => _get('ui.palette', 'aurora');
   set palette(String v) => _set('ui.palette', v);
   bool get dynamicColor => _get('ui.dynamicColor', false);
   set dynamicColor(bool v) => _set('ui.dynamicColor', v);
+
   /// Earth is the only UI now (the globe home), so this is a constant. It
   /// stays a getter because pages still branch on the mode.
   UiMode get uiMode => UiMode.earth;
 
   // ---- delay test (F-SET-4)
-  String get testUrl => _get('test.url', 'https://www.gstatic.com/generate_204');
+  String get testUrl =>
+      _get('test.url', 'https://www.gstatic.com/generate_204');
   set testUrl(String v) => _set('test.url', v.trim().isEmpty ? null : v.trim());
   int get testTimeoutMs => _get('test.timeout', 5000);
   set testTimeoutMs(int v) => _set('test.timeout', v);
@@ -83,7 +107,11 @@ class AppSettings extends ChangeNotifier {
 
   /// Allowing LAN requires credentials (F-SET-1).
   Future<void> setAllowLan(bool on, {String? user, String? password}) async {
-    if (on && (user == null || user.isEmpty || password == null || password.isEmpty)) {
+    if (on &&
+        (user == null ||
+            user.isEmpty ||
+            password == null ||
+            password.isEmpty)) {
       throw ArgumentError(tr('允许局域网连接时必须设置用户名和密码'));
     }
     await _p.setString('net.lanUser', user ?? lanUser ?? '');
@@ -92,19 +120,19 @@ class AppSettings extends ChangeNotifier {
   }
 
   ManagedSettings get managed => ManagedSettings(
-        mixedPort: mixedPort,
-        allowLan: allowLan,
-        lanUser: allowLan ? lanUser : null,
-        lanPassword: allowLan ? lanPassword : null,
-        ipv6: ipv6,
-        mode: runMode,
-        tunStack: tunStack,
-        tunMtu: tunMtu,
-        dns: customDns,
-        dnsForce: dnsForce,
-        sniffer: sniffer,
-        advanced: advanced,
-      );
+    mixedPort: mixedPort,
+    allowLan: allowLan,
+    lanUser: allowLan ? lanUser : null,
+    lanPassword: allowLan ? lanPassword : null,
+    ipv6: ipv6,
+    mode: runMode,
+    tunStack: tunStack,
+    tunMtu: tunMtu,
+    dns: customDns,
+    dnsForce: dnsForce,
+    sniffer: sniffer,
+    advanced: advanced,
+  );
 
   // ---- 高级设置 (docs/M3.3.md R7): nested mihomo keys, JSON in prefs
   Map<String, Object?> get advanced {
@@ -134,7 +162,9 @@ class AppSettings extends ChangeNotifier {
     final chain = <Map<String, Object?>>[root];
     for (final k in keys.take(keys.length - 1)) {
       final next = chain.last[k];
-      final m = next is Map ? Map<String, Object?>.from(next) : <String, Object?>{};
+      final m = next is Map
+          ? Map<String, Object?>.from(next)
+          : <String, Object?>{};
       chain.last[k] = m;
       chain.add(m);
     }
@@ -151,8 +181,12 @@ class AppSettings extends ChangeNotifier {
 
   Future<void> resetAdvanced() => _set('adv.json', null);
 
-  static Map<String, Object?> _deepCopy(Map<String, Object?> m) =>
-      {for (final e in m.entries) e.key: e.value is Map ? _deepCopy(Map<String, Object?>.from(e.value as Map)) : e.value};
+  static Map<String, Object?> _deepCopy(Map<String, Object?> m) => {
+    for (final e in m.entries)
+      e.key: e.value is Map
+          ? _deepCopy(Map<String, Object?>.from(e.value as Map))
+          : e.value,
+  };
 
   // ---- delay test concurrency (高级设置 → 测速)
   /// 代理 page (F-PRX-6): node order ('default' | 'delay' | 'name'), and
@@ -177,12 +211,10 @@ class AppSettings extends ChangeNotifier {
   set desktopTun(bool v) => _set('desktop.tun', v);
 
   /// The process proxy (Windows Packet Filter, M6c): only the programs in
-  /// the rules go through MimoX, with no virtual adapter. Exclusive with
+  /// the rules go through Acra, with no virtual adapter. Exclusive with
   /// [desktopTun].
   bool get desktopProxify => !desktopTun && _get('desktop.proxify', false);
   set desktopProxify(bool v) => _set('desktop.proxify', v);
-
-
 
   /// mixed / gvisor / system.
   String get desktopTunStack => _get('desktop.tunStack', 'mixed');
@@ -198,7 +230,8 @@ class AppSettings extends ChangeNotifier {
 
   // ---- DNS (F-SET-2, P1): custom YAML replaces the default template
   String? get dnsYaml => _p.getString('dns.yaml');
-  set dnsYaml(String? v) => _set('dns.yaml', v == null || v.trim().isEmpty ? null : v);
+  set dnsYaml(String? v) =>
+      _set('dns.yaml', v == null || v.trim().isEmpty ? null : v);
   bool get dnsForce => _get('dns.force', false);
   set dnsForce(bool v) => _set('dns.force', v);
   Map<String, Object?>? get customDns {
@@ -217,8 +250,21 @@ class AppSettings extends ChangeNotifier {
   set sniffer(bool v) => _set('net.sniffer', v);
   String get tunStack => _get('tun.stack', 'gvisor');
   set tunStack(String v) => _set('tun.stack', v);
-  int get tunMtu => _get('tun.mtu', 1500);
-  set tunMtu(int v) => _set('tun.mtu', v);
+  int get tunMtu {
+    final value = _p.get('tun.mtu');
+    return _isValidTunMtu(value) ? value as int : defaultTunMtu;
+  }
+
+  Future<void> setTunMtu(int value) {
+    if (!_isValidTunMtu(value)) {
+      throw ArgumentError.value(
+        value,
+        'tunMtu',
+        'must be between 1280 and 9000',
+      );
+    }
+    return _set('tun.mtu', value);
+  }
 
   /// TCP congestion control in the TUN stack: cubic, reno or bbr.
   String get tunCongestion => _get('tun.congestion', 'cubic');
@@ -234,25 +280,33 @@ class AppSettings extends ChangeNotifier {
 
   /// Everything above except [backupExcludedKeys], for the backup (F-SET-8).
   Map<String, Object?> export() => {
-        for (final k in _p.getKeys())
-          if (!backupExcludedKeys.contains(k)) k: _p.get(k),
-      };
+    for (final k in _p.getKeys())
+      if (!backupExcludedKeys.contains(k)) k: _p.get(k),
+  };
 
   Future<void> import(Map<String, Object?> m) async {
-    final previousKeys = _p.getKeys();
-    for (final e in m.entries) {
-      if (backupExcludedKeys.contains(e.key)) continue;
-      if (!await _write(e.key, e.value)) throw StateError('Could not restore preference ${e.key}');
+    final normalized = Map<String, Object?>.from(m);
+    if (normalized.containsKey('tun.mtu') &&
+        !_isValidTunMtu(normalized['tun.mtu'])) {
+      normalized['tun.mtu'] = defaultTunMtu;
     }
-    for (final key in previousKeys.difference(m.keys.toSet())) {
+    final previousKeys = _p.getKeys();
+    for (final e in normalized.entries) {
+      if (backupExcludedKeys.contains(e.key)) continue;
+      if (!await _write(e.key, e.value))
+        throw StateError('Could not restore preference ${e.key}');
+    }
+    for (final key in previousKeys.difference(normalized.keys.toSet())) {
       if (backupExcludedKeys.contains(key)) continue;
-      if (!await _p.remove(key)) throw StateError('Could not clear preference $key');
+      if (!await _p.remove(key))
+        throw StateError('Could not clear preference $key');
     }
     notifyListeners();
   }
 
   // ---- per-app (F-RUN-4); keys kept from M0 so earlier choices survive
-  AppMode get appMode => AppMode.values.byName(_get('m0.appMode', AppMode.all.name));
+  AppMode get appMode =>
+      AppMode.values.byName(_get('m0.appMode', AppMode.all.name));
   set appMode(AppMode v) => _set('m0.appMode', v.name);
   List<String> get apps => _p.getStringList('m0.apps') ?? const [];
   set apps(List<String> v) => _set('m0.apps', v);
@@ -266,7 +320,7 @@ class AppSettings extends ChangeNotifier {
   bool get vpnBypassLan => _get('vpn.bypassLan', false);
   set vpnBypassLan(bool v) => _set('vpn.bypassLan', v);
 
-  /// The VPN carries an HTTP proxy to MimoX's port (Android 10+), for apps
+  /// The VPN carries an HTTP proxy to Acra's port (Android 10+), for apps
   /// that read the system proxy.
   bool get vpnHttpProxy => _get('vpn.httpProxy', false);
   set vpnHttpProxy(bool v) => _set('vpn.httpProxy', v);
@@ -277,8 +331,7 @@ class AppSettings extends ChangeNotifier {
   /// Port handed to the VPN's HTTP proxy; 0 means "do not attach one".
   /// `VpnService.setHttpProxy` cannot carry credentials, so an authenticated
   /// mixed port is left to the TUN instead of becoming the system proxy.
-  int get vpnHttpProxyPort =>
-      vpnHttpProxy && !mixedPortHasAuth ? mixedPort : 0;
+  int get vpnHttpProxyPort => vpnHttpProxy && !mixedPortHasAuth ? mixedPort : 0;
 
   /// Android lightweight background mode: after staying in background for
   /// [androidLightweightDelaySec] while connected, exits the Flutter UI
@@ -291,7 +344,10 @@ class AppSettings extends ChangeNotifier {
     return (v == 15 || v == 30 || v == 60) ? v : 30;
   }
 
-  set androidLightweightDelaySec(int v) => _set('android.lightweightDelay', (v == 15 || v == 30 || v == 60) ? v : 30);
+  set androidLightweightDelaySec(int v) => _set(
+    'android.lightweightDelay',
+    (v == 15 || v == 30 || v == 60) ? v : 30,
+  );
 
   // ---- subscriptions (F-PRO-2)
   bool get autoUpdate => _get('sub.autoUpdate', true);
@@ -308,9 +364,9 @@ class AppSettings extends ChangeNotifier {
   set webdavUser(String v) => _set('webdav.user', v.trim());
   String get webdavPass => _get('webdav.pass', '');
   set webdavPass(String v) => _set('webdav.pass', v);
-  String get webdavPath => _get('webdav.path', 'MimoX/backup.mimoxbak');
+  String get webdavPath => _get('webdav.path', 'Acra/backup.mimoxbak');
   set webdavPath(String v) =>
-      _set('webdav.path', v.trim().isEmpty ? 'MimoX/backup.mimoxbak' : v.trim());
+      _set('webdav.path', v.trim().isEmpty ? 'Acra/backup.mimoxbak' : v.trim());
   bool get webdavAllowHttp => _get('webdav.allowHttp', false);
   set webdavAllowHttp(bool v) => _set('webdav.allowHttp', v);
   int get webdavLastSync => _get('webdav.lastSync', 0);

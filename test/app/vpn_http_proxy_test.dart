@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/settings.dart';
+import 'package:acra/app/settings.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The VPN's HTTP proxy is pinned to the mixed port when the VPN is built, and

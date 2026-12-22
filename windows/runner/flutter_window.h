@@ -12,10 +12,10 @@
 #include "win32_window.h"
 
 inline constexpr wchar_t kSingleInstanceMutex[] =
-    L"Local\\io.github.seweratian.mimox.single_instance";
+    L"Local\\io.github.hw20201.acra.single_instance";
 inline constexpr wchar_t kReadyEventName[] =
-    L"Local\\io.github.seweratian.mimox.ready";
-inline constexpr wchar_t kMainWindowTitle[] = L"MimoX";
+    L"Local\\io.github.hw20201.acra.ready";
+inline constexpr wchar_t kMainWindowTitle[] = L"Acra";
 inline constexpr ULONG_PTR kCopyDataActivate = 0x4D494D01;
 inline constexpr ULONG_PTR kCopyDataDeepLink = 0x4D494D02;
 

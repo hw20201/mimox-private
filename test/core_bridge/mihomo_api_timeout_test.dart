@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
 
 const _budget = Duration(milliseconds: 100);
 

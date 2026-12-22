@@ -10,6 +10,52 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'updater.dart';
 import 'version.dart';
 
+int _cacheInt(Object? value) => value is num ? value.toInt() : 0;
+
+/// On-demand size and safe-to-delete counts for the Android update cache.
+class AndroidUpdateCacheInfo {
+  const AndroidUpdateCacheInfo({
+    required this.totalBytes,
+    required this.totalFiles,
+    required this.removableBytes,
+    required this.removableFiles,
+    required this.newerFiles,
+    required this.unknownFiles,
+  });
+
+  factory AndroidUpdateCacheInfo.fromMap(Map<String, Object?> map) =>
+      AndroidUpdateCacheInfo(
+        totalBytes: _cacheInt(map['totalBytes']),
+        totalFiles: _cacheInt(map['totalFiles']),
+        removableBytes: _cacheInt(map['removableBytes']),
+        removableFiles: _cacheInt(map['removableFiles']),
+        newerFiles: _cacheInt(map['newerFiles']),
+        unknownFiles: _cacheInt(map['unknownFiles']),
+      );
+
+  final int totalBytes, totalFiles, removableBytes, removableFiles;
+  final int newerFiles, unknownFiles;
+}
+
+class AndroidUpdateCacheClearResult {
+  const AndroidUpdateCacheClearResult({
+    required this.deletedFiles,
+    required this.deletedBytes,
+    required this.failedFiles,
+    required this.remainingBytes,
+  });
+
+  factory AndroidUpdateCacheClearResult.fromMap(Map<String, Object?> map) =>
+      AndroidUpdateCacheClearResult(
+        deletedFiles: _cacheInt(map['deletedFiles']),
+        deletedBytes: _cacheInt(map['deletedBytes']),
+        failedFiles: _cacheInt(map['failedFiles']),
+        remainingBytes: _cacheInt(map['remainingBytes']),
+      );
+
+  final int deletedFiles, deletedBytes, failedFiles, remainingBytes;
+}
+
 /// State of the in-app update (both platforms): checks GitHub on connect (at
 /// most every few hours, unless switched off) and from Settings, asks the
 /// user, downloads, then hands over to the installer (Android) or replaces
@@ -19,6 +65,8 @@ class UpdateController extends ChangeNotifier {
   final SharedPreferences _p;
 
   static const _channel = MethodChannel('mimox/core');
+
+  static const bool releaseChecksAvailable = false;
 
   static bool get supported => Platform.isAndroid || Platform.isWindows;
 
@@ -43,7 +91,8 @@ class UpdateController extends ChangeNotifier {
   /// 0..1 while downloading.
   double? progress;
 
-  bool get hasUpdate => latest != null && compareVersions(latest!.version, appVersion) > 0;
+  bool get hasUpdate =>
+      latest != null && compareVersions(latest!.version, appVersion) > 0;
 
   /// Prompts for the UI ("a newer version is out").
   final _prompts = StreamController<Release>.broadcast();
@@ -51,13 +100,21 @@ class UpdateController extends ChangeNotifier {
 
   /// Checks now. Returns the newer release, or null when up to date.
   Future<Release?> check({int? proxyPort}) async {
+    if (!releaseChecksAvailable) {
+      error = 'Acra updates are delivered from GitHub Actions artifacts; no public Release feed is configured';
+      notifyListeners();
+      return null;
+    }
     if (checking) return null;
     checking = true;
     error = null;
     notifyListeners();
     try {
       latest = await fetchLatest(proxyPort: proxyPort);
-      await _p.setInt('update.lastCheck', DateTime.now().millisecondsSinceEpoch);
+      await _p.setInt(
+        'update.lastCheck',
+        DateTime.now().millisecondsSinceEpoch,
+      );
       return hasUpdate ? latest : null;
     } catch (e) {
       error = '$e';
@@ -71,9 +128,10 @@ class UpdateController extends ChangeNotifier {
   /// After connecting: at most every 6 hours, through the core's local port;
   /// prompts unless the user skipped that version.
   Future<void> checkAfterConnect(int proxyPort) async {
-    if (!supported || !checkOnConnect) return;
+    if (!releaseChecksAvailable || !supported || !checkOnConnect) return;
     final last = lastChecked;
-    if (last != null && DateTime.now().difference(last) < const Duration(hours: 6)) {
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(hours: 6)) {
       if (hasUpdate && latest!.version != skipped) _prompts.add(latest!);
       return;
     }
@@ -86,9 +144,36 @@ class UpdateController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reads Android update-cache information without scanning outside the app cache.
+  Future<AndroidUpdateCacheInfo> readAndroidUpdateCache() async {
+    if (!Platform.isAndroid)
+      throw UnsupportedError('Android update cache only');
+    final map = await _channel.invokeMapMethod<String, Object?>(
+      'updateCacheInfo',
+    );
+    if (map == null) throw StateError('Android returned no update-cache info');
+    return AndroidUpdateCacheInfo.fromMap(map);
+  }
+
+  /// Removes only recognized Acra APKs at or below the installed version.
+  Future<AndroidUpdateCacheClearResult> clearAndroidUpdateCache() async {
+    if (!Platform.isAndroid)
+      throw UnsupportedError('Android update cache only');
+    final map = await _channel.invokeMapMethod<String, Object?>(
+      'cleanUpdateCache',
+    );
+    if (map == null)
+      throw StateError('Android returned no update-cache result');
+    return AndroidUpdateCacheClearResult.fromMap(map);
+  }
+
   /// Downloads and installs [r]. Returns an error to show, or null. On
   /// Windows the caller quits the app afterwards ([quitForUpdate]).
-  Future<String?> install(Release r, {int? proxyPort, Future<void> Function()? quitForUpdate}) async {
+  Future<String?> install(
+    Release r, {
+    int? proxyPort,
+    Future<void> Function()? quitForUpdate,
+  }) async {
     String? abi;
     if (Platform.isAndroid) {
       abi = await _channel.invokeMethod<String>('abi');
@@ -104,13 +189,22 @@ class UpdateController extends ChangeNotifier {
     progress = 0;
     notifyListeners();
     try {
-      final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
-      final f = await download(asset, dir, proxyPort: proxyPort, onProgress: (got, total) {
-        progress = total > 0 ? got / total : null;
-        notifyListeners();
-      });
+      final dir = Directory(
+        '${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates',
+      );
+      final f = await download(
+        asset,
+        dir,
+        proxyPort: proxyPort,
+        onProgress: (got, total) {
+          progress = total > 0 ? got / total : null;
+          notifyListeners();
+        },
+      );
       if (Platform.isAndroid) {
-        final res = await _channel.invokeMethod<String>('installApk', {'path': f.path});
+        final res = await _channel.invokeMethod<String>('installApk', {
+          'path': f.path,
+        });
         return res == 'permission' ? 'permission' : res;
       }
       final err = await startWindowsUpdate(f);

@@ -442,13 +442,21 @@ class _PowerOrbState extends State<PowerOrb>
       child: Center(
         child: JellyMotion(
           enabled: enabled,
-          child: AnimatedScale(
-            scale: _down && !_reduceMotion ? 0.94 : 1,
-            duration: _reduceMotion
-                ? Duration.zero
-                : const Duration(milliseconds: 160),
-            curve: Curves.easeOut,
-            child: disc,
+          maxOffset: 4,
+          maxStretch: 0.025,
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: enabled ? (_) => _setPressed(true) : null,
+            onPointerUp: enabled ? (_) => _setPressed(false) : null,
+            onPointerCancel: enabled ? (_) => _setPressed(false) : null,
+            child: AnimatedScale(
+              scale: _down && !_reduceMotion ? 0.985 : 1,
+              duration: _reduceMotion
+                  ? Duration.zero
+                  : Duration(milliseconds: _down ? 90 : 180),
+              curve: _down ? Curves.easeOutCubic : Curves.easeOutBack,
+              child: disc,
+            ),
           ),
         ),
       ),

@@ -2,10 +2,10 @@ import 'dart:convert';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/diagnostics.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/core_bridge/tun_service.dart';
-import 'package:mimox/data/db.dart';
+import 'package:acra/app/diagnostics.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/core_bridge/tun_service.dart';
+import 'package:acra/data/db.dart';
 
 void main() {
   test('buildDiagnosticsBundle packages redacted config, logs, applies and device info (F-SET-10)', () {

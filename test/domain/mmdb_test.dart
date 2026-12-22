@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/mmdb.dart';
+import 'package:acra/domain/mmdb.dart';
 
 void main() {
   test('geoip.metadb: IP → country (M3.3)', () {

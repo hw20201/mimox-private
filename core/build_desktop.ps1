@@ -1,4 +1,4 @@
-﻿# Builds build/core/mimox-core.exe (Windows desktop core, SPEC §6.2) and
+# Builds build/core/mimox-core.exe (Windows desktop core, SPEC §6.2) and
 # build/core/mimox-svc.exe (the TUN service, M5).
 # The Windows CMake install step copies it next to mimox.exe.
 $ErrorActionPreference = 'Stop'

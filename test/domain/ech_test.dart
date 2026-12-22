@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/domain/node_builder.dart';
-import 'package:mimox/domain/share_link.dart';
-import 'package:mimox/domain/singbox.dart';
-import 'package:mimox/domain/xray.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/domain/node_builder.dart';
+import 'package:acra/domain/share_link.dart';
+import 'package:acra/domain/singbox.dart';
+import 'package:acra/domain/xray.dart';
 
 void main() {
   test('share links parse ECH (domain+DoH, bare domain, boolean, static base64) for both mihomo and Xray', () {

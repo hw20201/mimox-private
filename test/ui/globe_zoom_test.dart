@@ -3,8 +3,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/earth/globe.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/earth/globe.dart';
+import 'package:acra/ui/theme.dart';
 
 /// The globe's drawn height, measured from the rendered pixels: the
 /// vertical extent of the bright disc in the centre column. The viewport is

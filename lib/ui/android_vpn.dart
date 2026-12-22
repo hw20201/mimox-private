@@ -77,7 +77,7 @@ class _AndroidVpnGroupState extends State<AndroidVpnGroup> {
       PrismTile(
         leading: icon(Icons.toggle_on_outlined, Mimo.cyan),
         title: Text(tr('通知栏快捷开关')),
-        subtitle: Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX')),
+        subtitle: Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 Acra')),
         trailing: const Icon(Icons.chevron_right_rounded),
         onTap: () {
           final core = _core;
@@ -428,7 +428,7 @@ class _PerAppPageState extends ConsumerState<PerAppPage> {
                   })),
           ),
         ] else
-          Expanded(child: Empty(Icons.apps, tr('所有应用都走代理（MimoX 自身除外）'))),
+          Expanded(child: Empty(Icons.apps, tr('所有应用都走代理（Acra 自身除外）'))),
       ]),
       )),
     ));
@@ -516,27 +516,27 @@ class _TileGuideState extends State<_TileGuide> {
     'xiaomi' => [
       tr('从屏幕右上角下拉，打开控制中心'),
       tr('点右上角的编辑（铅笔）图标'),
-      tr('在下方「更多开关」里找到 MimoX，点它或拖到上方'),
+      tr('在下方「更多开关」里找到 Acra，点它或拖到上方'),
     ],
     'oppo' => [
       tr('从屏幕顶部下拉两次，展开控制中心'),
       tr('点右上角的编辑（铅笔）图标'),
-      tr('在下方找到 MimoX，长按拖到上方'),
+      tr('在下方找到 Acra，长按拖到上方'),
     ],
     'vivo' => [
       tr('从屏幕右上角下拉，打开控制中心'),
       tr('点右上角的编辑图标（部分版本在设置 → 控制中心 → 编辑开关）'),
-      tr('找到 MimoX，点它或拖到上方'),
+      tr('找到 Acra，点它或拖到上方'),
     ],
     'huawei' => [
       tr('从屏幕右上角下拉，打开控制中心'),
       tr('点编辑（铅笔）图标'),
-      tr('找到 MimoX，拖到上方'),
+      tr('找到 Acra，拖到上方'),
     ],
     _ => [
       tr('下拉通知栏两次，展开快捷设置'),
       tr('点编辑（铅笔）图标'),
-      tr('找到 MimoX，长按拖到上方'),
+      tr('找到 Acra，长按拖到上方'),
     ],
   };
 
@@ -601,10 +601,10 @@ class _TileGuideState extends State<_TileGuide> {
           children: [
             Text(tr('通知栏快捷开关'), style: t.titleLarge),
             const SizedBox(height: 6),
-            Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 MimoX'), style: TextStyle(color: m.muted)),
+            Text(tr('下拉控制中心就能开关 VPN 或弹窗切换节点，不用打开 Acra'), style: TextStyle(color: m.muted)),
             const SizedBox(height: 14),
             tileCard(
-              name: 'MimoX',
+              name: 'Acra',
               desc: tr('连接 / 断开开关，已连接时副标题显示当前节点'),
               added: _added,
               asking: _askingMain,
@@ -627,7 +627,7 @@ class _TileGuideState extends State<_TileGuide> {
             const SizedBox(height: 16),
             Text(tr('手动添加'), style: t.titleSmall),
             const SizedBox(height: 4),
-            Text(tr('可在编辑页同时添加「MimoX」和「切换节点」两个磁贴。'), style: TextStyle(color: m.muted, fontSize: 13)),
+            Text(tr('可在编辑页同时添加「Acra」和「切换节点」两个磁贴。'), style: TextStyle(color: m.muted, fontSize: 13)),
             const SizedBox(height: 8),
             for (final (i, step) in _steps.indexed)
               Padding(
@@ -642,13 +642,13 @@ class _TileGuideState extends State<_TileGuide> {
             const SizedBox(height: 6),
             Text(
               _vendor
-                  ? tr('这类系统默认不让后台应用被唤醒，快捷开关点了会没反应。请在「自启动」里允许 MimoX，并把电池策略设为「无限制」。')
-                  : tr('请在应用设置里把 MimoX 的电池使用设为「无限制」。'),
+                  ? tr('这类系统默认不让后台应用被唤醒，快捷开关点了会没反应。请在「自启动」里允许 Acra，并把电池策略设为「无限制」。')
+                  : tr('请在应用设置里把 Acra 的电池使用设为「无限制」。'),
               style: TextStyle(color: m.muted, fontSize: 13),
             ),
             const SizedBox(height: 4),
             Text(
-              tr('系统不允许后台连接时，点开关会打开 MimoX 并自动连接。'),
+              tr('系统不允许后台连接时，点开关会打开 Acra 并自动连接。'),
               style: TextStyle(color: m.muted, fontSize: 13),
             ),
             const SizedBox(height: 10),

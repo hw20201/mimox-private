@@ -2,6 +2,7 @@
 // a supported bridge; moving to their native API is a later clean-up.
 // ignore_for_file: deprecated_member_use
 import '../ui/compact_home.dart';
+
 import 'dart:async';
 import 'dart:io';
 
@@ -39,7 +40,7 @@ class DesktopShell with TrayListener, WindowListener {
     await windowManager.setMinimumSize(compactMinSize);
     trayManager.addListener(this);
     await trayManager.setIcon('assets/icon/tray.ico');
-    await trayManager.setToolTip('MimoX');
+    await trayManager.setToolTip('Acra');
     await _menu();
     s.addListener(_onState);
     if (startHidden) {
@@ -48,25 +49,44 @@ class DesktopShell with TrayListener, WindowListener {
   }
 
   void _onState() {
-    if (s.running != _lastRunning || s.settings.runMode != _lastMode) unawaited(_menu());
+    if (s.running != _lastRunning || s.settings.runMode != _lastMode)
+      unawaited(_menu());
   }
 
   Future<void> _menu() async {
     _lastRunning = s.running;
     _lastMode = s.settings.runMode;
     final mode = s.settings.runMode;
-    await trayManager.setToolTip(s.running ? tr('MimoX · 已连接 · {0}', [s.activeLabel]) : tr('MimoX · 未连接'));
-    await trayManager.setContextMenu(Menu(items: [
-      MenuItem(key: 'show', label: tr('显示 MimoX')),
-      MenuItem.separator(),
-      MenuItem(key: 'toggle', label: s.running ? tr('断开') : tr('连接')),
-      MenuItem.separator(),
-      MenuItem.checkbox(key: 'mode:rule', label: tr('规则'), checked: mode == 'rule'),
-      MenuItem.checkbox(key: 'mode:global', label: tr('全局'), checked: mode == 'global'),
-      MenuItem.checkbox(key: 'mode:direct', label: tr('直连'), checked: mode == 'direct'),
-      MenuItem.separator(),
-      MenuItem(key: 'quit', label: tr('退出')),
-    ]));
+    await trayManager.setToolTip(
+      s.running ? tr('Acra · 已连接 · {0}', [s.activeLabel]) : tr('Acra · 未连接'),
+    );
+    await trayManager.setContextMenu(
+      Menu(
+        items: [
+          MenuItem(key: 'show', label: tr('显示 Acra')),
+          MenuItem.separator(),
+          MenuItem(key: 'toggle', label: s.running ? tr('断开') : tr('连接')),
+          MenuItem.separator(),
+          MenuItem.checkbox(
+            key: 'mode:rule',
+            label: tr('规则'),
+            checked: mode == 'rule',
+          ),
+          MenuItem.checkbox(
+            key: 'mode:global',
+            label: tr('全局'),
+            checked: mode == 'global',
+          ),
+          MenuItem.checkbox(
+            key: 'mode:direct',
+            label: tr('直连'),
+            checked: mode == 'direct',
+          ),
+          MenuItem.separator(),
+          MenuItem(key: 'quit', label: tr('退出')),
+        ],
+      ),
+    );
   }
 
   Future<void> show() async {
@@ -102,7 +122,9 @@ class DesktopShell with TrayListener, WindowListener {
     if (!s.running || s.busy) return;
     if (!s.settings.desktopTun && !s.settings.desktopProxify) return;
     final now = DateTime.now();
-    if (_lastTunCheck != null && now.difference(_lastTunCheck!) < const Duration(seconds: 10)) return;
+    if (_lastTunCheck != null &&
+        now.difference(_lastTunCheck!) < const Duration(seconds: 10))
+      return;
     _lastTunCheck = now;
     unawaited(s.refreshTunStatus());
   }
@@ -121,7 +143,7 @@ class DesktopShell with TrayListener, WindowListener {
 /// written or removed only when the user flips the switch.
 class Autostart {
   static const _key = r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
-  static const _value = 'MimoX';
+  static const _value = 'Acra';
 
   static Future<bool> enabled() async {
     if (!Platform.isWindows) return false;
@@ -133,8 +155,15 @@ class Autostart {
     if (!Platform.isWindows) return null;
     final r = on
         ? await Process.run('reg', [
-            'add', _key, '/v', _value, '/t', 'REG_SZ', '/f',
-            '/d', '"${Platform.resolvedExecutable}" ${DesktopShell.minimizedFlag}',
+            'add',
+            _key,
+            '/v',
+            _value,
+            '/t',
+            'REG_SZ',
+            '/f',
+            '/d',
+            '"${Platform.resolvedExecutable}" ${DesktopShell.minimizedFlag}',
           ])
         : await Process.run('reg', ['delete', _key, '/v', _value, '/f']);
     return r.exitCode == 0 ? null : '${r.stderr}'.trim();
@@ -146,7 +175,7 @@ class Autostart {
 /// Checks the merged `HKCR` view (both HKCU and HKLM) so it never shadows
 /// another Clash client registered either per-user or machine-wide.
 class UrlSchemes {
-  /// Returns true when MimoX should write `HKCU\Software\Classes\<scheme>`.
+  /// Returns true when Acra should write `HKCU\Software\Classes\<scheme>`.
   static bool shouldRegister({
     required String? effectiveCommand,
     required String exe,
@@ -167,6 +196,7 @@ class UrlSchemes {
     if (!Platform.isWindows) return;
     final exe = Platform.resolvedExecutable;
     if (exe.isEmpty) return;
+    await _ensure('acra', 'URL:Acra Protocol', exe, overwriteOther: true);
     await _ensure('mimox', 'URL:MimoX Protocol', exe, overwriteOther: true);
     await _ensure('clash', 'URL:Clash Protocol', exe, overwriteOther: false);
   }
@@ -199,10 +229,47 @@ class UrlSchemes {
       )) {
         return;
       }
-      await Process.run('reg', ['add', base, '/ve', '/t', 'REG_SZ', '/d', desc, '/f']);
-      await Process.run('reg', ['add', base, '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f']);
-      await Process.run('reg', ['add', '$base\\DefaultIcon', '/ve', '/t', 'REG_SZ', '/d', '"$exe",0', '/f']);
-      await Process.run('reg', ['add', cmdKey, '/ve', '/t', 'REG_SZ', '/d', wantCmd, '/f']);
+      await Process.run('reg', [
+        'add',
+        base,
+        '/ve',
+        '/t',
+        'REG_SZ',
+        '/d',
+        desc,
+        '/f',
+      ]);
+      await Process.run('reg', [
+        'add',
+        base,
+        '/v',
+        'URL Protocol',
+        '/t',
+        'REG_SZ',
+        '/d',
+        '',
+        '/f',
+      ]);
+      await Process.run('reg', [
+        'add',
+        '$base\\DefaultIcon',
+        '/ve',
+        '/t',
+        'REG_SZ',
+        '/d',
+        '"$exe",0',
+        '/f',
+      ]);
+      await Process.run('reg', [
+        'add',
+        cmdKey,
+        '/ve',
+        '/t',
+        'REG_SZ',
+        '/d',
+        wantCmd,
+        '/f',
+      ]);
     } catch (_) {
       // Never block app startup on registry errors.
     }

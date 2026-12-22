@@ -34,9 +34,9 @@ class DesktopCore extends CoreController {
   static Future<Directory> dataDir() => _dataDir();
 
   static Future<Directory> _dataDir() async {
-    // The demo keeps its core files apart from the user's own MimoX.
+    // The demo keeps its core files apart from the user's own Acra.
     final base = demoMode ? '${Directory.systemTemp.path}${Platform.pathSeparator}mimox-demo-core' : (Platform.environment['APPDATA'] ?? Directory.systemTemp.path);
-    final d = Directory('$base${Platform.pathSeparator}MimoX');
+    final d = Directory('$base${Platform.pathSeparator}Acra');
     await d.create(recursive: true);
     return d;
   }

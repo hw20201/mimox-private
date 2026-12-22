@@ -156,7 +156,7 @@ class _ThemePreview extends StatelessWidget {
             Row(
               children: [
                 Text(
-                  'MimoX',
+                  'Acra',
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 16,

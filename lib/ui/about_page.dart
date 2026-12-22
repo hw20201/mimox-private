@@ -31,7 +31,7 @@ class AboutPage extends ConsumerWidget {
           padding: const EdgeInsets.only(top: 8, bottom: 32),
           children: [
             SettingsGroup(
-              title: 'MimoX',
+              title: 'Acra',
               children: [
                 _CoreVersionTile(api: s.api),
                 if (UpdateController.supported) UpdateTiles(s: s, icon: icon),
@@ -86,7 +86,7 @@ class _CoreVersionTileState extends State<_CoreVersionTile> {
         future: _future,
         builder: (context, snap) => PrismTile(
           leading: const LogoMark(size: 32),
-          title: const Text('MimoX $appVersion'),
+          title: const Text('Acra $appVersion'),
           subtitle: Text(
             tr('内核 mihomo {0} · GPL-3.0', [snap.data ?? tr('（连接后显示版本）')]),
           ),

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/theme.dart';
-import 'package:mimox/ui/widgets.dart';
+import 'package:acra/ui/theme.dart';
+import 'package:acra/ui/widgets.dart';
 
 Widget _host(Widget child) => MaterialApp(
   theme: buildMimoTheme(Brightness.dark, space: true),

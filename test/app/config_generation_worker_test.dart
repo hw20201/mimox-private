@@ -3,14 +3,14 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/core_bridge/core_controller.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/data/db.dart' show AppDb;
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/l10n/l10n.dart';
+import 'package:acra/app/config_applier.dart';
+import 'package:acra/core_bridge/core_controller.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/data/db.dart' show AppDb;
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/l10n/l10n.dart';
 
 class _InputRepo extends ProfileRepo {
   _InputRepo(super.db, super.dataDir);

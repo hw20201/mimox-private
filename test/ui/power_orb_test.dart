@@ -5,9 +5,9 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/l10n/l10n.dart';
-import 'package:mimox/ui/theme.dart';
-import 'package:mimox/ui/widgets.dart';
+import 'package:acra/l10n/l10n.dart';
+import 'package:acra/ui/theme.dart';
+import 'package:acra/ui/widgets.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 const _orbSize = 144.0;
@@ -116,6 +116,36 @@ void main() {
     );
   }
 
+  testWidgets('press feedback is subtle and release has a bounded bounce', (
+    tester,
+  ) async {
+    await _pumpOrb(tester, glass: true, on: false, onTap: () {});
+    final icon = find.byIcon(Icons.power_settings_new_rounded);
+    final restingWidth = tester.getRect(icon).width;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(PowerOrb)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    final pressedScale = tester.getRect(icon).width / restingWidth;
+    expect(pressedScale, closeTo(0.985, 0.002));
+
+    await gesture.up();
+    var peakScale = 1.0;
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      peakScale = math.max(
+        peakScale,
+        tester.getRect(icon).width / restingWidth,
+      );
+    }
+    expect(peakScale, greaterThan(1));
+    expect(peakScale, lessThanOrEqualTo(1.005));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(icon).width / restingWidth, closeTo(1, 0.001));
+    expect(tester.binding.transientCallbackCount, 0);
+  });
+
   for (final glass in [true, false]) {
     testWidgets(
       '${glass ? 'glass' : 'solid'} drag release and cancellation never activate the orb',
@@ -130,7 +160,7 @@ void main() {
           await tester.pump();
           final offset = tester.getCenter(icon) - resting;
           expect(offset.distance, greaterThan(1));
-          expect(offset.distance, lessThanOrEqualTo(12));
+          expect(offset.distance, lessThanOrEqualTo(4));
           if (cancel) {
             await gesture.cancel();
           } else {

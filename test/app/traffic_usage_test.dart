@@ -2,10 +2,10 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/backup.dart';
-import 'package:mimox/app/traffic_usage.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/data/db.dart';
+import 'package:acra/app/backup.dart';
+import 'package:acra/app/traffic_usage.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/data/db.dart';
 
 void main() {
   group('service journal', () {

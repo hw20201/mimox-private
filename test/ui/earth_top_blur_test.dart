@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/ui/earth/earth_top_blur.dart';
-import 'package:mimox/ui/page_chrome.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/earth/earth_top_blur.dart';
+import 'package:acra/ui/page_chrome.dart';
+import 'package:acra/ui/theme.dart';
 
 Widget _host({double top = 24, bool reduce = false, Widget? globe}) =>
     Directionality(

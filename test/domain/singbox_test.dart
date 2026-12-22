@@ -3,12 +3,12 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/data/subscription_fetcher.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/import_analyzer.dart';
-import 'package:mimox/domain/singbox.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/data/subscription_fetcher.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/import_analyzer.dart';
+import 'package:acra/domain/singbox.dart';
 
 const _singboxConfig = {
   'log': {'level': 'info'},

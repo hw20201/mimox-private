@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'palettes.dart';
 
-/// MimoX visual language ("Aurora"): deep navy surfaces, a violet → cyan
+/// Acra visual language ("Aurora"): deep navy surfaces, a violet → cyan
 /// accent gradient, large radii, soft borders instead of shadows.
 ///
 /// Every page reads its colours from [ColorScheme] and the [Mimo] extension,

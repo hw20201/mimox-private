@@ -201,7 +201,7 @@ Future<List<GeodataFileStatus>> updateGeodata(
   final base = _ensureTrailingSlash(baseUrl ?? defaultGeodataBaseUrl);
   final client = HttpClient()
     ..connectionTimeout = const Duration(seconds: 20)
-    ..userAgent = 'MimoX/$appVersion (geodata)';
+    ..userAgent = 'Acra/$appVersion (geodata)';
   if (proxyPort != null) {
     client.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
   }

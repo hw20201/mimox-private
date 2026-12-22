@@ -59,101 +59,132 @@ Future<void> main(List<String> args) async {
   // Desktop (M5): tray, close to tray, start hidden from the login entry.
   if (DesktopShell.supported) {
     desktopShell = DesktopShell(state);
-    await desktopShell!.init(startHidden: args.contains(DesktopShell.minimizedFlag));
+    await desktopShell!.init(
+      startHidden: args.contains(DesktopShell.minimizedFlag),
+    );
     unawaited(state.refreshTunStatus());
   }
-  runApp(ProviderScope(
-    overrides: [appStateProvider.overrideWith((ref) => state)],
-    child: const MimoXApp(),
-  ));
+  runApp(
+    ProviderScope(
+      overrides: [appStateProvider.overrideWith((ref) => state)],
+      child: const AcraApp(),
+    ),
+  );
   WidgetsBinding.instance.addPostFrameCallback((_) {
-    unawaited(state.prepareGeodata().catchError((Object e) {
-      // A later connect awaits the same Future and reports the failure to UI.
-      debugPrint('deferred geodata unavailable: $e');
-    }));
+    unawaited(
+      state.prepareGeodata().catchError((Object e) {
+        // A later connect awaits the same Future and reports the failure to UI.
+        debugPrint('deferred geodata unavailable: $e');
+      }),
+    );
     state.scheduleCorePreparation();
     // HomeShell now listens for links and its Navigator is ready. Native
     // initial-link retrieval must not delay runApp or the first frame.
     if (!demoMode) {
       if (DesktopShell.supported) unawaited(UrlSchemes.ensureRegistered());
-      unawaited(DeepLinks.instance.init(
-        args: args,
-        onActivate: () async {
-          await desktopShell?.show();
-        },
-      ));
+      unawaited(
+        DeepLinks.instance.init(
+          args: args,
+          onActivate: () async {
+            await desktopShell?.show();
+          },
+        ),
+      );
     }
   });
   final tour = args.indexOf('--tour');
-  if (demoMode && tour >= 0 && tour + 1 < args.length) unawaited(runTour(state, args[tour + 1]));
+  if (demoMode && tour >= 0 && tour + 1 < args.length)
+    unawaited(runTour(state, args[tour + 1]));
 }
 
-class MimoXApp extends ConsumerWidget {
-  const MimoXApp({super.key});
+class AcraApp extends ConsumerWidget {
+  const AcraApp({super.key});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final (language, dynamicColor, paletteId, uiMode, themeMode) = ref.watch(
-      settingsProvider.select((s) => (s.language, s.dynamicColor, s.palette, s.uiMode, s.themeMode)),
+      settingsProvider.select(
+        (s) => (s.language, s.dynamicColor, s.palette, s.uiMode, s.themeMode),
+      ),
     );
     // F-SET-6: "system" means English unless the system language is Chinese.
     final lang = language == 'system'
-        ? (WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh' ? 'zh' : 'en')
+        ? (WidgetsBinding.instance.platformDispatcher.locale.languageCode ==
+                  'zh'
+              ? 'zh'
+              : 'en')
         : language;
     L10n.english = lang == 'en';
-    return DynamicColorBuilder(builder: (light, dark) {
-      // "动态取色" only swaps the accent; the rest of the palette stays MimoX.
-      // Android only (Material You); desktop keeps the MimoX palette.
-      final dynamic = dynamicColor && Platform.isAndroid;
-      final accent = dynamic ? light?.primary : null;
-      final palette = paletteById(paletteId);
-      final earth = uiMode == UiMode.earth;
-      final darkTheme = buildMimoTheme(Brightness.dark, accent: dynamic ? dark?.primary : null, palette: palette, space: earth);
-      return AnnotatedRegion<SystemUiOverlayStyle>(
-        value: const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
-        child: MaterialApp(
-          // A new key rebuilds every page in the new language.
-          key: ValueKey(lang),
-          title: 'MimoX',
-          locale: Locale(lang),
-          // prism_ui's own component text (search fields, menus, selection
-          // handles); the Material defaults stay for everything still on
-          // Material.
-          localizationsDelegates: const [
-            DefaultMaterialLocalizations.delegate,
-            DefaultWidgetsLocalizations.delegate,
-            MimoUiLocalizationsDelegate(),
-          ],
-          debugShowCheckedModeBanner: false,
-          // Earth mode: every page in the globe's space colours (dark), so
-          // the pages behind it match; standard and advanced follow the
-          // chosen theme.
-          themeMode: earth ? ThemeMode.dark : themeMode,
-          theme: earth ? darkTheme : buildMimoTheme(Brightness.light, accent: accent, palette: palette),
-          darkTheme: darkTheme,
-          // Windows: MimoX's own title bar over the pages.
-          // Small windows: the compact panel over every page.
-          // The prism theme sits above the navigator, so prism components and
-          // dialogs work on every route, not just inside a page's own bridge.
-          builder: (context, child) => PrismBridge(
-            // Real glass: panes bend one capture of what lies behind them
-            // instead of each reading the backdrop on their own.
-            child: prism.LiquidGlassScope(
-              enabled: true,
-              quality: prism.LiquidGlassQuality.standard,
-              child: prism.LiquidGlassHost(
+    return DynamicColorBuilder(
+      builder: (light, dark) {
+        // "动态取色" only swaps the accent; the rest of the palette stays Acra.
+        // Android only (Material You); desktop keeps the Acra palette.
+        final dynamic = dynamicColor && Platform.isAndroid;
+        final accent = dynamic ? light?.primary : null;
+        final palette = paletteById(paletteId);
+        final earth = uiMode == UiMode.earth;
+        final darkTheme = buildMimoTheme(
+          Brightness.dark,
+          accent: dynamic ? dark?.primary : null,
+          palette: palette,
+          space: earth,
+        );
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: const SystemUiOverlayStyle(statusBarColor: Colors.transparent),
+          child: MaterialApp(
+            // A new key rebuilds every page in the new language.
+            key: ValueKey(lang),
+            title: 'Acra',
+            locale: Locale(lang),
+            // prism_ui's own component text (search fields, menus, selection
+            // handles); the Material defaults stay for everything still on
+            // Material.
+            localizationsDelegates: const [
+              DefaultMaterialLocalizations.delegate,
+              DefaultWidgetsLocalizations.delegate,
+              MimoUiLocalizationsDelegate(),
+            ],
+            debugShowCheckedModeBanner: false,
+            // Earth mode: every page in the globe's space colours (dark), so
+            // the pages behind it match; standard and advanced follow the
+            // chosen theme.
+            themeMode: earth ? ThemeMode.dark : themeMode,
+            theme: earth
+                ? darkTheme
+                : buildMimoTheme(
+                    Brightness.light,
+                    accent: accent,
+                    palette: palette,
+                  ),
+            darkTheme: darkTheme,
+            // Windows: Acra's own title bar over the pages.
+            // Small windows: the compact panel over every page.
+            // The prism theme sits above the navigator, so prism components and
+            // dialogs work on every route, not just inside a page's own bridge.
+            builder: (context, child) => PrismBridge(
+              // Real glass: panes bend one capture of what lies behind them
+              // instead of each reading the backdrop on their own.
+              child: prism.LiquidGlassScope(
                 enabled: true,
-                child: RepaintBoundary(
-                  key: demoBoundary,
-                  child: DesktopFrame(child: CompactSwitch(child: child ?? const SizedBox.shrink())),
+                quality: prism.LiquidGlassQuality.standard,
+                child: prism.LiquidGlassHost(
+                  enabled: true,
+                  child: RepaintBoundary(
+                    key: demoBoundary,
+                    child: DesktopFrame(
+                      child: CompactSwitch(
+                        child: child ?? const SizedBox.shrink(),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
+            navigatorKey: demoNavigator,
+            home: const HomeShell(),
           ),
-          navigatorKey: demoNavigator,
-          home: const HomeShell(),
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }

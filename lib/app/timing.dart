@@ -38,7 +38,7 @@ class TimingTrace {
     final extra = data == null || data.isEmpty
         ? ''
         : ' ${data.entries.map((e) => '${e.key}=${e.value}').join(' ')}';
-    debugPrint('MimoXT $id $kind +${at}ms $name$extra');
+    debugPrint('AcraT $id $kind +${at}ms $name$extra');
   }
 
   Map<String, Object?> toJson() => {'id': id, 'kind': kind, 'marks': marks};

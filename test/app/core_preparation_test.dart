@@ -3,12 +3,12 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/app_state.dart';
-import 'package:mimox/core_bridge/android_core.dart';
-import 'package:mimox/core_bridge/core_controller.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/subscription_fetcher.dart';
+import 'package:acra/app/app_state.dart';
+import 'package:acra/core_bridge/android_core.dart';
+import 'package:acra/core_bridge/core_controller.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/subscription_fetcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Core extends AndroidCore {

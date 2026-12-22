@@ -2,17 +2,17 @@ import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:mimox/app/app_state.dart';
-import 'package:mimox/app/providers.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/l10n/l10n.dart';
-import 'package:mimox/ui/capsule/popup.dart' as capsule;
-import 'package:mimox/ui/prism_bridge.dart';
-import 'package:mimox/ui/prism_l10n.dart';
-import 'package:mimox/ui/profile_panels.dart';
-import 'package:mimox/ui/profile_picker.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/app/app_state.dart';
+import 'package:acra/app/providers.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/l10n/l10n.dart';
+import 'package:acra/ui/capsule/popup.dart' as capsule;
+import 'package:acra/ui/prism_bridge.dart';
+import 'package:acra/ui/prism_l10n.dart';
+import 'package:acra/ui/profile_panels.dart';
+import 'package:acra/ui/profile_picker.dart';
+import 'package:acra/ui/theme.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
 const _library = Profile(

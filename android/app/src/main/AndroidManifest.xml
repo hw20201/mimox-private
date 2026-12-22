@@ -16,7 +16,7 @@
         tools:ignore="QueryAllPackagesPermission" />
 
     <application
-        android:label="MimoX"
+        android:label="Acra"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
@@ -42,6 +42,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="clash" />
+                <data android:scheme="acra" />
                 <data android:scheme="mimox" />
             </intent-filter>
         </activity>

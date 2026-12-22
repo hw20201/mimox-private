@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/app/config_applier.dart';
-import 'package:mimox/core_bridge/core_controller.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
+import 'package:acra/app/config_applier.dart';
+import 'package:acra/core_bridge/core_controller.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
 
 class _Repo implements ProfileRepo {
   Map<String, MemberRef> choices = {};

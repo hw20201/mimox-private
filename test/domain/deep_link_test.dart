@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/deep_link.dart';
-import 'package:mimox/domain/import_analyzer.dart';
+import 'package:acra/domain/deep_link.dart';
+import 'package:acra/domain/import_analyzer.dart';
 
 void main() {
   group('parseDeepLink (SPEC F-IMP-7)', () {
@@ -39,14 +39,37 @@ void main() {
       expect(node.name, isNull);
     });
 
-    test('returns null for bare activation links and rejects unsafe schemes', () {
-      expect(parseDeepLink('mimox://'), isNull);
-      expect(parseDeepLink('mimox://open'), isNull);
-      expect(parseDeepLink('clash://unknown?url=https://example.com/a'), isNull);
-      expect(parseDeepLink('clash://install-config?url=file:///C:/secret.txt'), isNull);
-      expect(parseDeepLink('mimox://import?url=javascript:alert(1)'), isNull);
-      expect(parseDeepLink('mimox://import?text=file:///etc/passwd'), isNull);
-    });
+    test(
+      'parses Acra scheme links and keeps the legacy MimoX scheme working',
+      () {
+        const payload = 'trojan://pw@a.example.com:443#HK';
+        final fresh = parseDeepLink(
+          'acra://import?text=${Uri.encodeQueryComponent(payload)}',
+        );
+        expect(fresh, isNotNull);
+        expect(fresh!.text, payload);
+        expect(isDeepLinkUrl('acra://import?text=x'), isTrue);
+        expect(isDeepLinkUrl('mimox://import?text=x'), isTrue);
+      },
+    );
+
+    test(
+      'returns null for bare activation links and rejects unsafe schemes',
+      () {
+        expect(parseDeepLink('mimox://'), isNull);
+        expect(parseDeepLink('mimox://open'), isNull);
+        expect(
+          parseDeepLink('clash://unknown?url=https://example.com/a'),
+          isNull,
+        );
+        expect(
+          parseDeepLink('clash://install-config?url=file:///C:/secret.txt'),
+          isNull,
+        );
+        expect(parseDeepLink('mimox://import?url=javascript:alert(1)'), isNull);
+        expect(parseDeepLink('mimox://import?text=file:///etc/passwd'), isNull);
+      },
+    );
 
     test('analyzeImport unwraps pasted deep links cleanly', () {
       final raw =
@@ -54,7 +77,10 @@ void main() {
       final items = analyzeImport(raw);
       expect(items, hasLength(1));
       expect(items.single.kind, ImportKind.subscriptionUrl);
-      expect(items.single.source, 'https://sub.example.com/api?token=SECRET123');
+      expect(
+        items.single.source,
+        'https://sub.example.com/api?token=SECRET123',
+      );
       expect(items.single.raw, isNot(contains('SECRET123')));
     });
   });

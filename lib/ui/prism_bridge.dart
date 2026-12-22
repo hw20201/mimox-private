@@ -44,12 +44,12 @@ prism.ColorScheme prismSchemeOf(BuildContext context) {
   );
 }
 
-/// Bridges MimoX's Material world into prism_ui while the UI migrates page by
+/// Bridges Acra's Material world into prism_ui while the UI migrates page by
 /// page: everything below gets prism's own theme, view scope and glass switch,
 /// so prism widgets can live inside the existing [MaterialApp].
 ///
 /// The prism scheme is built from the same tokens as the Material one instead
-/// of a seed colour, so a prism widget dropped on a MimoX page does not look
+/// of a seed colour, so a prism widget dropped on a Acra page does not look
 /// like it came from another app.
 class PrismBridge extends StatelessWidget {
   const PrismBridge({super.key, required this.child});

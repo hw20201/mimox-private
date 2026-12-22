@@ -38,7 +38,7 @@ class TunStatus {
   /// new adapters taken over, a full NAT drops instead of passing).
   final int version;
 
-  /// The MimoX build version embedded in the installed service binary
+  /// The Acra build version embedded in the installed service binary
   /// (null/empty on services built before 0.7.8).
   final String? build;
 
@@ -53,7 +53,7 @@ class TunStatus {
   static const wantVersion = 5;
 
   /// True when the installed service has an older protocol version or was
-  /// built from an older MimoX release than [expectedBuild].
+  /// built from an older Acra release than [expectedBuild].
   bool isOutdated({String expectedBuild = appVersion}) {
     if (!installed) return false;
     if (version < wantVersion) return true;
@@ -227,7 +227,7 @@ class TunService {
 
   /// Windows Packet Filter (the NDIS driver the process proxy runs on;
   /// ProxiFyre uses it too) is installed: its service "ndisrd" exists.
-  /// MimoX does not ship the driver (its licence does not allow that): it
+  /// Acra does not ship the driver (its licence does not allow that): it
   /// downloads the vendor's own installer for the user and runs it.
   static Future<bool> ndisInstalled() async {
     try {
@@ -273,14 +273,14 @@ class TunService {
     return a == 'ARM64' ? 'ARM64' : 'x64';
   }
 
-  /// Downloads the latest official installer (through MimoX's own port when
+  /// Downloads the latest official installer (through Acra's own port when
   /// it is connected: GitHub may not be reachable directly), checks its
   /// signature and runs it; the installer asks for administrator rights
   /// itself. Returns an error text, or null when the driver is installed.
   Future<String?> downloadAndInstallNdis({int? proxyPort, void Function(double)? onProgress}) async {
     final c = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
-      ..userAgent = 'MimoX';
+      ..userAgent = 'Acra';
     if (proxyPort != null) c.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
     final dir = await Directory.systemTemp.createTemp('mimox-ndis');
     try {

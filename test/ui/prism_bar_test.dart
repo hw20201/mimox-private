@@ -2,8 +2,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:prism_ui/prism_ui.dart' as prism;
 
-import 'package:mimox/ui/prism_bar.dart';
-import 'package:mimox/ui/theme.dart';
+import 'package:acra/ui/prism_bar.dart';
+import 'package:acra/ui/theme.dart';
 
 class _BarPage extends StatelessWidget {
   const _BarPage({this.actions = const []});

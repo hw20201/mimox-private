@@ -1,8 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/l10n/en.dart';
-import 'package:mimox/l10n/l10n.dart';
+import 'package:acra/l10n/en.dart';
+import 'package:acra/l10n/l10n.dart';
 
 /// F-SET-6: every string wrapped in tr(...) has an English entry, no entry
 /// is left over, and placeholders match.

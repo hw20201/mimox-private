@@ -262,7 +262,7 @@ class _DnsTunPageState extends ConsumerState<DnsTunPage> {
                 }
                 return;
               }
-              st.tunMtu = n;
+              await st.setTunMtu(n);
               await _reapply();
             },
           ),

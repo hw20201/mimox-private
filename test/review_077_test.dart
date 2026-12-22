@@ -2,11 +2,11 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/core_bridge/tun_service.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/data/subscription_fetcher.dart';
-import 'package:mimox/domain/generator.dart';
+import 'package:acra/core_bridge/tun_service.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/data/subscription_fetcher.dart';
+import 'package:acra/domain/generator.dart';
 
 const _subA = '''
 proxies:

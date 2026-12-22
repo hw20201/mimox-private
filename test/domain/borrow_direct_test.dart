@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/borrow.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
+import 'package:acra/domain/borrow.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
 
 /// A lender like the user's subscription: every group lists all airport
 /// nodes, and the domestic ones put DIRECT first on purpose.

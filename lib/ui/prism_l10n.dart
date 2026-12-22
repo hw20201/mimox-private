@@ -4,7 +4,7 @@ import 'package:prism_ui/prism_ui.dart' as prism;
 import '../l10n/l10n.dart';
 
 /// The text prism_ui's components show on their own (search fields, menus,
-/// selection handles, dialogs), in MimoX's words.
+/// selection handles, dialogs), in Acra's words.
 ///
 /// Without a delegate on the app, prism components that need one assert in
 /// debug and read null in release, so this is registered in [MaterialApp]
@@ -54,7 +54,7 @@ class MimoUiLocalizations extends prism.UiLocalizations {
   String get submit => tr('确定');
 }
 
-/// Loads [MimoUiLocalizations]. MimoX switches language by rebuilding the
+/// Loads [MimoUiLocalizations]. Acra switches language by rebuilding the
 /// app, so there is nothing to reload.
 class MimoUiLocalizationsDelegate
     extends LocalizationsDelegate<prism.UiLocalizations> {

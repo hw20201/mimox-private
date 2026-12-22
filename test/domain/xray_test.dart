@@ -2,12 +2,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/clash_profile.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/import_analyzer.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/domain/share_link.dart';
-import 'package:mimox/domain/xray.dart';
+import 'package:acra/domain/clash_profile.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/import_analyzer.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/domain/share_link.dart';
+import 'package:acra/domain/xray.dart';
 
 /// SPEC §6.4 acceptance samples, shared with core/engine/xray_acceptance_test.go.
 List<Map<String, Object?>> acceptanceSamples() {

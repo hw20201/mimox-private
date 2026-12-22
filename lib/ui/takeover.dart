@@ -17,10 +17,10 @@ import 'theme.dart';
 import 'tun_page.dart';
 
 /// Desktop 接管方式, next to the connect button like the rule mode: which
-/// traffic MimoX takes over. Two separate choices:
+/// traffic Acra takes over. Two separate choices:
 ///
 /// - 系统代理 (on / off): programs that follow the Windows proxy setting
-///   (browsers…) send to MimoX's local port. Works with anything.
+///   (browsers…) send to Acra's local port. Works with anything.
 /// - 进程代理 or TUN (one at a time, or neither): both capture packets in
 ///   the network stack, so only one can run. 进程代理 takes over just the
 ///   programs in the program rules (games that ignore the proxy setting
@@ -101,7 +101,7 @@ class TakeoverModes extends StatelessWidget {
         final icons = c.maxWidth >= 330;
         // 系统代理: its own switch, apart from the either-or pair.
         final sys = Tooltip(
-          message: tr('浏览器等遵循 Windows 代理设置的程序走 MimoX'),
+          message: tr('浏览器等遵循 Windows 代理设置的程序走 Acra'),
           waitDuration: const Duration(milliseconds: 600),
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
@@ -136,14 +136,14 @@ class TakeoverModes extends StatelessWidget {
               tr('进程代理'),
               icon: Icons.apps_rounded,
               live: svc.proxify || (svc.running && svc.only),
-              tooltip: tr('只有你选的程序走 MimoX（游戏等不认系统代理的也行），其余程序直连'),
+              tooltip: tr('只有你选的程序走 Acra（游戏等不认系统代理的也行），其余程序直连'),
             ),
             Segment(
               'tun',
               'TUN',
               icon: Icons.shield_outlined,
               live: svc.running && !svc.only,
-              tooltip: tr('所有程序都经过 MimoX（虚拟网卡）'),
+              tooltip: tr('所有程序都经过 Acra（虚拟网卡）'),
             ),
           ],
           selected: capture == 'off' ? null : capture,
@@ -248,7 +248,7 @@ extension on TakeoverModes {
       children: [
         Expanded(
           child: Tooltip(
-            message: tr('浏览器等遵循 Windows 代理设置的程序走 MimoX'),
+            message: tr('浏览器等遵循 Windows 代理设置的程序走 Acra'),
             waitDuration: const Duration(milliseconds: 600),
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
@@ -374,7 +374,7 @@ Future<bool> ensureService(BuildContext context, AppState s) async {
   final update = s.tunStatus.installed;
   final go = await confirm(
     context,
-    update ? tr('需要更新 MimoX 服务') : tr('需要安装 MimoX 服务'),
+    update ? tr('需要更新 Acra 服务') : tr('需要安装 Acra 服务'),
     update
         ? tr('已安装的服务是旧版本，不支持新的进程代理。更新时 Windows 会弹出一次管理员授权。')
         : tr(
@@ -392,7 +392,7 @@ Future<bool> ensureService(BuildContext context, AppState s) async {
 }
 
 /// Windows Packet Filter (the process proxy's driver) is installed, or
-/// MimoX downloads the vendor's official installer and runs it now.
+/// Acra downloads the vendor's official installer and runs it now.
 Future<bool> ensureNdis(BuildContext context, AppState s) async {
   if (await TunService.ndisInstalled()) return true;
   if (!context.mounted) return false;
@@ -471,7 +471,7 @@ class _NdisDialogState extends State<_NdisDialog> {
             const SizedBox(height: 10),
             Text(
               tr(
-                '点「下载并安装」：MimoX 从官方 GitHub 发布页下载安装包（不到 1 MB），校验数字签名后打开安装程序；按安装程序的提示完成即可，Windows 会弹出一次管理员授权。驱动的授权不允许 MimoX 直接打包，所以需要这一步。',
+                '点「下载并安装」：Acra 从官方 GitHub 发布页下载安装包（不到 1 MB），校验数字签名后打开安装程序；按安装程序的提示完成即可，Windows 会弹出一次管理员授权。驱动的授权不允许 Acra 直接打包，所以需要这一步。',
               ),
               style: TextStyle(color: m.muted, fontSize: 12.5),
             ),
@@ -535,9 +535,9 @@ Future<void> showProgramRules(BuildContext context, AppState s) =>
 
 /// What the program rules do in the current mode.
 String programRulesHint(AppState s) => switch (takeoverCapture(s)) {
-  'proc' => tr('进程代理：只有这些程序走 MimoX，其余程序直连。'),
+  'proc' => tr('进程代理：只有这些程序走 Acra，其余程序直连。'),
   'tun' => tr('TUN 接管所有程序；这里的程序按指定的方式走，其余按配置规则。'),
-  _ => tr('选「进程代理」或「TUN」后生效：进程代理只让这些程序走 MimoX，TUN 里它们按指定的方式走。'),
+  _ => tr('选「进程代理」或「TUN」后生效：进程代理只让这些程序走 Acra，TUN 里它们按指定的方式走。'),
 };
 
 /// The chosen programs with their routes; used by the floating panel and

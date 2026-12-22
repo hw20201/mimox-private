@@ -78,6 +78,7 @@ class AppState extends ChangeNotifier {
       validator: (yaml) => s.validateConfig(yaml),
     );
     final settings = AppSettings(prefs);
+    await settings.normalizeLegacyTunMtu();
     s = AppState._(
       db,
       repo,
@@ -105,6 +106,7 @@ class AppState extends ChangeNotifier {
       validator: (yaml) => s.validateConfig(yaml),
     );
     final settings = AppSettings(prefs);
+    await settings.normalizeLegacyTunMtu();
     s = AppState._(
       db,
       repo,
@@ -439,7 +441,7 @@ class AppState extends ChangeNotifier {
 
   // ---------------------------------------------------------------- system proxy (desktop)
 
-  /// Port the system proxy currently points at; null when MimoX has not set it.
+  /// Port the system proxy currently points at; null when Acra has not set it.
   int? _sysProxyPort;
   bool get systemProxyActive => _sysProxyPort != null;
   bool get supportsSystemProxy => core.supportsSystemProxy;
@@ -703,7 +705,7 @@ class AppState extends ChangeNotifier {
       TunService.supported && (settings.desktopTun || settings.desktopProxify);
 
   Future<void> refreshTunStatus() async {
-    // The demo never talks to the user's MimoX service.
+    // The demo never talks to the user's Acra service.
     if (!TunService.supported || demoMode) return;
     try {
       tunStatus = await tunService.status();
@@ -764,7 +766,7 @@ class AppState extends ChangeNotifier {
     );
     try {
       tunStatus = await startSvc();
-      // Recover cleanly if MimoXSvc still held the opposite capture mode from
+      // Recover cleanly if AcraSvc still held the opposite capture mode from
       // a previous run or crash.
       if (tunStatus.installed && tunStatus.error != null) {
         final conflict =
@@ -788,15 +790,15 @@ class AppState extends ChangeNotifier {
         lastError = tr('服务没有安装：选 TUN 或进程代理时会提示安装');
         _takeoverNeeds.add('service');
       } else if (tunStatus.outdated) {
-        lastError = tr('MimoX 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务');
+        lastError = tr('Acra 服务是旧版本：在「进程代理与 TUN → 服务」里更新服务');
         _takeoverNeeds.add('service');
       } else if (tunStatus.error != null) {
         lastError = tr('TUN：{0}', [tunStatus.error]);
         _notices.add(lastError!);
       } else if (!activeNow) {
         lastError = wantProxify
-            ? tr('进程代理没有启动，请检查 MimoX 服务状态')
-            : tr('TUN 没有启动，请检查 MimoX 服务状态');
+            ? tr('进程代理没有启动，请检查 Acra 服务状态')
+            : tr('TUN 没有启动，请检查 Acra 服务状态');
         _notices.add(lastError!);
       }
     } catch (e) {
@@ -842,7 +844,7 @@ class AppState extends ChangeNotifier {
   Future<void> setDesktopProxify(bool on) =>
       setDesktopCapture(on ? 'proc' : 'off');
 
-  /// TUN: every program goes through MimoX (applies right away when connected).
+  /// TUN: every program goes through Acra (applies right away when connected).
   Future<void> setDesktopTun(bool on) => setDesktopCapture(on ? 'tun' : 'off');
 
   /// 'off', 'proc' or 'tun': the one engine the service runs.
@@ -1596,7 +1598,7 @@ class AppState extends ChangeNotifier {
 
   /// Nodes on the auto engine that mihomo just failed to reach are retried
   /// on the Xray plugin; the ones Xray reaches stay there ('auto:xray'), the
-  /// others go back. Users see a dead node, not a core problem, so MimoX
+  /// others go back. Users see a dead node, not a core problem, so Acra
   /// switches for them instead of asking.
   Future<void> _autoEngine(List<String> failed) async {
     if (_autoEngineBusy ||

@@ -1,11 +1,11 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/clash_profile.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/member_ref.dart';
-import 'package:mimox/domain/rule_template.dart';
-import 'package:mimox/domain/share_link.dart';
+import 'package:acra/domain/clash_profile.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/member_ref.dart';
+import 'package:acra/domain/rule_template.dart';
+import 'package:acra/domain/share_link.dart';
 
 import 'share_link_test.dart' show samples;
 

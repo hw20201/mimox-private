@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/ui/earth/globe.dart';
+import 'package:acra/ui/earth/globe.dart';
 
 ({double x, double y, double z}) _uncachedSun(DateTime t) {
   final u = t.toUtc();

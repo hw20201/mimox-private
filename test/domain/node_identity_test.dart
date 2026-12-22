@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/node_identity.dart';
-import 'package:mimox/domain/share_link.dart';
+import 'package:acra/domain/node_identity.dart';
+import 'package:acra/domain/share_link.dart';
 
 ProxyMap vless(String name, {String server = 'a.example.com', String path = '/a', String uuid = 'U1'}) => {
       'name': name,

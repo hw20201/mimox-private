@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/domain/geo_region.dart';
-import 'package:mimox/ui/earth/world_land.dart';
+import 'package:acra/domain/geo_region.dart';
+import 'package:acra/ui/earth/world_land.dart';
 
 void main() {
   String? code(String name) => regionOf(name)?.code;

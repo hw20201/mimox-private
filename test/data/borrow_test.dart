@@ -2,14 +2,14 @@ import 'dart:io';
 
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/data/custom_repo.dart';
-import 'package:mimox/data/db.dart';
-import 'package:mimox/data/profile_repo.dart';
-import 'package:mimox/data/subscription_fetcher.dart';
-import 'package:mimox/domain/borrow.dart';
-import 'package:mimox/domain/clash_profile.dart';
-import 'package:mimox/domain/generator.dart';
-import 'package:mimox/domain/share_link.dart';
+import 'package:acra/data/custom_repo.dart';
+import 'package:acra/data/db.dart';
+import 'package:acra/data/profile_repo.dart';
+import 'package:acra/data/subscription_fetcher.dart';
+import 'package:acra/domain/borrow.dart';
+import 'package:acra/domain/clash_profile.dart';
+import 'package:acra/domain/generator.dart';
+import 'package:acra/domain/share_link.dart';
 
 /// A full local config: nested groups, region groups using `filter`,
 /// built-in-only groups, a rule aimed at a node, MATCH pointing at a group

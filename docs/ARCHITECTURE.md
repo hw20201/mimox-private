@@ -1,10 +1,10 @@
-# MimoX 架构设计书
+# Acra（MimoX fork）架构设计书
 
 **第 2 版 · 2026-12-01 · Windows / Android**
 
 **实施状态**　本文规定目标结构与迁移约束。下述新接口、状态机与发布门槛均须通过对应工单验收后，才能标记为已实现。审计基线为 [f6e2cd9](https://github.com/seweratian/mimox/tree/f6e2cd949fa9a4d1d4f8683e8877a36dc609698e)。
 
-> **当前分支核对（2026-12-08，应用 1.0.18+118）**：Android APK 已使用 Rust Concord，由独立 `:core` VpnService 经 JNI 驱动；Windows 仍保留 Go mihomo / Xray 路径。界面固定地球模式，主导航为「地球／配置／设置」。源码与构建入口见 [README](../README.md)，界面现状见 [UI](UI.md)。本文及配套契约中的旧「当前／现有」描述若基于 `f6e2cd9`，指该次上游审计基线；共享 Go 状态机等内容仍是迁移提案，不能作为 Android 当前实现或已完成能力。后续迁移须按 Concord 接入后的实际平台边界重新核对。
+> **当前分支核对（2026-12-22，Acra 2.0.0+132）**：这是 `hw20201/mimox-private` 上的 MimoX fork。Android APK 使用新应用 ID `io.github.hw20201.acra` 和 Rust Concord，由独立 `:core` VpnService 经 JNI 驱动；它与原 MimoX 是分离安装，不会自动迁移旧应用私有数据。Windows 仍保留 Go mihomo / Xray 路径。界面固定地球模式，主导航为「地球／配置／设置」。源码与构建入口见 [README](../README.md)，界面现状见 [UI](UI.md)。本文及配套契约中的旧「当前／现有」描述若基于 `f6e2cd9`，指该次上游审计基线；共享 Go 状态机等内容仍是迁移提案，不能作为 Android 当前实现或已完成能力。后续迁移须按 Concord 接入后的实际平台边界重新核对。
 
 ## 怎样用这本设计书
 
@@ -66,7 +66,7 @@ flowchart TD
 | --- | --- | --- |
 | Windows 用户会话 | [DesktopCore](../lib/core_bridge/desktop_core.dart)、[core 子进程](../core/cmd/mimox-core/main.go)、[桌面托盘](../lib/app/desktop_shell.dart) | 启动、探活、运行回执、系统代理回读；隐藏到托盘与显式退出分别处理。子进程意外退出也必须对账 |
 | Windows 提权服务 | [服务协议和看门狗](../core/svc/server.go)、[接管参数验证](../core/svc/config.go) | 只执行受限命令。用户态选择配置；特权服务持有机器接管资源。多登录用户的冲突按资源仲裁，禁止静默接管 |
-| Android 普通 UI 与原生服务 | [AndroidCore](../lib/core_bridge/android_core.dart)、[CoreVpnService](../android/app/src/main/kotlin/io/github/seweratian/mimox/core/CoreVpnService.kt) | UI 负责交互授权，服务在系统允许的生命周期内运行。通知选点可在无 Flutter 时执行；恢复页面时先查询再订阅 |
+| Android 普通 UI 与原生服务 | [AndroidCore](../lib/core_bridge/android_core.dart)、[CoreVpnService](../android/app/src/main/kotlin/io/github/hw20201/acra/core/CoreVpnService.kt) | UI 负责交互授权，服务在系统允许的生命周期内运行。通知选点可在无 Flutter 时执行；恢复页面时先查询再订阅 |
 | 内核与插件 | [engine](../core/engine/engine.go)、[Xray 监督](../core/xrayplug/xrayplug.go)、[wgbridge](../core/wgbridge/bridge.go) | 保留真实内核验收；路由引擎、出站插件与 WireGuard 单 peer 原型各自声明能力。原型晋级需经过默认路由等价性和故障回退测试 |
 
 ## 4. 模块、接口与依赖

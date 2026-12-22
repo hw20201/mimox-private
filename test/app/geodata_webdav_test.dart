@@ -8,15 +8,15 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:mimox/app/app_state.dart';
-import 'package:mimox/app/backup.dart';
-import 'package:mimox/app/desktop_shell.dart';
-import 'package:mimox/app/geodata.dart';
-import 'package:mimox/app/settings.dart';
-import 'package:mimox/app/webdav.dart';
-import 'package:mimox/core_bridge/core_controller.dart';
-import 'package:mimox/core_bridge/mihomo_api.dart';
-import 'package:mimox/data/db.dart';
+import 'package:acra/app/app_state.dart';
+import 'package:acra/app/backup.dart';
+import 'package:acra/app/desktop_shell.dart';
+import 'package:acra/app/geodata.dart';
+import 'package:acra/app/settings.dart';
+import 'package:acra/app/webdav.dart';
+import 'package:acra/core_bridge/core_controller.dart';
+import 'package:acra/core_bridge/mihomo_api.dart';
+import 'package:acra/data/db.dart';
 
 /// Minimal valid protobuf `GeoSiteList` containing one `GeoSite` entry
 /// (`entry[0].country_code = "CN"`).
@@ -256,17 +256,17 @@ void main() {
     test('enforces HTTPS for remote WebDAV by default and validates paths safely', () {
       const cfg = WebDavConfig(
         url: 'https://dav.jianguoyun.com/dav',
-        path: '/MimoX/sub/backup.mimoxbak',
+        path: '/Acra/sub/backup.mimoxbak',
       );
       expect(
         resolveWebDavFileUri(cfg).toString(),
-        'https://dav.jianguoyun.com/dav/MimoX/sub/backup.mimoxbak',
+        'https://dav.jianguoyun.com/dav/Acra/sub/backup.mimoxbak',
       );
       expect(
         resolveWebDavParentDirs(cfg).map((u) => u.toString()).toList(),
         [
-          'https://dav.jianguoyun.com/dav/MimoX/',
-          'https://dav.jianguoyun.com/dav/MimoX/sub/',
+          'https://dav.jianguoyun.com/dav/Acra/',
+          'https://dav.jianguoyun.com/dav/Acra/sub/',
         ],
       );
       // Remote plain HTTP rejected by default.
@@ -284,7 +284,7 @@ void main() {
             allowInsecureHttp: true,
           ),
         ).toString(),
-        'http://192.168.1.10:5244/dav/MimoX/backup.mimoxbak',
+        'http://192.168.1.10:5244/dav/Acra/backup.mimoxbak',
       );
       // Non-http(s) scheme and path traversal rejected.
       expect(

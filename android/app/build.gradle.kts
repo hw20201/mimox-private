@@ -30,7 +30,7 @@ val abiByPlatform = mapOf(
 val abis = targetPlatforms?.mapNotNull { abiByPlatform[it] }?.distinct()
 
 android {
-    namespace = "io.github.seweratian.mimox"
+    namespace = "io.github.hw20201.acra"
     compileSdk = flutter.compileSdkVersion
     // Pinned to the NDK core/build_android.ps1 builds the Go core with.
     ndkVersion = "27.0.12077973"
@@ -64,8 +64,9 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "io.github.seweratian.mimox"
+        // The Acra application ID is a deliberate new install identity; it
+        // does not migrate MimoX private app data or installation state.
+        applicationId = "io.github.hw20201.acra"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 26 // SPEC §11: Android 8.0

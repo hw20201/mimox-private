@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mimox/core_bridge/backup_seal.dart';
+import 'package:acra/core_bridge/backup_seal.dart';
 
 /// The sealed fixture comes from the Go core (`core/tools.Seal`), so a backup
 /// written before the core changed still opens.

@@ -1,4 +1,4 @@
-# MimoX 实施入口
+# Acra（MimoX fork）实施入口
 
 先读 [README 的当前分支状态](README.md#当前分支状态) 与 [当前界面说明](docs/UI.md)，确认 Android Concord、Windows Go 路径和当前导航。历史里程碑、保留的旧页面代码及目标架构均不代表当前能力已启用。
 
