@@ -14,7 +14,7 @@
 
 ## 当前分支状态
 
-本页按 **Acra 2.0.0+132** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。Android 使用新包名 `io.github.hw20201.acra`，作为与 MimoX 分离的完整安装；不会自动迁移旧应用私有数据。
+本页按 **Acra 2.0.0+133** 的源码与构建配置核对。这里记录实现与构建入口，测试、视觉与平台验收以各自实际结果为准。应用版本以 [pubspec.yaml](pubspec.yaml) 和 [version.dart](lib/app/version.dart) 为准。Android 使用新包名 `io.github.hw20201.acra`，作为与 MimoX 分离的完整安装；不会自动迁移旧应用私有数据。
 
 | 范围 | 当前实现与边界 |
 | --- | --- |

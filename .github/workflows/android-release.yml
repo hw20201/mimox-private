@@ -121,7 +121,7 @@ jobs:
           AAPT="$ANDROID_HOME/build-tools/$BUILD_TOOLS/aapt"
           APKSIGNER="$ANDROID_HOME/build-tools/$BUILD_TOOLS/apksigner"
           BADGING="$("$AAPT" dump badging "$APK")"
-          printf '%s\n' "$BADGING" | grep -F "package: name='io.github.hw20201.acra' versionCode='132' versionName='2.0.0'"
+          printf '%s\n' "$BADGING" | grep -F "package: name='io.github.hw20201.acra' versionCode='133' versionName='2.0.0'"
           case "$ABI" in
             arm64-v8a) printf '%s\n' "$BADGING" | grep -F "native-code: 'arm64-v8a'" ;;
             armeabi-v7a) printf '%s\n' "$BADGING" | grep -F "native-code: 'armeabi-v7a'" ;;

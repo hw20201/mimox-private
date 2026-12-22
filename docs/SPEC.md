@@ -1,6 +1,6 @@
 # MimoX 产品规格与历史决策
 
-> **当前分支说明（2026-12-22，Acra 2.0.0+132）**：这是 `hw20201/mimox-private` 上的 MimoX fork。Android 发布路径使用 Rust Concord，包名为 `io.github.hw20201.acra`，作为与原 MimoX 分离的安装，不会自动迁移旧应用私有数据；用户仍可通过明确的备份恢复操作导入旧 MimoX 归档。Windows 保留 Go mihomo / Xray 路径；界面固定为地球模式，主导航为「地球／配置／设置」。远程订阅仅提供节点与节点源，规则借用仅限完整本地 YAML；应用侧内置融合分流已通过 [Dart 规则模板](../lib/domain/rule_template.dart) 接入；独立 Rust QuickJS / Dart FFI 脚本桥也已实现，但 Android 的配置生效入口目前仍在调用桥之前拒绝 JS 覆写，当前 APK 工作流不构建脚本库。下文旧条目中的双内核、界面模式、脚本引擎、构建／签名与未来架构描述，不可直接当作当前分支已启用能力。实现状态与实际验收结果须分别核对。
+> **当前分支说明（2026-12-22，Acra 2.0.0+133）**：这是 `hw20201/mimox-private` 上的 MimoX fork。Android 发布路径使用 Rust Concord，包名为 `io.github.hw20201.acra`，作为与原 MimoX 分离的安装，不会自动迁移旧应用私有数据；用户仍可通过明确的备份恢复操作导入旧 MimoX 归档。Windows 保留 Go mihomo / Xray 路径；界面固定为地球模式，主导航为「地球／配置／设置」。远程订阅仅提供节点与节点源，规则借用仅限完整本地 YAML；应用侧内置融合分流已通过 [Dart 规则模板](../lib/domain/rule_template.dart) 接入；独立 Rust QuickJS / Dart FFI 脚本桥也已实现，但 Android 的配置生效入口目前仍在调用桥之前拒绝 JS 覆写，当前 APK 工作流不构建脚本库。下文旧条目中的双内核、界面模式、脚本引擎、构建／签名与未来架构描述，不可直接当作当前分支已启用能力。实现状态与实际验收结果须分别核对。
 >
 > 规格正文版本：v0.3.5 草案（2026-11-26）
 > 总体分层图见 [ARCHITECTURE.md](ARCHITECTURE.md)。
