@@ -93,8 +93,9 @@ Future<void> main(List<String> args) async {
     }
   });
   final tour = args.indexOf('--tour');
-  if (demoMode && tour >= 0 && tour + 1 < args.length)
+  if (demoMode && tour >= 0 && tour + 1 < args.length) {
     unawaited(runTour(state, args[tour + 1]));
+  }
 }
 
 class AcraApp extends ConsumerWidget {

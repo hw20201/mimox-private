@@ -139,7 +139,6 @@ Future<void> _manageAndroidUpdateCache(BuildContext context, AppState s) async {
       context: context,
       child: prism.AlertDialog(
         title: tr('更新包缓存'),
-        child: Text(description),
         actions: [
           prism.TextButton(
             onPressed: () => Navigator.of(context).pop(false),
@@ -151,6 +150,7 @@ Future<void> _manageAndroidUpdateCache(BuildContext context, AppState s) async {
               child: Text(tr('清理')),
             ),
         ],
+        child: Text(description),
       ),
     );
     if (remove != true || !context.mounted) return;

@@ -49,8 +49,9 @@ class DesktopShell with TrayListener, WindowListener {
   }
 
   void _onState() {
-    if (s.running != _lastRunning || s.settings.runMode != _lastMode)
+    if (s.running != _lastRunning || s.settings.runMode != _lastMode) {
       unawaited(_menu());
+    }
   }
 
   Future<void> _menu() async {
@@ -123,8 +124,9 @@ class DesktopShell with TrayListener, WindowListener {
     if (!s.settings.desktopTun && !s.settings.desktopProxify) return;
     final now = DateTime.now();
     if (_lastTunCheck != null &&
-        now.difference(_lastTunCheck!) < const Duration(seconds: 10))
+        now.difference(_lastTunCheck!) < const Duration(seconds: 10)) {
       return;
+    }
     _lastTunCheck = now;
     unawaited(s.refreshTunStatus());
   }

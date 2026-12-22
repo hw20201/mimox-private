@@ -108,8 +108,9 @@ HttpClient _client(int? proxyPort) {
     ..userAgent = 'Acra/$appVersion (update check)';
   // While connected, go through the local proxy: GitHub may not be reachable
   // directly.
-  if (proxyPort != null)
+  if (proxyPort != null) {
     c.findProxy = (_) => 'PROXY 127.0.0.1:$proxyPort; DIRECT';
+  }
   return c;
 }
 
@@ -124,8 +125,9 @@ Future<Release?> fetchLatest({int? proxyPort}) async {
     final resp = await req.close().timeout(const Duration(seconds: 20));
     final body = await resp.transform(utf8.decoder).join();
     if (resp.statusCode == 404) return null;
-    if (resp.statusCode != 200)
+    if (resp.statusCode != 200) {
       throw HttpException('GitHub ${resp.statusCode}');
+    }
     return Release.fromJson(Map<String, Object?>.from(jsonDecode(body) as Map));
   } finally {
     c.close(force: true);
@@ -144,8 +146,9 @@ Future<File> download(
   final c = _client(proxyPort);
   try {
     final resp = await (await c.getUrl(Uri.parse(a.url))).close();
-    if (resp.statusCode != 200)
+    if (resp.statusCode != 200) {
       throw HttpException('download ${resp.statusCode}');
+    }
     final total = resp.contentLength > 0 ? resp.contentLength : a.size;
     final sink = out.openWrite();
     final hash = AccumulatorSink<Digest>();

@@ -293,13 +293,15 @@ class AppSettings extends ChangeNotifier {
     final previousKeys = _p.getKeys();
     for (final e in normalized.entries) {
       if (backupExcludedKeys.contains(e.key)) continue;
-      if (!await _write(e.key, e.value))
+      if (!await _write(e.key, e.value)) {
         throw StateError('Could not restore preference ${e.key}');
+      }
     }
     for (final key in previousKeys.difference(normalized.keys.toSet())) {
       if (backupExcludedKeys.contains(key)) continue;
-      if (!await _p.remove(key))
+      if (!await _p.remove(key)) {
         throw StateError('Could not clear preference $key');
+      }
     }
     notifyListeners();
   }

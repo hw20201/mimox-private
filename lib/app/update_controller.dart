@@ -146,8 +146,9 @@ class UpdateController extends ChangeNotifier {
 
   /// Reads Android update-cache information without scanning outside the app cache.
   Future<AndroidUpdateCacheInfo> readAndroidUpdateCache() async {
-    if (!Platform.isAndroid)
+    if (!Platform.isAndroid) {
       throw UnsupportedError('Android update cache only');
+    }
     final map = await _channel.invokeMapMethod<String, Object?>(
       'updateCacheInfo',
     );
@@ -157,13 +158,15 @@ class UpdateController extends ChangeNotifier {
 
   /// Removes only recognized Acra APKs at or below the installed version.
   Future<AndroidUpdateCacheClearResult> clearAndroidUpdateCache() async {
-    if (!Platform.isAndroid)
+    if (!Platform.isAndroid) {
       throw UnsupportedError('Android update cache only');
+    }
     final map = await _channel.invokeMapMethod<String, Object?>(
       'cleanUpdateCache',
     );
-    if (map == null)
+    if (map == null) {
       throw StateError('Android returned no update-cache result');
+    }
     return AndroidUpdateCacheClearResult.fromMap(map);
   }
 
